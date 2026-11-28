@@ -138,6 +138,25 @@ end"
           output (execute-method-output code)]
       (is (= ["nil" "true" "true"] output)))))
 
+(deftest task-cancel-stops-running-body
+  (testing "cancelling a sleeping task interrupts it, so the rest of its body never runs"
+    (let [code "class Test
+  feature
+    demo() do
+      let ch: Channel[Integer] := create Channel[Integer].with_capacity(1)
+      let t: Task := spawn do
+        sleep(200)
+        ch.send(1)
+      end
+      print(t.cancel)
+      print(t.is_cancelled)
+      sleep(400)
+      print(ch.size)
+    end
+end"
+          output (execute-method-output code)]
+      (is (= ["true" "true" "0"] output)))))
+
 (deftest await-any-and-await-all-runtime
   (testing "await_any returns the first completed task result and await_all collects all results"
     (let [code "class Test

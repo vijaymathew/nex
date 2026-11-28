@@ -410,11 +410,6 @@
           (aset args 1 b)
           (invoke-reflective! method f (method-args state args)))))))
 
-(defn- make-task
-  [future]
-  {:nex-builtin-type :Task
-   :future future})
-
 (defn- task-await
   ([task]
    (task-await task nil))
@@ -437,9 +432,7 @@
   [task]
   (.isDone ^CompletableFuture (:future task)))
 
-(defn- task-cancel
-  [task]
-  (.cancel ^CompletableFuture (:future task) true))
+(def ^:private task-cancel conc/task-cancel)
 
 (defn create-channel
   ([] (create-channel 0))
@@ -829,8 +822,7 @@
 
 (defn spawn-function-object
   [state fn-obj]
-  (make-task
-   (conc/run-task-async #(invoke-function-object state fn-obj []))))
+  (conc/spawn-task #(invoke-function-object state fn-obj [])))
 
 (defn task-await-all
   [tasks]

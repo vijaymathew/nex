@@ -6,7 +6,7 @@
   (:require [nex.types.runtime :as rt])
   (:import [java.util.concurrent CompletableFuture ExecutionException ExecutorService Executors
             ThreadFactory TimeUnit TimeoutException CancellationException]
-           [java.util.concurrent.atomic AtomicLong]))
+           [java.util.concurrent.atomic AtomicLong AtomicReference]))
 
 (def nex-array-from rt/nex-array-from)
 
@@ -63,17 +63,39 @@
   task-executor
   (delay (or (virtual-thread-executor) (daemon-thread-pool))))
 
-(defn run-task-async
-  "A CompletableFuture running F (a no-arg fn) on the task executor."
-  ^CompletableFuture [f]
-  (CompletableFuture/supplyAsync
-   (reify java.util.function.Supplier
-     (get [_] (f)))
-   ^ExecutorService @task-executor))
+(defn make-task
+  ([future] (make-task future nil))
+  ([future runner]
+   {:nex-builtin-type :Task
+    :future future
+    :runner runner}))
 
-(defn make-task [future]
-  {:nex-builtin-type :Task
-   :future future})
+(defn spawn-task
+  "A Task running F (a no-arg fn) on EXECUTOR (the task executor by default).
+   Unlike CompletableFuture/supplyAsync, it records the thread running F in
+   the task's :runner, so task-cancel can interrupt it: cancelling a
+   supplyAsync future only marks it cancelled and leaves its body running."
+  ([f] (spawn-task f @task-executor))
+  ([f ^java.util.concurrent.Executor executor]
+   (let [cf (CompletableFuture.)
+         runner (AtomicReference.)]
+     (.execute executor
+               (fn []
+                 (locking runner (.set runner (Thread/currentThread)))
+                 (try
+                   ;; Cancelled before it started: don't run it at all.
+                   (when-not (.isDone cf)
+                     (try
+                       (.complete cf (f))
+                       (catch Throwable e
+                         (.completeExceptionally cf e))))
+                   (finally
+                     ;; Once cleared, task-cancel can no longer interrupt this
+                     ;; thread; drop an interrupt that landed before that, so
+                     ;; it doesn't leak into whatever the pool runs next.
+                     (locking runner (.set runner nil))
+                     (Thread/interrupted)))))
+     (make-task cf runner))))
 
 ;; Promise helpers for the cljs Task/await machinery (make-task, await-all-tasks).
 
@@ -123,8 +145,21 @@
         (Thread/sleep 1)
         (recur)))))
 
-(defn task-cancel [task]
-  (.cancel ^CompletableFuture (:future task) true))
+(defn task-cancel
+  "Cancel TASK, interrupting its thread if it is running (so a task blocked
+   in sleep, await or a channel operation stops there). True if TASK is now
+   cancelled (including by an earlier call); false if it had already
+   finished."
+  [task]
+  (let [^CompletableFuture cf (:future task)
+        was-done? (.isDone cf)
+        cancelled? (.cancel cf true)]
+    (when (and cancelled? (not was-done?))
+      (when-let [^AtomicReference runner (:runner task)]
+        (locking runner
+          (when-let [^Thread t (.get runner)]
+            (.interrupt t)))))
+    cancelled?))
 
 (defn task-cancelled? [task]
   (.isCancelled ^CompletableFuture (:future task)))
