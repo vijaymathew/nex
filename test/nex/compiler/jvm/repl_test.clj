@@ -2321,6 +2321,26 @@ print(ch.size)"))]
         (is (str/includes? output "2"))
         (is (str/includes? output "0"))))))
 
+(deftest repl-compiled-backend-task-cancel-interrupts-test
+  (testing "compiled backend: cancelling a sleeping task stops the rest of its body"
+    (binding [repl/*type-checking-enabled* (atom true)
+              repl/*repl-var-types* (atom {})
+              repl/*repl-backend* (atom :compiled)
+              repl/*compiled-repl-session* (atom (compiled-repl/make-session))]
+      (let [ctx0 (repl/init-repl-context)
+            output (with-out-str
+                     (repl/eval-code ctx0 "let ch: Channel[Integer] := create Channel[Integer].with_capacity(1)
+let t: Task := spawn do
+  sleep(200)
+  ch.send(1)
+end
+print(t.cancel)
+sleep(400)
+print(ch.size)"))]
+        (is (str/includes? output "true"))
+        (is (str/includes? output "0"))
+        (is (not (str/includes? output "1")))))))
+
 (deftest repl-compiled-backend-await-any-all-test
   (testing "compiled backend can evaluate await_any and await_all on task arrays"
     (binding [repl/*type-checking-enabled* (atom true)
