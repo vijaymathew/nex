@@ -38,6 +38,28 @@ Any `Integer` is a valid seed. Two generators made with the same seed give the s
 | `below` | `n: Integer` | `Integer` | A whole number from `0` to `n - 1`, each equally likely. Requires `n > 0`. |
 | `between` | `low: Integer, high: Integer` | `Integer` | A whole number from `low` to `high`, both included, each equally likely. Requires `low <= high`. |
 | `gaussian` | none | `Real` | A number from the standard normal distribution (the bell curve): mean 0, standard deviation 1. For mean `m` and spread `s`, use `m + s * gaussian()`. |
+| `noise` | `t: Real` | `Real` | Perlin noise at time `t`: a number from `-1.0` to `1.0` that changes smoothly as `t` changes. The same generator always gives the same value for the same `t`. Requires `t` to be finite. See [Noise](#noise). |
+
+### Noise
+
+`noise(t)` is one-dimensional Perlin noise. Where `uniform` jumps to an unrelated number on every call, `noise` drifts: values at nearby `t` are close, and values far apart are unrelated. That suits anything that should wander rather than jitter, such as a creature's heading, a gust of wind or the height of a skyline.
+
+- It is `0.0` at every whole number and changes direction about once per unit, so step `t` in fractions: `t * 0.05` gives a slow drift, `t * 0.5` a busy one.
+- To get a range other than `-1.0..1.0`, scale it: `0.5 + 0.5 * noise(t)` is from `0.0` to `1.0`, and `m + s * noise(t)` wanders around `m`.
+- It does not take numbers from the generator, so calling `noise` does not change what `uniform`, `below`, `between` and `gaussian` return. A generator with the same seed gives the same noise on every run, and a different seed gives a different curve.
+
+```nex
+let random: Random := create Random.with_seed(7)
+from
+  let frame: Integer := 0
+until
+  frame = 6
+do
+  let x: Real := 200.0 + 100.0 * random.noise(frame.to_real * 0.1)
+  print(x.format(1))     -- 200.0, 205.5, 215.5, 229.1, 242.2, 250.8
+  frame := frame + 1
+end
+```
 
 ### Functions
 
