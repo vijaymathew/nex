@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **`Canvas` has `translate`, `rotate`, `scale`, `push` and `pop`.** As in
+  Processing, they move, turn and stretch everything drawn after them, text,
+  pictures and pen width included, and each works in the coordinates the
+  earlier ones made. `push` saves the transformation, pen color, pen radius
+  and font, and `pop` brings them back; `push_depth` counts unmatched pushes.
+  Distances are in user coordinates and `rotate` takes degrees,
+  counterclockwise, like `picture`. Rotated shapes and text, which could not
+  be drawn before, now can. `clear`, `color_at` and the mouse position ignore
+  the transformation. Drawing without one is unchanged.
+
 - **`Random.noise(t)` gives Perlin noise.** It returns a `Real` from `-1.0`
   to `1.0` that changes smoothly as `t` changes, for wandering motion, wind
   or terrain: `random.noise(time * 0.05)`. A generator gives the same value

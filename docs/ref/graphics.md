@@ -93,6 +93,7 @@ that image in a window on request.
 | `title` | `String` | The window's title; `"Nex Canvas"` unless `set_title` changed it. |
 | `has_display()` | `Boolean` | Whether a window can be opened at all. |
 | `is_window_open()` | `Boolean` | Whether this canvas has a window on screen. |
+| `push_depth()` | `Integer` | How many `push`es have not been matched by a `pop` yet. |
 | `color_at(x, y: Real)` | `Color` | The color of the pixel at user position (x, y). Requires the point to be inside the scale. |
 | `is_image_file_name(filename: String)` | `Boolean` | Whether `save` understands the file's extension. |
 | `input` | `Canvas_Input` | The underlying mouse and keyboard state. See *Input*. |
@@ -133,6 +134,49 @@ Radii and half-lengths must be non-negative.
 | `pause` | `ms: Integer` | Sleep for `ms` milliseconds. For pacing an animation. |
 | `wait_until_closed` | none | Block until the user closes the window. Returns at once if none is open. |
 | `save` | `filename: String` | Write the image. The format comes from the extension: `.png`, `.jpg`/`.jpeg`, `.gif` or `.bmp`. |
+
+### Transformations
+
+As in Processing, `translate`, `rotate` and `scale` move, turn and stretch
+everything drawn after them: shapes, text, pictures, and the pen's width too.
+Each one works in the coordinates the earlier ones made, so `translate`
+then `rotate` turns about the new origin, while `rotate` then `translate`
+moves along the turned axes. `push` saves the transformation together with
+the pen color, pen radius and font, and `pop` brings them back:
+
+```nex
+c.set_x_scale(-1.0, 1.0)
+c.set_y_scale(-1.0, 1.0)
+from let i := 0 until i = 12 do
+  c.push()
+  c.rotate(i * 30.0)          -- a spoke every 30 degrees
+  c.translate(0.6, 0.0)       -- out along the turned x axis
+  c.filled_rectangle(0.0, 0.0, 0.15, 0.05)
+  c.pop()
+  i := i + 1
+end
+```
+
+| Method | Arguments | Description |
+|---|---|---|
+| `translate` | `dx, dy: Real` | Move the origin to (dx, dy): what is drawn at (x, y) lands where (x + dx, y + dy) would have. |
+| `rotate` | `degrees: Real` | Turn what is drawn by `degrees` counterclockwise about the origin. `translate` first to turn about another point. |
+| `scale` | `factor: Real` | Scale what is drawn by `factor` about the origin. Requires `factor /= 0`. |
+| `scale` | `fx, fy: Real` | Scale by `fx` across and `fy` up. A negative factor mirrors. Requires both to be non-zero. |
+| `push` | none | Save the transformation, pen color, pen radius and font. |
+| `pop` | none | Bring back what the last unmatched `push` saved. Requires `push_depth > 0`. |
+
+How they differ from Processing:
+
+- **Units and direction.** Distances are in user coordinates, not pixels, and
+  angles are in degrees, counterclockwise, since y grows upward. That is the
+  same convention `picture` uses.
+- **They last.** Nothing resets them between frames, because there is no
+  `draw` loop. Undo them, or wrap each frame in `push` and `pop`.
+- **What they leave alone.** `clear` always fills the whole canvas.
+  `color_at` and `mouse_x`/`mouse_y` work in plain user coordinates, ignoring
+  the transformation. `set_x_scale` and `set_y_scale` are not saved by `push`.
+  A transformation made before a scale change is read in the new scale.
 
 ### Input
 
