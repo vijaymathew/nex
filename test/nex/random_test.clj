@@ -1,6 +1,7 @@
 (ns nex.random-test
   "math/Random (lib/math/random.nex): seedable pseudo-random numbers over
-   java.util.SplittableRandom, plus the generic `shuffle` function.
+   java.util.SplittableRandom, its Perlin `noise`, plus the generic
+   `shuffle` function.
    Behaviour is asserted on both backends."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -96,6 +97,42 @@
                "print(mean.abs < 0.05)"
                "print((squares / n.to_real - mean * mean - 1.0).abs < 0.05)"))))
 
+(deftest noise-is-smooth-repeatable-and-in-range
+  (let [out (both "let a: Random := create Random.with_seed(42)"
+                  "let lo: Real := 0.0"
+                  "let hi: Real := 0.0"
+                  "let jump: Real := 0.0"
+                  "let whole_zero: Boolean := true"
+                  "let prev: Real := a.noise(-50.0)"
+                  "from let i: Integer := 1 until i > 10000 do"
+                  "  let t: Real := i.to_real * 0.01 - 50.0"
+                  "  let v: Real := a.noise(t)"
+                  "  lo := lo.min(v)"
+                  "  hi := hi.max(v)"
+                  "  jump := jump.max((v - prev).abs)"
+                  "  prev := v"
+                  "  if i % 100 = 0 and v /= 0.0 then whole_zero := false end"
+                  "  i := i + 1"
+                  "end"
+                  "print(lo >= -1.0 and hi <= 1.0)"
+                  "print(lo < -0.5 and hi > 0.5)"
+                  "print(jump < 0.05)"
+                  "print(whole_zero)"
+                  "print(a.noise(3.7) = a.noise(3.7))"
+                  "print(a.noise(3.7) = create Random.with_seed(42).noise(3.7))"
+                  "print(a.noise(3.7) /= create Random.with_seed(43).noise(3.7))"
+                  ;; noise takes nothing from the generator.
+                  "print(a.uniform() = create Random.with_seed(42).uniform())"
+                  ;; Pinned, so the curve for a seed does not change unnoticed.
+                  "print(create Random.with_seed(42).noise(0.5))")]
+    (is (= ["true" "true" "true" "true" "true" "true" "true" "true"
+            "0.3448700045921882"]
+           out)))
+  (testing "an unseeded generator's noise is repeatable too"
+    (is (= ["true"]
+           (both "let r: Random := create Random.make"
+                 "print(r.noise(2.25) = r.noise(2.25))")))))
+
 (deftest shuffle-permutes-in-place
   (is (= ["[1, 2, 3, 4, 5, 6, 7, 8]" "true" "[\"only\"]" "[]"]
          (both "let r: Random := create Random.with_seed(3)"
@@ -117,4 +154,5 @@
 
 (deftest contracts
   (is (raises-on-both? "print(create Random.with_seed(1).below(0))" "positive"))
-  (is (raises-on-both? "print(create Random.with_seed(1).between(3, 2))" "ordered")))
+  (is (raises-on-both? "print(create Random.with_seed(1).between(3, 2))" "ordered"))
+  (is (raises-on-both? "print(create Random.with_seed(1).noise(1.0 / 0.0))" "finite")))

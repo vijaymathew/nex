@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **`Random.noise(t)` gives Perlin noise.** It returns a `Real` from `-1.0`
+  to `1.0` that changes smoothly as `t` changes, for wandering motion, wind
+  or terrain: `random.noise(time * 0.05)`. A generator gives the same value
+  for the same `t` every time, and two generators with the same seed give the
+  same noise, on both backends. It is `0.0` at every whole number. Calling it
+  does not change what `uniform`, `below`, `between` and `gaussian` return, so
+  adding noise to a seeded program leaves its other numbers as they were.
+
 ## 0.8.0 - 2026-11-27
 
 - **An `extend` block can be typed into the REPL.** The REPL did not count

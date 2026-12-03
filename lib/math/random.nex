@@ -6,13 +6,15 @@
 --
 --   let random: Random := create Random.with_seed(42)
 --   let roll: Integer := random.between(1, 6)
---   let noise: Real := random.gaussian() * 3.0      -- spread of 3
+--   let jitter: Real := random.gaussian() * 3.0     -- spread of 3
+--   let wind: Real := random.noise(time * 0.1)      -- drifts smoothly
 --   shuffle(cards, random)
 --
 -- Made with `make`, it starts somewhere different every time.
 --
 -- Built on Java's SplittableRandom; not meant for cryptography.
 
+import java.lang.Long
 import java.util.SplittableRandom
 
 class Random
@@ -20,12 +22,16 @@ class Random
 
   private feature
     generator: Any
+    -- Picks the gradients behind `noise`. Kept apart from `generator`, so
+    -- calling `noise` never changes what the other features return.
+    noise_seed: Integer
 
 create
   -- A generator that gives different numbers on every run.
   make() do
     with "java" do
       generator := SplittableRandom.new()
+      noise_seed := SplittableRandom.new().nextLong()
     end
   end
 
@@ -34,6 +40,7 @@ create
   with_seed(seed: Integer) do
     with "java" do
       generator := SplittableRandom.new(seed)
+      noise_seed := SplittableRandom.new(seed).split().nextLong()
     end
   end
 
@@ -75,6 +82,37 @@ feature
     with "java" do
       result := generator.nextGaussian()
     end
+  end
+
+  -- Perlin noise at time t: a Real from -1.0 to 1.0 that changes smoothly
+  -- as t changes, for wandering motion, wind or terrain. The same generator
+  -- always gives the same value for the same t, and calling it does not
+  -- change what the other features return. It is 0.0 at every whole t
+  -- and changes about once per unit, so step t in fractions (t * 0.05).
+  noise(t: Real): Real
+  require
+    finite: t.is_finite
+  do
+    let cell: Integer := t.floor
+    let f: Real := t - cell.to_real
+    let left: Real := gradient(cell) * f
+    let right: Real := gradient(cell + 1) * (f - 1.0)
+    let fade: Real := f * f * f * (f * (f * 6.0 - 15.0) + 10.0)
+    -- Unscaled, the blend stays within -0.5..0.5.
+    result := (2.0 * (left + fade * (right - left))).clamp(-1.0, 1.0)
+  ensure
+    in_range: result >= -1.0 and result <= 1.0
+  end
+
+private feature
+  -- The slope of the noise at whole number i: a Real from -1.0 up to 1.0,
+  -- fixed by noise_seed and i.
+  gradient(i: Integer): Real do
+    let u: Real := 0.0
+    with "java" do
+      u := SplittableRandom.new(Long.sum(noise_seed, i)).nextDouble()
+    end
+    result := 2.0 * u - 1.0
   end
 end
 
