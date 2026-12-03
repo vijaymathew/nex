@@ -164,6 +164,115 @@
                 "let p := c.color_at(0.5, 0.5)"
                 "print(p.red = 255 and p.green > 100 and p.green < 155 and p.green = p.blue)")))))
 
+(deftest translate-rotate-and-scale-move-later-drawing
+  (is (= ["Color(255, 0, 0)" "Color(255, 255, 255)"
+          "Color(0, 0, 255)" "Color(255, 255, 255)"
+          "Color(0, 255, 0)" "Color(255, 255, 255)"
+          "Color(0, 0, 0)" "Color(255, 255, 255)"]
+         (both (program
+                "let c := create Canvas.make(100, 100)"
+                ;; translate: the origin moves to (0.7, 0.3)
+                "c.translate(0.7, 0.3)"
+                "c.set_pen_color(Color.RED)"
+                "c.filled_square(0.0, 0.0, 0.05)"
+                "c.translate(-0.7, -0.3)"
+                "print(c.color_at(0.7, 0.3))"
+                "print(c.color_at(0.05, 0.05))"
+                ;; rotate: 45 degrees turns a bar along x onto the diagonal
+                "c.translate(0.5, 0.5)"
+                "c.rotate(45.0)"
+                "c.set_pen_color(Color.BLUE)"
+                "c.filled_rectangle(0.0, 0.0, 0.3, 0.02)"
+                "c.rotate(-45.0)"
+                "c.translate(-0.5, -0.5)"
+                "print(c.color_at(0.6, 0.6))"
+                "print(c.color_at(0.6, 0.4))"
+                ;; counterclockwise: 90 degrees takes +x to +y
+                "c.translate(0.2, 0.5)"
+                "c.rotate(90.0)"
+                "c.set_pen_color(Color.GREEN)"
+                "c.filled_circle(0.2, 0.0, 0.03)"
+                "c.rotate(-90.0)"
+                "c.translate(-0.2, -0.5)"
+                "print(c.color_at(0.2, 0.7))"
+                "print(c.color_at(0.4, 0.5))"
+                ;; scale: across by 3 and up by 1 stretches a circle sideways
+                "c.translate(0.5, 0.15)"
+                "c.scale(3.0, 1.0)"
+                "c.set_pen_color(Color.BLACK)"
+                "c.filled_circle(0.0, 0.0, 0.05)"
+                "c.scale(1.0 / 3.0, 1.0)"
+                "c.translate(-0.5, -0.15)"
+                "print(c.color_at(0.62, 0.15))"
+                "print(c.color_at(0.5, 0.23))")))))
+
+(deftest transforms-compose-in-local-coordinates
+  ;; Translate then rotate turns about the new origin; rotate then translate
+  ;; moves along the turned axes.
+  (is (= ["Color(255, 0, 0)" "Color(0, 0, 255)"]
+         (both (program
+                "let c := create Canvas.make(100, 100)"
+                "c.push()"
+                "c.translate(0.5, 0.5)"
+                "c.rotate(90.0)"
+                "c.translate(0.3, 0.0)"
+                "c.set_pen_color(Color.RED)"
+                "c.filled_square(0.0, 0.0, 0.04)"
+                "c.pop()"
+                "print(c.color_at(0.5, 0.8))"
+                "c.push()"
+                "c.scale(0.5)"
+                "c.translate(0.4, 0.4)"
+                "c.set_pen_color(Color.BLUE)"
+                "c.filled_square(0.0, 0.0, 0.04)"
+                "c.pop()"
+                "print(c.color_at(0.2, 0.2))")))))
+
+(deftest push-and-pop-save-transform-pen-and-font
+  (is (= ["0" "2" "Color(255, 0, 0)" "3.0" "Font(Serif, 30)" "1"
+          "Color(0, 0, 0)" "1.0" "Font(SansSerif, 16)" "0" "Color(0, 255, 0)"]
+         (both (program
+                "let c := create Canvas.make(100, 100)"
+                "print(c.push_depth)"
+                "c.push()"
+                "c.translate(0.1, 0.0)"
+                "c.push()"
+                "print(c.push_depth)"
+                "c.set_pen_color(Color.RED)"
+                "c.set_pen_radius(3.0)"
+                "c.set_font(Font.SERIF.with_size(30))"
+                "c.translate(0.5, 0.5)"
+                "print(c.pen_color)"
+                "print(c.pen_radius)"
+                "print(c.font)"
+                "c.pop()"
+                "print(c.push_depth)"
+                "print(c.pen_color)"
+                "print(c.pen_radius)"
+                "print(c.font)"
+                ;; still translated by the outer push's 0.1
+                "c.set_pen_color(Color.GREEN)"
+                "c.filled_square(0.2, 0.5, 0.03)"
+                "c.pop()"
+                "print(c.push_depth)"
+                "print(c.color_at(0.3, 0.5))")))))
+
+(deftest transforms-survive-a-scale-change-and-spare-clear
+  (is (= ["Color(255, 0, 0)" "Color(0, 0, 0)" "Color(0, 0, 0)"]
+         (both (program
+                "let c := create Canvas.make(100, 100)"
+                "c.translate(5.0, 5.0)"
+                ;; the translation is in user units, read in the new scale
+                "c.set_x_scale(0.0, 10.0)"
+                "c.set_y_scale(0.0, 10.0)"
+                "c.set_pen_color(Color.RED)"
+                "c.filled_square(1.0, 1.0, 0.5)"
+                "print(c.color_at(6.0, 6.0))"
+                "c.scale(0.01)"
+                "c.clear(Color.BLACK)"
+                "print(c.color_at(0.1, 0.1))"
+                "print(c.color_at(9.9, 9.9))")))))
+
 (deftest text-draws-something
   (is (= ["true"]
          (both (program
@@ -274,7 +383,16 @@
                        "non_negative_radius"))
   (is (raises-on-both? (program "let c := create Canvas.make(10, 10)"
                                 "print(c.color_at(2.0, 0.5))")
-                       "inside_x")))
+                       "inside_x"))
+  (is (raises-on-both? (program "let c := create Canvas.make(10, 10)"
+                                "c.pop()")
+                       "pushed"))
+  (is (raises-on-both? (program "let c := create Canvas.make(10, 10)"
+                                "c.scale(0.0)")
+                       "non_zero"))
+  (is (raises-on-both? (program "let c := create Canvas.make(10, 10)"
+                                "c.scale(2.0, 0.0)")
+                       "non_zero")))
 
 ;; ---------------------------------------------------------------------------
 ;; Input

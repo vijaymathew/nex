@@ -47,6 +47,22 @@
 -- The window closes with the program: a script that should stay on screen
 -- ends with `wait_until_closed()`.
 --
+-- Transformations. As in Processing, `translate`, `rotate` and `scale` move,
+-- turn and stretch everything drawn after them, text, pictures and pen width
+-- included, and each works in the coordinates the earlier ones made. `push`
+-- saves them, with the pen and font, and `pop` brings that back, so a part of
+-- a drawing can be placed without disturbing the rest:
+--
+--   c.push()
+--   c.translate(0.5, 0.5)       -- origin to the centre
+--   c.rotate(30.0)              -- degrees, counterclockwise
+--   c.filled_square(0.0, 0.0, 0.1)
+--   c.pop()
+--
+-- They are in user coordinates, and they last until undone: there is no
+-- frame loop to reset them, so an animation wraps each frame in push/pop.
+-- `clear`, `color_at` and the mouse position ignore them.
+--
 -- Input. While the window is open, the mouse and keyboard are polled, as in
 -- StdDraw: `mouse_x`/`mouse_y` (user coordinates), `is_mouse_pressed`,
 -- `has_next_key_typed`/`next_key_typed` (characters, oldest first) and
@@ -118,7 +134,12 @@ create
       window_open := false
       title := "Nex Canvas"
       input := create Canvas_Input.make()
+      saved_transforms := []
+      saved_pen_colors := []
+      saved_pen_radii := []
+      saved_fonts := []
       with "java" do
+        transform := AffineTransform.new()
         offscreen := BufferedImage.new(w, h, BufferedImage.TYPE_INT_RGB)
         onscreen := BufferedImage.new(w, h, BufferedImage.TYPE_INT_RGB)
         graphics := offscreen.createGraphics()
@@ -204,6 +225,11 @@ feature
   -- Whether the key with this code (a Key constant) is held down.
   is_key_pressed(code: Integer): Boolean do
     result := input.is_key_pressed(code)
+  end
+
+  -- How many `push`es have not been matched by a `pop` yet.
+  push_depth(): Integer do
+    result := saved_transforms.length
   end
 
   -- Whether this canvas currently has a window on screen.
@@ -365,6 +391,85 @@ feature
     end
 
 feature
+  -- Transformations. Each applies to what is drawn after it, in the
+  -- coordinates made by the ones before it.
+
+  -- Move the origin to (DX, DY): what is drawn at (x, y) from now on lands
+  -- where (x + dx, y + dy) would have.
+  translate(dx, dy: Real) do
+    with "java" do
+      transform.translate(dx, dy)
+    end
+    apply_transform()
+  end
+
+  -- Turn what is drawn from now on DEGREES counterclockwise about the
+  -- origin. To turn about another point, `translate` to it first.
+  rotate(degrees: Real) do
+    let turn: Real := degrees.to_radians
+    with "java" do
+      transform.rotate(turn)
+    end
+    apply_transform()
+  end
+
+  -- Scale what is drawn from now on by FACTOR about the origin, pen width
+  -- and text included.
+  scale(factor: Real)
+    require
+      non_zero: factor /= 0.0
+    do
+      scale(factor, factor)
+    end
+
+  -- Scale what is drawn from now on by FX across and FY up about the
+  -- origin. A negative factor mirrors.
+  scale(fx, fy: Real)
+    require
+      non_zero: fx /= 0.0 and fy /= 0.0
+    do
+      with "java" do
+        transform.scale(fx, fy)
+      end
+      apply_transform()
+    end
+
+  -- Save the transformation, pen color, pen radius and font, for `pop` to
+  -- bring back.
+  push() do
+    with "java" do
+      saved_transforms.add(AffineTransform.new(transform))
+    end
+    saved_pen_colors.add(pen_color)
+    saved_pen_radii.add(pen_radius)
+    saved_fonts.add(font)
+  ensure
+    one_more: push_depth = old push_depth + 1
+  end
+
+  -- Bring back the transformation, pen color, pen radius and font saved by
+  -- the last `push` not yet popped.
+  pop()
+    require
+      pushed: push_depth > 0
+    do
+      let last: Integer := saved_transforms.length - 1
+      transform := saved_transforms.get(last)
+      pen_color := saved_pen_colors.get(last)
+      pen_radius := saved_pen_radii.get(last)
+      font := saved_fonts.get(last)
+      saved_transforms.remove(last)
+      saved_pen_colors.remove(last)
+      saved_pen_radii.remove(last)
+      saved_fonts.remove(last)
+      apply_transform()
+      apply_pen()
+      apply_font()
+    ensure
+      one_fewer: push_depth = old push_depth - 1
+    end
+
+feature
   -- Control commands.
 
   -- Make X0..X1 the visible x range. Does not change anything already drawn.
@@ -374,6 +479,7 @@ feature
     do
       x_min := x0
       x_max := x1
+      apply_transform()
     ensure
       set: x_min = x0 and x_max = x1
     end
@@ -385,6 +491,7 @@ feature
     do
       y_min := y0
       y_max := y1
+      apply_transform()
     ensure
       set: y_min = y0 and y_max = y1
     end
@@ -499,11 +606,14 @@ feature
     clear(Color.WHITE)
   end
 
-  -- Fill the whole canvas with COLOR.
+  -- Fill the whole canvas with COLOR, whatever the transformation.
   clear(color: Color) do
     use_color(color)
     with "java" do
+      let held := graphics.getTransform()
+      graphics.setTransform(AffineTransform.new())
       graphics.fillRect(0, 0, width, height)
+      graphics.setTransform(held)
     end
     apply_pen()
     drawn()
@@ -580,6 +690,13 @@ private feature
   frame: ?Any
   label: ?Any
   window_open: Boolean
+  -- What translate, rotate and scale have built, in user coordinates.
+  transform: Any
+  -- What each unmatched `push` saved, oldest first.
+  saved_transforms: Array[Any]
+  saved_pen_colors: Array[Color]
+  saved_pen_radii: Array[Real]
+  saved_fonts: Array[Font]
 
   new_images() do
     with "java" do
@@ -590,8 +707,8 @@ private feature
     prepare_graphics()
   end
 
-  -- Antialiasing, a white background, and the current pen and font, on
-  -- freshly made images.
+  -- Antialiasing, a white background, and the current pen, font and
+  -- transformation, on freshly made images.
   prepare_graphics() do
     with "java" do
       graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
@@ -605,6 +722,7 @@ private feature
     end
     apply_pen()
     apply_font()
+    apply_transform()
   end
 
   open_window() do
@@ -688,6 +806,34 @@ private feature
     with "java" do
       graphics.setColor(ColorUIResource.new(c.red, c.green, c.blue))
       graphics.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, c.alpha / 255.0))
+    end
+  end
+
+  -- Give graphics the user-space transform as a pixel-space one. The drawing
+  -- commands turn user points into pixels (sx, sy) before Java2D sees them,
+  -- so Java2D must undo that, transform, and redo it: pixels * transform *
+  -- pixels^-1. With no transform, the identity, exactly, so drawing is
+  -- unchanged to the last bit.
+  apply_transform() do
+    let identity: Boolean := true
+    with "java" do
+      identity := transform.isIdentity()
+    end
+    if identity then
+      with "java" do
+        graphics.setTransform(AffineTransform.new())
+      end
+    else
+      let a: Real := width / (x_max - x_min)
+      let d: Real := -(height / (y_max - y_min))
+      let e: Real := -(x_min * a)
+      let f: Real := -(y_max * d)
+      with "java" do
+        let g := AffineTransform.new(a, 0.0, 0.0, d, e, f)
+        g.concatenate(transform)
+        g.concatenate(AffineTransform.new(1.0 / a, 0.0, 0.0, 1.0 / d, -e / a, -f / d))
+        graphics.setTransform(g)
+      end
     end
   end
 
