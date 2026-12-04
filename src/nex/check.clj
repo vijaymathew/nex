@@ -481,7 +481,9 @@
   (let [others (sort (disj (set via) (:routine-name (:routine (peek steps)))))]
     (when (seq others)
       (println (str "        also met calling " (str/join ", " others)))))
-  (println (str "        " (if saved? "example saved by an earlier run" "shortest example found")
+  (println (str "        " (cond saved? "example saved by an earlier run"
+                                (:shrink? opts) "shortest example found"
+                                :else "example found, not shortened")
                 " (" (plural (count steps) "step") "):"))
   (print-steps steps outcome opts))
 

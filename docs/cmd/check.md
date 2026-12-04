@@ -113,6 +113,8 @@ failures:
   example found. Its statements make the objects (`o1`, `o2`, ...), bind
   results (`r1`, ...), and make the call, which is marked with what went
   wrong. Pasted into a Nex file after the classes, they show the failure.
+  With `--no-shrink` the example is reported as it was found, under
+  `example found, not shortened`.
 - `also met calling` lists other routines whose calls broke the same
   contract.
 - `note` lines say which routines were not called and why, which were never
