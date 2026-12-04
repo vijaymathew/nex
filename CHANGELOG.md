@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.1 - 2026-12-04
+
 - **`nex check FILE` tests a file's classes against their own contracts.**
   It creates objects, calls their public routines in random sequences with
   generated arguments, and reports each way it finds to break a contract,
