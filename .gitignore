@@ -26,5 +26,8 @@ docs/book/Beyond-Code----Building-Software-Systems-That-Last.tex
 # REPL history
 .nex_history
 
+# Failures saved by `nex check`, when it is run on the examples
+.nex-check/
+
 notes.txt
 .codex

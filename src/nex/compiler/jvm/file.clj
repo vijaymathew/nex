@@ -291,7 +291,9 @@
   Returns:
   {:program-class <binary-name>
    :main-class <binary-name>
-   :classes {<binary-name> <byte-array> ...}}"
+   :classes {<binary-name> <byte-array> ...}
+   :classes-edn <the class table the launcher bootstraps its state from>
+   :imports-edn <its imports>}"
   ([source-id ast] (compile-ast source-id ast {}))
   ([source-id ast opts]
    (try
@@ -450,7 +452,11 @@
                              @dispatch-keys)]
        {:program-class (desc/binary-class-name program-internal-name)
         :main-class (desc/binary-class-name launcher-internal-name)
-        :classes class-bytes})
+        :classes class-bytes
+        ;; What the launcher bootstraps its state from, for a caller that
+        ;; runs the program without it (nex.check.compiled).
+        :classes-edn classes-edn
+        :imports-edn imports-edn})
      (catch clojure.lang.ExceptionInfo e
        (let [diagnostics (format-exception-diagnostics e)]
          (if (seq diagnostics)

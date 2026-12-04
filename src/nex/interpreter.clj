@@ -449,7 +449,16 @@
 (def build-builtin-scalar-class bootstrap/build-builtin-scalar-class)
 
 (defn make-context
-  "Create a new runtime context."
+  "Create a new runtime context.
+
+   A tool driving the interpreter (nex.check) may add two keys, which every
+   context derived from this one keeps:
+   - :on-routine-entered, a function called with a routine's (or
+     constructor's) context once its precondition has held, before its body
+     runs; its :debug-depth says how deep the call is.
+   - :interruptible?, true to make a loop stop, throwing
+     InterruptedException, when its thread is interrupted, so that code run
+     under a time limit can be stopped."
   []
   (let [globals (make-env)]
     (let [ctx (->Context
@@ -881,6 +890,27 @@
 (def Class-invariant bi/Class-invariant)
 (def report-contract-violation bi/report-contract-violation)
 
+(defn- routine-name
+  "The routine a contract violation names (its :routine) for the routine
+   METHOD of the class CLASS-NAME declares, METHOD-DEF its definition:
+   \"Class.name\", the class without generic arguments (`Box`, not
+   `Box[Integer]`, as compiled code names it); a free function's own name
+   (its wrapper class's `callN` is not what the program wrote); nil for a
+   closure's `callN`, which is named instead by the routine that made it
+   (the :current-routine its :enclosing carries)."
+  [class-name method-def method]
+  (cond
+    (:function-name method-def) (:function-name method-def)
+    (nil? class-name) nil
+    (str/starts-with? class-name "AnonymousFunction_") nil
+    :else (let [i (str/index-of class-name "[")]
+            (str (if i (subs class-name 0 i) class-name) "." method))))
+
+(defn- ctx-routine
+  "The routine CTX runs the code of (see routine-name), or nil outside any."
+  [ctx]
+  (:current-routine ctx))
+
 (defn check-assertions
   "Check a list of assertions. Throws exception if any fail.
    No-op when `:skip-contracts?` is set on ctx — require/ensure/invariant are
@@ -894,7 +924,9 @@
         (when-not result
           (report-contract-violation contract-type
                                      (if label-expr (eval-node ctx label-expr) label)
-                                     condition))))))
+                                     condition
+                                     nil
+                                     (ctx-routine ctx)))))))
 
 (defn check-class-invariant
   "Check the class invariant for an object or class context."
@@ -1120,25 +1152,33 @@
    ancestor reached along another path, whose copy of its fields is a
    different one, has its own clauses checked again on that copy. A clause
    may call the object's queries, so OBJ is the current object meanwhile.
-   ON-ENTRY-OF names the routine (\"Class.name\") when this is the check on
-   entry to a qualified call."
-  ([ctx class-def obj] (check-object-invariant ctx class-def obj nil))
-  ([ctx class-def obj on-entry-of]
+   ROUTINE names the routine (\"Class.name\") the check is for, on its entry
+   or exit, or is nil when there is none (`create C` with no constructor);
+   ON-ENTRY-OF names it too when this is the check on entry to a qualified
+   call. A violation reports both (see bi/on-entry-data)."
+  ([ctx class-def obj routine] (check-object-invariant ctx class-def obj routine nil))
+  ([ctx class-def obj routine on-entry-of]
    (when-not *validating-invariant*
      (let [^objects st (.get ^ThreadLocal bi/invariant-check-state)
-           outer (aget st 1)]
+           outer-entry (aget st 1)
+           outer-routine (aget st 2)]
        (aset st 1 on-entry-of)
+       (aset st 2 routine)
        (try
          (binding [*validating-invariant* true]
            (check-object-invariant* ctx class-def obj))
-         (finally (aset st 1 outer)))))))
+         (finally
+           (aset st 1 outer-entry)
+           (aset st 2 outer-routine)))))))
 
 (defn- check-object-invariant*
   [ctx class-def obj]
   (let [fields (:fields obj)
         inv-ctx (-> ctx
                     (assoc :current-object obj)
-                    (dissoc :current-target :caller-env :param-names :modified-fields :in-constructor?))]
+                    ;; An invariant's clauses belong to no routine.
+                    (dissoc :current-target :caller-env :param-names :modified-fields :in-constructor?
+                            :current-routine))]
     (let [env (make-env (:current-env ctx))]
       (bind-fields! env fields {})
       (check-class-invariant (assoc inv-ctx :current-env env :current-path [] :current-view {})
@@ -2061,7 +2101,8 @@
     (:current-object ctx)
     (assoc :enclosing (assoc (select-keys ctx [:current-object :current-class-name :current-target
                                                :caller-env :current-path :current-view
-                                               :param-names :modified-fields :live])
+                                               :param-names :modified-fields :live
+                                               :current-routine])
                              :in-closure? true))))
 
 (defn- write-back-target!
@@ -2241,6 +2282,10 @@
                         (assoc :current-path path)
                         (assoc :current-view view)
                         (assoc :current-method-name method)
+                        (assoc :current-routine
+                               (routine-name (:name (or (:source-class method-lookup)
+                                                        parent-class-def))
+                                             callable method))
                         (update :debug-stack (fnil conj [])
                                 {:class parent-class-name
                                  :method method
@@ -2523,6 +2568,7 @@
                         (assoc :current-path path)
                         (assoc :current-view view)
                         (assoc :current-method-name method)
+                        (assoc :current-routine (routine-name (:name source-class) method-def method))
                         (dissoc :old-values)
                         (assoc :modified-fields modified-fields)
                         (update :debug-stack (fnil conj [])
@@ -2542,9 +2588,12 @@
             ;; mid-update or behind its back.
             _ (when-not (:unchecked-call? ctx)
                 (check-object-invariant new-ctx class-def obj
+                                        (routine-name (:name source-class) method-def method)
                                         (str (:name class-def) "." method)))
             _ (when-let [require-assertions effective-require]
                 (check-assertions new-ctx require-assertions Precondition))
+            _ (when-let [entered (:on-routine-entered ctx)]
+                (entered new-ctx))
             old-values (when-not (:skip-contracts? ctx)
                          (record-old-values new-ctx effective-ensure))
             _ (try
@@ -2569,7 +2618,8 @@
           ;; invariant on exit; an unqualified one (`f`) runs mid-routine,
           ;; where the invariant may be broken for a moment.
           (when-not (:unchecked-call? ctx)
-            (check-object-invariant new-ctx class-def updated-obj))
+            (check-object-invariant new-ctx class-def updated-obj
+                                    (routine-name (:name source-class) method-def method)))
           (write-back-target! ctx target updated-obj source-obj)
           (annotate-reference-result target obj result)
           (catch Exception e
@@ -3182,7 +3232,8 @@
   (maybe-debug-pause ctx node)
   (doseq [{:keys [label condition]} (:assertions node)]
     (when-not (eval-node ctx condition)
-      (report-contract-violation bi/Assertion label condition (:dbg/line node))))
+      (report-contract-violation bi/Assertion label condition (:dbg/line node)
+                                 (ctx-routine ctx))))
   nil)
 
 (defn- rescue-exception-value
@@ -3430,6 +3481,10 @@
     (loop [last-result nil
            prev-variant nil
            iteration 0]
+      ;; A tool that runs code with a time limit (nex.check) stops it by
+      ;; interrupting its thread; only then is a loop asked to notice.
+      (when (and (:interruptible? ctx) (.isInterrupted (Thread/currentThread)))
+        (throw (InterruptedException. "interrupted")))
       ;; Check invariant before iteration (if present)
       (when invariant
         (check-assertions loop-ctx invariant Loop-invariant))
@@ -3447,18 +3502,20 @@
                 ;; variant is what makes strict decrease a termination argument)
                 _ (when (and variant (neg? curr-variant))
                     (throw (ex-info "Loop variant must be non-negative"
-                                    {:builtin-kind "Variant_Violation"
-                                     :iteration iteration
-                                     :current-variant curr-variant})))
+                                    (cond-> {:builtin-kind "Variant_Violation"
+                                             :iteration iteration
+                                             :current-variant curr-variant}
+                                      (ctx-routine loop-ctx) (assoc :routine (ctx-routine loop-ctx))))))
 
                 ;; Check variant decreases (if present and not first iteration)
                 _ (when (and variant prev-variant)
                     (when-not (< curr-variant prev-variant)
                       (throw (ex-info "Loop variant must decrease"
-                                      {:builtin-kind "Variant_Violation"
-                                       :iteration iteration
-                                       :previous-variant prev-variant
-                                       :current-variant curr-variant}))))
+                                      (cond-> {:builtin-kind "Variant_Violation"
+                                               :iteration iteration
+                                               :previous-variant prev-variant
+                                               :current-variant curr-variant}
+                                        (ctx-routine loop-ctx) (assoc :routine (ctx-routine loop-ctx)))))))
 
                 ;; Execute loop body in a NEW scope each iteration
                 ;; This ensures 'let' creates shadowed variables that don't persist
@@ -3947,6 +4004,7 @@
                       (assoc :current-path path)
                       (assoc :current-view view)
                       (assoc :current-method-name constructor)
+                      (assoc :current-routine (routine-name source-class-name ctor-def constructor))
                       (assoc :in-constructor? true)
                       (update :debug-stack (fnil conj [])
                               {:class source-class-name
@@ -3958,6 +4016,8 @@
                       (assoc :debug-depth (inc (or (:debug-depth ctx) 0))))
           _ (when-let [require-assertions (:require ctor-def)]
               (check-assertions new-ctx require-assertions Precondition))
+          _ (when-let [entered (:on-routine-entered ctx)]
+              (entered new-ctx))
           old-values (when-not (:skip-contracts? ctx)
                        (record-old-values new-ctx (:ensure ctor-def)))
           _ (if-let [rescue (:rescue ctor-def)]
@@ -3995,7 +4055,12 @@
     ;; Check class invariant with object fields in scope
     (if class-def
       (do
-        (check-object-invariant ctx class-def obj)
+        (check-object-invariant ctx class-def obj
+                                (when constructor
+                                  (when-let [ctor-def (lookup-constructor-with-inheritance
+                                                       ctx class-def constructor)]
+                                    (routine-name (:name (:source-class ctor-def))
+                                                  ctor-def constructor))))
         ;; Return the object
         obj)
       ;; Java interop fallback (CLJ only)

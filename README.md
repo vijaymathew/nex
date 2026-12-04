@@ -421,6 +421,51 @@ which the `nex` launcher takes for itself. Prefer `#!/usr/bin/env nex` to a
 fixed path such as `#!/usr/local/bin/nex`: `nex` is itself a shell script,
 and not every system allows a `#!` line to name one directly.
 
+### Testing Against Contracts
+
+`nex check` tests a file's classes using the contracts they already have,
+with no tests to write. It creates objects and calls their public routines
+in random sequences, with generated arguments, and reports every way it
+finds to break a contract, each shrunk to the shortest example it can find:
+
+```
+$ nex check examples/stack.nex
+Checking examples/stack.nex (seed 1, compiled)
+
+class Stack[Integer]: 100 sequences, 1024 calls (292 rejected by preconditions)
+  FAIL  Class invariant `positive_capacity` does not hold after Stack.make
+        shortest example found (1 step):
+        let o1 := create Stack[Integer].make(0)    -- Class invariant violation: positive_capacity
+  ...
+```
+
+Here `make` needs `require capacity > 0`. The contracts decide every
+outcome:
+
+- A call whose precondition does not hold is the checker's mistake, and is
+  dropped.
+- Once the precondition holds, a broken postcondition, class invariant,
+  `assert`, loop invariant or variant is a failure. So is a precondition of
+  a routine called from inside the routine, a crash (a void value, an index
+  out of range, division by zero), and a call that does not return.
+- An exception a routine raises itself is how it reports an error, so it is
+  only noted. `--strict` counts it as a failure.
+
+The program runs compiled, as `nex FILE` runs it; `--interpret` runs it on
+the interpreter instead. A routine that takes a function gets one of a few
+`fn`s that fit its type, such as `fn (a: Integer): Boolean do result := a > 0
+end`. A generic class is tested as one instantiation (`Stack[Integer]`).
+Routines that may use files, the network, the clock, threads or Java are not
+called unless `--allow-effects` is given. The report also says which routines
+were never tested, and which have no postcondition, so that only crashes can
+be found there.
+
+Failures are saved in `.nex-check/` beside the file, and tried first on the
+next run, which says which of them are fixed. `nex check` exits with status
+1 when it finds a failure. `--seed N` repeats a run. Run
+`nex check --help` for the other options, and see the
+[command reference](docs/cmd/check.md) for the details.
+
 ---
 
 ## Language Reference
@@ -516,6 +561,7 @@ nex/
 | [Development Notes](docs/md/DEVELOPMENT.md) | Architecture and contribution notes |
 | [JVM Bytecode Translation Reference](https://schemer.in/nex/docs/design/chapter_5.html) | How the current JVM backend lowers and emits Nex programs |
 | [Library Reference Index](docs/ref/index.md) | Standard library reference (collections, I/O, networking, time, ...) |
+| [Command Reference](docs/cmd/README.md) | The `nex` command: running, the REPL, `compile`, `check`, `format`, `doc`, `eval` |
 
 ### Library Reference
 

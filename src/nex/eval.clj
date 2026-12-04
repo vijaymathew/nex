@@ -268,6 +268,34 @@
           (update :functions #(vec (concat % missing)))
           (update :classes #(vec (concat % (keep :class-def missing))))))))
 
+(defn prepare-file
+  "Parse and type-check a Nex file, as eval-file does before running it:
+   {:source-id its canonical path, :ast the program as the interpreter runs
+   it, :module-ast the program with its interned files merged in, as the type
+   checker saw it and the compiler compiles it}. Throws on a parse or type
+   error. {:max-errors n} caps how many type errors are reported;
+   {:extra-source text} adds TEXT, Nex declarations, after the file's own
+   (nex.check.compiled's wrapper functions)."
+  [file-path opts]
+  (let [source-id (.getCanonicalPath (io/file file-path))
+        source (cond-> (slurp source-id)
+                 (:extra-source opts) (str "\n" (:extra-source opts)))
+        ;; `console` and `program` (see nex.predeclared), declared before
+        ;; the program's first statement.
+        ast (predeclared/add (parser/ast source))
+        {:keys [module-ast lambda-types refinement-sites]} (type-check-ast! source-id ast (:max-errors opts))]
+    ;; The interpreter loads interned files itself, so it gets the program's
+    ;; own AST (with its lambdas' inferred types and refinement-site checks,
+    ;; the latter found by value in the merged program the checker saw),
+    ;; not the merged one.
+    {:source-id source-id
+     :ast (-> ast
+              (with-interned-refinements module-ast)
+              (with-generated-checks module-ast)
+              (extend/rewrite-checked-sites nil refinement-sites)
+              (tc/apply-inferred-lambda-types lambda-types))
+     :module-ast module-ast}))
+
 (defn eval-file
   "Parse and evaluate a Nex file. opts: {:interpret? bool} to force the
    tree-walking interpreter instead of the compiled JVM backend; {:skip-contracts?
@@ -279,23 +307,8 @@
    (nex.typechecker/default-max-errors otherwise)."
   ([file-path] (eval-file file-path {}))
   ([file-path opts]
-   (let [source-id (.getCanonicalPath (io/file file-path))
-         source (slurp source-id)
-         ;; `console` and `program` (see nex.predeclared), declared before
-         ;; the program's first statement.
-         ast (predeclared/add (parser/ast source))
-         {:keys [module-ast lambda-types refinement-sites]} (type-check-ast! source-id ast (:max-errors opts))]
-     ;; The interpreter loads interned files itself, so it gets the program's
-     ;; own AST (with its lambdas' inferred types and refinement-site checks,
-     ;; the latter found by value in the merged program the checker saw),
-     ;; not the merged one.
-     (run-ast source-id
-              (-> ast
-                  (with-interned-refinements module-ast)
-                  (with-generated-checks module-ast)
-                  (extend/rewrite-checked-sites nil refinement-sites)
-                  (tc/apply-inferred-lambda-types lambda-types))
-              module-ast opts))))
+   (let [{:keys [source-id ast module-ast]} (prepare-file file-path opts)]
+     (run-ast source-id ast module-ast opts))))
 
 ;;
 ;; Where a runtime error happened

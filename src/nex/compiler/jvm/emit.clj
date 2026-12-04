@@ -1528,7 +1528,11 @@
    "java-call-static"                        ["java-call-static" [:state :b0 :b1 :args-drop2]]
    "java-get-static-field"                   ["java-get-static-field" [:state :b0 :b1]]
    "validate-object-state"                   ["validate-object-state" [:state :b0 :b1]]
-   "validate-object-state-on-entry"          ["validate-object-state-on-entry" [:state :b0 :b1]]
+   "validate-object-state-on-entry"          ["validate-object-state-on-entry" [:state :b0 :b1 :b2]]
+   "validate-object-state-on-exit"           ["validate-object-state-on-exit" [:state :b0 :b1]]
+   ;; Emitted only for `nex check` (nex.lower/*check-hooks?*).
+   "check-entered"                           ["check-entered" [:b0]]
+   "check-interrupt"                         ["check-interrupt" []]
    "call-user-method"                        ["call-user-method" [:state :site-cache :b0 :b1 :b2 :args-drop3]]
    "dispatch-self-call"                      ["dispatch-self-call" [:state :b0 :b1 :b2 :args-drop3]]
    "dispatch-path-call"                      ["dispatch-path-call" [:state :b0 :b1 :b2 :args-drop3]]
@@ -4340,6 +4344,11 @@
                                   :else (.visitInsn mv Opcodes/ACONST_NULL)))
                          (fn [] (if line
                                   (.visitLdcInsn mv ^String line)
+                                  (.visitInsn mv Opcodes/ACONST_NULL)))
+                         ;; The routine the clause belongs to (nex.lower's
+                         ;; :routine), for the violation's :routine.
+                         (fn [] (if-let [routine (:routine stmt)]
+                                  (.visitLdcInsn mv ^String routine)
                                   (.visitInsn mv Opcodes/ACONST_NULL)))])
     (.visitTypeInsn mv Opcodes/CHECKCAST throwable-internal-name)
     (.visitInsn mv Opcodes/ATHROW)

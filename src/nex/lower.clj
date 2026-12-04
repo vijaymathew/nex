@@ -269,6 +269,27 @@
 ;; constructor/invariant-method lowering all pick it up automatically.
 (def ^:dynamic *skip-contracts?* false)
 
+;; True while compiling a program for `nex check` (nex.check.compiled): each
+;; routine and constructor then tells the runtime, once its precondition has
+;; held, that it was entered (check-entered-stmts), and each `from` loop
+;; stops when its thread is interrupted (lower-loop-stmt), so a call that
+;; does not return can be stopped. Every other build emits neither. Bound
+;; around the whole compile by its caller.
+(def ^:dynamic *check-hooks?* false)
+
+(defn- check-entered-stmts
+  "Under *check-hooks?*, the statement telling the runtime that ROUTINE
+   (\"Class.name\", or a free function's name) was entered: its
+   precondition held. Otherwise none."
+  [routine]
+  (if (and *check-hooks?* routine)
+    [(ir/pop-node (ir/call-runtime-node "check-entered"
+                                        [(ir/const-node routine "String"
+                                                        (ir/object-jvm-type "java/lang/String"))]
+                                        "Any"
+                                        (ir/object-jvm-type "java/lang/Object")))]
+    []))
+
 ;; The free functions a whole-file compile calls directly, by the name a call
 ;; uses (see direct-free-function-targets). nil in the REPL, where a later
 ;; input may redefine a function, so every call looks it up by name at run
@@ -482,12 +503,14 @@
   - `:generic-runtime-values` map of generic parameter name -> IR expression that yields
     the runtime type token string for that parameter
   - `:with-java?` whether unresolved target calls should lower as JVM host interop
-  - `:skip-contracts?` whether require/ensure/invariant checks lower to no-ops"
+  - `:skip-contracts?` whether require/ensure/invariant checks lower to no-ops
+  - `:routine` the routine (\"Class.name\") whose body or contract is being
+    lowered, or nil; a contract violation reports it as :routine"
   ([] (make-lowering-env {}))
   ([{:keys [locals top-level? repl? state-slot next-slot classes functions imports var-types
             compiled-classes current-class fields this-type old-locals
             generic-param-names generic-param-constraints generic-runtime-values
-            with-java? across-cursors globals skip-contracts?] :as opts}]
+            with-java? across-cursors globals skip-contracts? routine] :as opts}]
    {:locals (or locals {})
     :top-level? (if (contains? opts :top-level?) top-level? true)
     :repl? (if (contains? opts :repl?) repl? true)
@@ -519,7 +542,8 @@
     ;; global lowers to a `top-get` against the live session state. Defaults to the
     ;; program-wide dynamic var so nested body envs pick globals up automatically.
     :globals (or globals *top-level-globals*)
-    :skip-contracts? (boolean (or skip-contracts? *skip-contracts?*))}))
+    :skip-contracts? (boolean (or skip-contracts? *skip-contracts?*))
+    :routine routine}))
 
 (defn- string-jvm-type
   []
@@ -1735,7 +1759,8 @@
     (cond-> (ir/assert-node kind label (lower-expression env condition))
       ;; Named only once the condition has failed (see
       ;; contracts/combine-precondition-groups).
-      label-expr (assoc :label-expr (lower-expression env label-expr)))))
+      label-expr (assoc :label-expr (lower-expression env label-expr))
+      (:routine env) (assoc :routine (:routine env)))))
 
 (defn- function-root-class?
   [env class-name]
@@ -1758,11 +1783,31 @@
                           (resolve-jvm-type env nex-type))))
 
 (defn- validate-object-state-on-entry-ir
-  "validate-object-state-ir, on entry to ROUTINE (\"Class.name\")."
+  "validate-object-state-ir, on entry to ENTRY-ROUTINE (\"Class.name\", the
+   class being the object's), whose text is DECLARED-ROUTINE (the class being
+   the one that declares it): they differ for a routine an heir inherits."
+  ([env class-name routine object-ir nex-type]
+   (validate-object-state-on-entry-ir env class-name routine routine object-ir nex-type))
+  ([env class-name entry-routine declared-routine object-ir nex-type]
+   (if (function-root-class? env class-name)
+     object-ir
+     (ir/call-runtime-node "validate-object-state-on-entry"
+                           [(ir/const-node entry-routine
+                                           "String"
+                                           (ir/object-jvm-type "java/lang/String"))
+                            (ir/const-node declared-routine
+                                           "String"
+                                           (ir/object-jvm-type "java/lang/String"))
+                            object-ir]
+                           nex-type
+                           (resolve-jvm-type env nex-type)))))
+
+(defn- validate-object-state-on-exit-ir
+  "validate-object-state-ir, on exit from ROUTINE (\"Class.name\")."
   [env class-name routine object-ir nex-type]
   (if (function-root-class? env class-name)
     object-ir
-    (ir/call-runtime-node "validate-object-state-on-entry"
+    (ir/call-runtime-node "validate-object-state-on-exit"
                           [(ir/const-node routine
                                           "String"
                                           (ir/object-jvm-type "java/lang/String"))
@@ -2724,6 +2769,24 @@
   (or (class-constructor-def class-def constructor-name arity)
       (inherited-constructor-def env class-def constructor-name arity)))
 
+(defn- constructor-declaring-class
+  "The name of the class that declares the constructor CONSTRUCTOR-NAME/ARITY
+   CLASS-DEF has: CLASS-DEF's own, or the ancestor's it inherits (searched as
+   inherited-constructor-def searches)."
+  [env class-def constructor-name arity]
+  (if (class-constructor-def class-def constructor-name arity)
+    (:name class-def)
+    (let [class-map (visible-class-map env)]
+      (letfn [(lookup [parents visited]
+                (some (fn [{:keys [parent]}]
+                        (when-not (contains? visited parent)
+                          (when-let [parent-def (get class-map parent)]
+                            (if (class-constructor-def parent-def constructor-name arity)
+                              parent
+                              (lookup (:parents parent-def) (conj visited parent))))))
+                      parents))]
+        (lookup (:parents class-def) #{})))))
+
 (defn- direct-parent-method-map
   "Every method class-def can reach through its `inherit` clauses, own
    declarations excluded -- including a grandparent's, great-grandparent's,
@@ -3442,7 +3505,11 @@
                                :body rewritten-body
                                :require rewritten-require
                                :ensure rewritten-ensure
-                               :rescue rewritten-rescue))
+                               :rescue rewritten-rescue
+                               ;; Its contract violations are the routine's
+                               ;; that made it, as the interpreter, which
+                               ;; runs it as part of that routine, has it.
+                               :enclosing-routine (:routine ctx)))
                        capture-vec (:this-type ctx)
                        (:scope-generic-params ctx)))))
 
@@ -4012,6 +4079,22 @@
   [ctx local-types statements]
   (rewrite-statements-for-closures* ctx local-types (atom {}) statements))
 
+(defn- callable-routine-name
+  "The routine a contract violation names (its :routine, see
+   bi/report-contract-violation) for CALLABLE, a routine of the class
+   CLASS-NAME or a free function: \"Class.name\", or a free function's own
+   name, also on the `callN` of its wrapper class (which carries it as
+   :function-name). A closure's `callN` is named by the routine that made it
+   (its :enclosing-routine), or by none."
+  [class-name callable]
+  (cond
+    (contains? callable :enclosing-routine) (:enclosing-routine callable)
+    (= :function (:type callable)) (:name callable)
+    (:function-name callable) (:function-name callable)
+    (nil? class-name) nil
+    (str/starts-with? class-name "AnonymousFunction_") nil
+    :else (str class-name "." (:name callable))))
+
 (defn- sync-callable-into-class-def
   [class-def callable]
   (let [callable-name (:name callable)
@@ -4045,7 +4128,10 @@
 
 (defn- rewrite-callable-for-closures
   [ctx callable initial-var-types]
-  (let [params (or (:params callable) [])
+  (let [;; The routine a closure made here belongs to, for its contract
+        ;; violations' :routine (see rewrite-anonymous-function-for-closures).
+        ctx (assoc ctx :routine (callable-routine-name (:this-type ctx) callable))
+        params (or (:params callable) [])
         local-types (into {"result" (or (:return-type callable) "Any")}
                           (map (fn [{:keys [name type]}] [name type]))
                           params)
@@ -5975,8 +6061,12 @@
                                     (exact-class-jvm-type env class-name)))]
           ;; The invariant is checked once, when the outermost constructor
           ;; returns, after every constructor it delegated to has run.
-          (validate-object-state-ir env
+          (validate-object-state-on-exit-ir env
                                     class-name
+                                    (str (or (constructor-declaring-class env class-def constructor-name
+                                                                          (count (:args expr)))
+                                             class-name)
+                                         "." constructor-name)
                                     (ir/call-virtual-node (:internal-name compiled)
                                                           (lowered-constructor-method-name ctor-def)
                                                           (desc/repl-instance-method-descriptor)
@@ -8008,9 +8098,11 @@
                                  (lower-expression env3 variant-expr)
                                  (:nex-type curr-local)
                                  (:jvm-type curr-local))
-              (ir/assert-node :variant-bound "must be non-negative" non-negative-node)
+              (cond-> (ir/assert-node :variant-bound "must be non-negative" non-negative-node)
+                (:routine env3) (assoc :routine (:routine env3)))
               (ir/if-stmt-node seen-node
-                               [(ir/assert-node :variant "must decrease" compare-node)]
+                               [(cond-> (ir/assert-node :variant "must decrease" compare-node)
+                                  (:routine env3) (assoc :routine (:routine env3)))]
                                [])
               (ir/set-local-node (:slot prev-local)
                                  curr-node
@@ -8024,7 +8116,11 @@
         test-ir (lower-expression env-with-variant (:until stmt))
         [env-after-body lowered-body] (lower-statements env-with-variant (:body stmt))
         [env-after-body invariant-end-stmts] (contract-assertions-ir env-after-body :invariant (:invariant stmt))
-        loop-body (vec (concat variant-prefix lowered-body invariant-end-stmts))]
+        interrupt-stmts (if *check-hooks?*
+                          [(ir/pop-node (ir/call-runtime-node "check-interrupt" [] "Any"
+                                                              (ir/object-jvm-type "java/lang/Object")))]
+                          [])
+        loop-body (vec (concat interrupt-stmts variant-prefix lowered-body invariant-end-stmts))]
     [(scoped-env env env-after-body)
      (ir/block-node
       (vec (concat lowered-init
@@ -8359,7 +8455,11 @@
         ;; real "Void" through to the emitted node's own return-type metadata.
         fn-def (if (= return-type "Void") (dissoc fn-def :return-type) fn-def)
         current-class (:class-name fn-def)
-        env0 (lower-function-env visible-functions visible-imports fn-def)
+        ;; Named by the class that declares the routine, as the interpreter
+        ;; names it (see callable-routine-name).
+        routine (callable-routine-name current-class fn-def)
+        env0 (assoc (lower-function-env visible-functions visible-imports fn-def)
+                    :routine routine)
         [env-with-params params]
         (reduce (fn [[env acc] {:keys [name type]}]
                   (let [[env' local] (env-add-local env name type)]
@@ -8431,10 +8531,11 @@
                                      [])
             class-validation-stmts (if checked?
                                      [(ir/pop-node
-                                       (validate-object-state-ir ensure-env
-                                                                 current-class
-                                                                 (this-ir ensure-env)
-                                                                 current-class))]
+                                       (validate-object-state-on-exit-ir ensure-env
+                                                                         current-class
+                                                                         routine
+                                                                         (this-ir ensure-env)
+                                                                         current-class))]
                                      [])
             return-stmt (if (:return-type fn-def)
                           (with-stmt-debug
@@ -8460,6 +8561,10 @@
                                          (concat (when result-init-stmt [result-init-stmt])
                                                  entry-validation-stmts
                                                  require-stmts
+                                                 ;; Not a closure's: it is named by
+                                                 ;; the routine that made it.
+                                                 (when-not (contains? fn-def :enclosing-routine)
+                                                   (check-entered-stmts routine))
                                                  old-stmts
                                                  lowered-body
                                                  ensure-stmts
@@ -8629,6 +8734,8 @@
                  :locals locals
                  :body (vec (concat runtime-field-set-stmts
                                     require-stmts
+                                    (check-entered-stmts
+                                     (str (or (:declared-in ctor-def) class-name) "." (:name ctor-def)))
                                     old-stmts
                                     core-body
                                     ensure-stmts
@@ -8670,7 +8777,11 @@
                                  :top-level? false
                                  :repl? true
                                  :state-slot 1
-                                 :next-slot 3})
+                                 :next-slot 3
+                                 ;; An inherited constructor is named by
+                                 ;; the class that declares it.
+                                 :routine (str (or (:declared-in ctor-def) class-name)
+                                               "." (:name ctor-def))})
         [env-with-params params]
         (reduce (fn [[env acc] {:keys [name type]}]
                   (let [[env' local] (env-add-local env name type)]
@@ -8828,16 +8939,18 @@
                  method-def)
         class-validation (when validate?
                            [(ir/pop-node
-                             (validate-object-state-ir {:compiled-classes compiled-classes}
-                                                       class-name
-                                                       (ir/this-node class-name
-                                                                     (exact-class-jvm-type {:compiled-classes compiled-classes} class-name))
-                                                       class-name))])
+                             (validate-object-state-on-exit-ir {:compiled-classes compiled-classes}
+                                                               class-name
+                                                               (str source-class "." (:name method-def))
+                                                               (ir/this-node class-name
+                                                                             (exact-class-jvm-type {:compiled-classes compiled-classes} class-name))
+                                                               class-name))])
         entry-validation (when validate?
                            [(ir/pop-node
                              (validate-object-state-on-entry-ir {:compiled-classes compiled-classes}
                                                                 class-name
                                                                 (str class-name "." (:name method-def))
+                                                                (str source-class "." (:name method-def))
                                                                 (ir/this-node class-name
                                                                               (exact-class-jvm-type {:compiled-classes compiled-classes} class-name))
                                                                 class-name))])]
@@ -9235,7 +9348,12 @@
                                    subst (zipmap (map :name (:generic-params parent-def)) generic-args)]
                                (for [ctor-def parent-ctors
                                      :when (not (contains? own-ctor-names (:name ctor-def)))]
-                                 (cond-> (assoc ctor-def :shim-parent parent)
+                                 (cond-> (assoc ctor-def
+                                                :shim-parent parent
+                                                ;; The class whose text it is: the
+                                                ;; parent, or the ancestor a parent's
+                                                ;; own shim already names.
+                                                :declared-in (or (:declared-in ctor-def) parent))
                                    (seq subst)
                                    (update :params (fn [params]
                                                      (mapv #(update % :type tc/resolve-generic-type subst)
