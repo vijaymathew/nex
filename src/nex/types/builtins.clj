@@ -224,41 +224,57 @@
 (def Assertion "Assertion")
 
 (def ^ThreadLocal invariant-check-state
-  "Per thread, a two-slot array for invariant checking: slot 0 is true while
+  "Per thread, a three-slot array for invariant checking: slot 0 is true while
    the compiled runtime checks an invariant (calls the invariant makes then
    check none themselves); slot 1 holds the routine (\"Class.name\") whose
-   invariant check on entry is running, or nil. A class invariant that fails
-   meanwhile was already broken before the call, by a callback into an object
-   mid-update or a change made behind its back, and both backends tag the
-   violation with :on-entry-of. One ThreadLocal holding a mutable array, since
-   every check sets and restores these: `binding`, or a ThreadLocal per value,
-   costs far more."
+   invariant check on entry is running, or nil; slot 2 holds the routine whose
+   invariant check is running, on entry or on exit, or nil when no routine
+   asked for it (an object made by `create C` with no constructor). A class
+   invariant that fails on entry was already broken before the call, by a
+   callback into an object mid-update or a change made behind its back, and
+   both backends tag the violation with :on-entry-of. One ThreadLocal holding
+   a mutable array, since every check sets and restores these: `binding`, or
+   a ThreadLocal per value, costs far more."
   (ThreadLocal/withInitial (reify java.util.function.Supplier
-                             (get [_] (object-array 2)))))
+                             (get [_] (object-array 3)))))
 
 (defn on-entry-data
-  "DATA, tagged with the routine being entered when CONTRACT-TYPE is a class
-   invariant checked on entry (see invariant-check-state)."
+  "DATA, tagged with the routines an invariant check is running for when
+   CONTRACT-TYPE is a class invariant (see invariant-check-state): :routine,
+   the routine on whose entry or exit it was checked, and :on-entry-of when it
+   was its entry. A class invariant's own clauses are not in any routine, so
+   this :routine replaces any DATA has."
   [data contract-type]
-  (let [routine (aget ^objects (.get invariant-check-state) 1)]
-    (if (and routine (= contract-type "Class invariant"))
-      (assoc data :on-entry-of routine)
-      data)))
+  (if (= contract-type "Class invariant")
+    (let [^objects st (.get invariant-check-state)
+          entry (aget st 1)
+          routine (aget st 2)]
+      (cond-> (dissoc data :routine)
+        routine (assoc :routine routine)
+        entry (assoc :on-entry-of entry)))
+    data))
 
 (defn report-contract-violation
   "Throw a contract violation. Every clause names its assertion, so `label` is
    normally present; a bare `assert expr` has none, and reports its source line
-   instead."
+   instead. ROUTINE (\"Class.name\") is the routine the clause belongs to: the
+   one whose precondition or postcondition it is, or whose body holds the loop
+   or the `assert`; nil for code outside any routine. Both backends record it
+   as :routine, so a tool driving calls can tell a precondition of the routine
+   it called from one that routine broke further in."
   ([contract-type label condition]
-   (report-contract-violation contract-type label condition nil))
+   (report-contract-violation contract-type label condition nil nil))
   ([contract-type label condition line]
+   (report-contract-violation contract-type label condition line nil))
+  ([contract-type label condition line routine]
    (throw (ex-info (cond
                      label (str contract-type " violation: " label)
                      line  (str contract-type " violation (line " line ")")
                      :else (str contract-type " violation"))
-                   (on-entry-data {:contract-type contract-type
-                                   :label label
-                                   :condition condition}
+                   (on-entry-data (cond-> {:contract-type contract-type
+                                           :label label
+                                           :condition condition}
+                                    routine (assoc :routine routine))
                                   contract-type)))))
 
 (defn nex-format-value [value]
@@ -271,6 +287,7 @@
   (throw (ex-info (str "Precondition violation: the map has no key " (nex-format-value key)
                        "; check with has_key first, or use try_get with a default")
                   {:contract-type Precondition
+                   :routine "Map.get"
                    :label "key_must_exist"
                    :condition "has_key"})))
 

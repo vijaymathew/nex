@@ -1874,9 +1874,14 @@
     (object-array [(boolean ok?) (if ok? (portable-value->compiled value) nil)])))
 
 (defn make-contract-violation
+  "A contract violation of KIND, for the clause LABEL (or the bare `assert` on
+   LINE) of ROUTINE (\"Class.name\", or nil outside any routine); see
+   bi/report-contract-violation, whose ex-data this mirrors."
   ([kind label]
-   (make-contract-violation kind label nil))
+   (make-contract-violation kind label nil nil))
   ([kind label line]
+   (make-contract-violation kind label line nil))
+  ([kind label line routine]
    (ex-info (cond
               (= kind "Loop variant") "Loop variant must decrease"
               (= kind "Loop variant bound") "Loop variant must be non-negative"
@@ -1884,9 +1889,10 @@
               ;; Only a bare `assert expr` is unlabelled; name it by its line.
               line                    (str kind " violation (line " line ")")
               :else                   (str kind " violation"))
-            (bi/on-entry-data {:type :nex-contract-violation
-                               :kind kind
-                               :label label}
+            (bi/on-entry-data (cond-> {:type :nex-contract-violation
+                                       :kind kind
+                                       :label label}
+                                routine (assoc :routine routine))
                               kind))))
 
 (defn- class-def-by-name
@@ -2035,11 +2041,13 @@
    implements NexInvariant), with ST, this thread's invariant-check state
    (bi/invariant-check-state), marking a check in progress, so calls the
    invariant makes check none themselves, and recording ENTRY-ROUTINE (or nil)
-   for a violation's report."
-  [^objects st state value method entry-routine]
-  (let [outer-entry (aget st 1)]
+   and ROUTINE (or nil) for a violation's report."
+  [^objects st state value method entry-routine routine]
+  (let [outer-entry (aget st 1)
+        outer-routine (aget st 2)]
     (aset st 0 Boolean/TRUE)
     (aset st 1 entry-routine)
+    (aset st 2 routine)
     (try
       (cond
         (instance? NexInvariant value)
@@ -2052,16 +2060,17 @@
         (invoke-user-method state value synthetic-invariant-method-name []))
       (finally
         (aset st 1 outer-entry)
+        (aset st 2 outer-routine)
         (aset st 0 nil)))))
 
 (defn- check-invariant!
-  [state value entry-routine]
+  [state value entry-routine routine]
   (let [^objects st (.get ^ThreadLocal bi/invariant-check-state)]
     (when-not (aget st 0)
       (if (instance? NexInvariant value)
-        (run-invariant! st state value nil entry-routine)
+        (run-invariant! st state value nil entry-routine routine)
         (when-let [method (invariant-method value)]
-          (run-invariant! st state value method entry-routine))))))
+          (run-invariant! st state value method entry-routine routine))))))
 
 (defn validate-object-state
   "Validate an object's class invariant after construction or a public call.
@@ -2071,16 +2080,25 @@
    The `class-name` argument is retained for the call convention but no longer
    used — dispatch is virtual off the runtime object."
   [state _class-name value]
-  (check-invariant! state value nil)
+  (check-invariant! state value nil nil)
   value)
 
 (defn validate-object-state-on-entry
   "validate-object-state, on entry to ROUTINE (\"Class.name\") from a
    qualified call. The last check on exit left the invariant true, so a
    failure here means it was broken in between: a callback into an object
-   still in the middle of a routine, or a change made behind its back."
+   still in the middle of a routine, or a change made behind its back.
+   DECLARED-ROUTINE names the routine by the class that declares it, which
+   differs from ROUTINE's class for a routine the object's class inherits."
+  [state routine declared-routine value]
+  (check-invariant! state value routine declared-routine)
+  value)
+
+(defn validate-object-state-on-exit
+  "validate-object-state, on exit from ROUTINE (\"Class.name\"): a failure is
+   reported as the routine's."
   [state routine value]
-  (check-invariant! state value routine)
+  (check-invariant! state value nil routine)
   value)
 
 (defn- nex-object-render
@@ -3477,7 +3495,10 @@
    (fn [state args] (validate-object-state state (first args) (second args)))
 
    "validate-object-state-on-entry"
-   (fn [state args] (validate-object-state-on-entry state (first args) (second args)))
+   (fn [state args] (apply validate-object-state-on-entry state args))
+
+   "validate-object-state-on-exit"
+   (fn [state args] (validate-object-state-on-exit state (first args) (second args)))
 
    "call-user-method"
    (fn [state args]

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **`nex check FILE` tests a file's classes against their own contracts.**
+  It creates objects, calls their public routines in random sequences with
+  generated arguments, and reports each way it finds to break a contract,
+  shrunk to the shortest example it can find, written as Nex statements. A
+  call whose own precondition does not hold is dropped, as the checker's
+  mistake. After that point a broken postcondition, invariant, `assert`,
+  loop contract, or precondition of a routine called inside is a failure,
+  and so are crashes and calls that do not return. An exception a routine
+  raises itself is only noted unless `--strict` is given. Routines that may
+  use files, the network, the clock, threads or Java are not called. Failures
+  are saved in `.nex-check/` and tried first next time. The exit status is 1
+  when something fails, and `--seed` repeats a run. Free functions are
+  tested too.
+
 - **`Canvas` has `translate`, `rotate`, `scale`, `push` and `pop`.** As in
   Processing, they move, turn and stretch everything drawn after them, text,
   pictures and pen width included, and each works in the coordinates the
