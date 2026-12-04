@@ -273,10 +273,13 @@
    {:source-id its canonical path, :ast the program as the interpreter runs
    it, :module-ast the program with its interned files merged in, as the type
    checker saw it and the compiler compiles it}. Throws on a parse or type
-   error. {:max-errors n} caps how many type errors are reported."
+   error. {:max-errors n} caps how many type errors are reported;
+   {:extra-source text} adds TEXT, Nex declarations, after the file's own
+   (nex.check.compiled's wrapper functions)."
   [file-path opts]
   (let [source-id (.getCanonicalPath (io/file file-path))
-        source (slurp source-id)
+        source (cond-> (slurp source-id)
+                 (:extra-source opts) (str "\n" (:extra-source opts)))
         ;; `console` and `program` (see nex.predeclared), declared before
         ;; the program's first statement.
         ast (predeclared/add (parser/ast source))

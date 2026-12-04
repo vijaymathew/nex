@@ -430,7 +430,7 @@ finds to break a contract, each shrunk to the shortest example it can find:
 
 ```
 $ nex check examples/stack.nex
-Checking examples/stack.nex (seed 1)
+Checking examples/stack.nex (seed 1, compiled)
 
 class Stack[Integer]: 100 sequences, 1024 calls (292 rejected by preconditions)
   FAIL  Class invariant `positive_capacity` does not hold after Stack.make
@@ -451,7 +451,10 @@ outcome:
 - An exception a routine raises itself is how it reports an error, so it is
   only noted. `--strict` counts it as a failure.
 
-A generic class is tested as one instantiation (`Stack[Integer]`).
+The program runs compiled, as `nex FILE` runs it; `--interpret` runs it on
+the interpreter instead. A routine that takes a function gets one of a few
+`fn`s that fit its type, such as `fn (a: Integer): Boolean do result := a > 0
+end`. A generic class is tested as one instantiation (`Stack[Integer]`).
 Routines that may use files, the network, the clock, threads or Java are not
 called unless `--allow-effects` is given. The report also says which routines
 were never tested, and which have no postcondition, so that only crashes can

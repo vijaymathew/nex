@@ -1530,6 +1530,9 @@
    "validate-object-state"                   ["validate-object-state" [:state :b0 :b1]]
    "validate-object-state-on-entry"          ["validate-object-state-on-entry" [:state :b0 :b1 :b2]]
    "validate-object-state-on-exit"           ["validate-object-state-on-exit" [:state :b0 :b1]]
+   ;; Emitted only for `nex check` (nex.lower/*check-hooks?*).
+   "check-entered"                           ["check-entered" [:b0]]
+   "check-interrupt"                         ["check-interrupt" []]
    "call-user-method"                        ["call-user-method" [:state :site-cache :b0 :b1 :b2 :args-drop3]]
    "dispatch-self-call"                      ["dispatch-self-call" [:state :b0 :b1 :b2 :args-drop3]]
    "dispatch-path-call"                      ["dispatch-path-call" [:state :b0 :b1 :b2 :args-drop3]]

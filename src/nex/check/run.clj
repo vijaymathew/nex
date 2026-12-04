@@ -1,6 +1,6 @@
 (ns nex.check.run
   "Running `nex check`'s steps on the interpreter, and saying what each one
-   did.
+   did, on either backend (nex.check.compiled runs them compiled).
 
    A step is Nex code the checker wrote: `let o1 := create Stack[Integer].make(3)`,
    `o1.push(5)`, `let r2 := o1.pop`. It runs in a context holding the
@@ -208,10 +208,11 @@
 ;; Running a step
 ;;
 
-(defn- run-with-timeout
+(defn run-with-timeout
   "Call F on a fresh thread with a deep stack; its value, or what it threw.
-   Past TIMEOUT-MS the thread is interrupted, which stops an interpreted loop;
-   {:timeout? true} then."
+   Past TIMEOUT-MS the thread is interrupted, which stops a loop (an
+   interpreted one, or a compiled one built for checking); {:timeout? true}
+   then."
   [f timeout-ms]
   (let [result (promise)
         thread (Thread. nil
@@ -254,3 +255,16 @@
       :else (let [bound (first (step-defines step))]
               (cond-> {:status :ok}
                 bound (assoc :value (lookup ctx bound)))))))
+
+(defn interpreter-engine
+  "Running steps on the interpreter: what nex.check needs of a backend.
+   :load makes a fresh context for a sequence; :run-step runs a step in it;
+   :lookup reads a variable; :object? tells an object of the program's
+   classes; :field-values gives an object's field values."
+  [source-id decls]
+  {:name "interpreted"
+   :load #(load-context source-id decls)
+   :run-step run-step
+   :lookup lookup
+   :object? interp/nex-object?
+   :field-values (fn [v] (when (interp/nex-object? v) (vals (:fields v))))})

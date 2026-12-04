@@ -10,11 +10,13 @@
   mistake. After that point a broken postcondition, invariant, `assert`,
   loop contract, or precondition of a routine called inside is a failure,
   and so are crashes and calls that do not return. An exception a routine
-  raises itself is only noted unless `--strict` is given. Routines that may
-  use files, the network, the clock, threads or Java are not called. Failures
-  are saved in `.nex-check/` and tried first next time. The exit status is 1
-  when something fails, and `--seed` repeats a run. Free functions are
-  tested too.
+  raises itself is only noted unless `--strict` is given. The program runs
+  compiled, as `nex FILE` runs it, or on the interpreter with `--interpret`.
+  A `Function` argument is one of a few `fn`s that fit its type. Routines
+  that may use files, the network, the clock, threads or Java are not
+  called. Failures are saved in `.nex-check/` and tried first next time. The
+  exit status is 1 when something fails, and `--seed` repeats a run. Free
+  functions are tested too.
 
 - **`Canvas` has `translate`, `rotate`, `scale`, `push` and `pop`.** As in
   Processing, they move, turn and stretch everything drawn after them, text,

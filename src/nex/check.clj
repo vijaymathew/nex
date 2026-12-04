@@ -14,17 +14,18 @@
    a short sequence of Nex statements that shows it, which is saved in
    .nex-check/ beside the file and tried again first on the next run.
 
-   It runs on the interpreter (nex.check.run). Routines that may reach
-   outside the program (files, the network, the clock, threads, Java) are
-   not called."
+   It runs the program compiled, as `nex FILE` does (nex.check.compiled),
+   or on the interpreter with --interpret (nex.check.run). Routines that may
+   reach outside the program (files, the network, the clock, threads, Java)
+   are not called."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [nex.check.compiled :as compiled]
             [nex.check.gen :as gen]
             [nex.check.model :as model]
             [nex.check.run :as run]
-            [nex.eval :as nex-eval]
-            [nex.interpreter :as interp]))
+            [nex.eval :as nex-eval]))
 
 ;;
 ;; What to test
@@ -61,7 +62,9 @@
   (let [wanted-class (:class opts)
         wanted-routine (:routine opts)
         keep-routine (fn [rs] (if wanted-routine (filter #(= wanted-routine (:name %)) rs) rs))
-        prep (fn [rs] (mapv #(prepare-routine model % opts) rs))]
+        prep (fn [rs] (mapv #(prepare-routine model % opts) rs))
+        ;; A routine called on an object knows the type it is called as.
+        owned (fn [c rs] (mapv #(assoc % :owner (model/type-text (:type c))) (prep rs)))]
     (vec
      (concat
       (for [c (:classes model)
@@ -71,7 +74,7 @@
          :type (:type c)
          :invariant? (:invariant? c)
          :constructors (prep (:constructors c))
-         :routines (prep (keep-routine (:routines c)))})
+         :routines (owned c (keep-routine (:routines c)))})
       (when (and (seq (:functions model)) (nil? wanted-class))
         [{:name "functions"
           :functions? true
@@ -83,9 +86,10 @@
 
 (defn- field-hints
   "Integers worth trying as arguments to a routine of object V: each
-   Integer field and each collection field's size, with its neighbours."
-  [v]
-  (when (interp/nex-object? v)
+   Integer field and each collection field's size, with its neighbours.
+   ENGINE reads the fields."
+  [engine v]
+  (when-let [fields (seq ((:field-values engine) v))]
     (into #{}
           (mapcat (fn [x]
                     (let [n (cond
@@ -96,7 +100,7 @@
                               :else nil)]
                       (when (and n (< (Math/abs (long n)) 1000000))
                         [(dec n) n (inc n)]))))
-          (vals (:fields v)))))
+          fields)))
 
 (defn- program-class-type?
   "Is T a type of the program's classes (so a value of it joins the pool)?"
@@ -122,8 +126,8 @@
    ran; :incidental the failures of steps that only made an argument, each
    {:steps :outcome}, after which the sequence went on without that
    argument}."
-  [{:keys [model source-id decls]} unit ^java.util.Random rng stats opts]
-  (let [ctx (run/load-context source-id decls)
+  [{:keys [model engine]} unit ^java.util.Random rng stats opts]
+  (let [ctx ((:load engine))
         counter (atom 0)
         pool (atom [])
         trace (atom [])
@@ -136,7 +140,7 @@
                 ;; One step: :ok, :invalid or :fail. MAIN? when it is the
                 ;; call the plan was made for, not one making an argument.
                 (let [routine-name (some-> step :routine :routine-name)
-                      outcome (strictly (run/run-step ctx step (:timeout opts)) opts)]
+                      outcome (strictly ((:run-step engine) ctx step (:timeout opts)) opts)]
                   (swap! calls inc)
                   (bump! stats routine-name :attempts)
                   (case (:status outcome)
@@ -154,7 +158,7 @@
                             :create (swap! pool conj {:var (:var step) :type (:type step) :class (:class step)})
                             :call (let [v (:value outcome)
                                         rt (some-> step :routine :return-type)]
-                                    (when (and (:bind step) (interp/nex-object? v) rt
+                                    (when (and (:bind step) ((:object? engine) v) rt
                                                (program-class-type? model rt))
                                       (let [t (model/attached (first (model/resolve-alias model rt)))]
                                         (swap! pool conj {:var (:bind step)
@@ -215,7 +219,7 @@
                   (let [targets (when-not (:functions? unit) (unit-objects))]
                     (when (or (:functions? unit) (seq targets))
                       (let [target (when (seq targets) (nth targets (.nextInt rng (count targets))))
-                            hints (when target (field-hints (run/lookup ctx (:var target))))
+                            hints (when target (field-hints engine ((:lookup engine) ctx (:var target))))
                             args (mapv #(gen/gen-value (gen-state hints) (:type %)) (:params routine))]
                         (when (every? some? args)
                           (run-plan! (conj (vec (mapcat :steps args))
@@ -240,11 +244,11 @@
 (defn- replay
   "Run STEPS from a fresh context: the first failure, {:index :outcome}, or
    nil. A step that is now invalid is passed over."
-  [{:keys [source-id decls opts]} steps timeout]
-  (let [ctx (run/load-context source-id decls)]
+  [{:keys [engine opts]} steps timeout]
+  (let [ctx ((:load engine))]
     (loop [i 0]
       (when (< i (count steps))
-        (let [outcome (strictly (run/run-step ctx (nth steps i) timeout) opts)]
+        (let [outcome (strictly ((:run-step engine) ctx (nth steps i) timeout) opts)]
           (if (= :fail (:status outcome))
             {:index i :outcome outcome}
             (recur (inc i))))))))
@@ -330,7 +334,7 @@
   "STEP without what cannot be written as EDN: its routine's definition."
   [step]
   (update step :routine #(some-> % (select-keys [:name :routine-name :function? :refinements
-                                                  :return-type :declared-in]))))
+                                                  :return-type :declared-in :owner]))))
 
 (defn- load-saved [source-id]
   (let [f (saved-file source-id)]
@@ -554,6 +558,7 @@
    :save? true
    :allow-effects? false
    :strict? false
+   :interpret? false
    :class nil
    :routine nil})
 
@@ -566,12 +571,17 @@
         seed (or (:seed opts) (rand-int Integer/MAX_VALUE))
         {:keys [source-id ast module-ast]} (nex-eval/prepare-file path {})
         model (model/build ast module-ast)
-        prep {:model model :source-id source-id :decls (run/declarations ast) :opts opts}
         units (units model opts)
+        engine (if (:interpret? opts)
+                 (run/interpreter-engine source-id (run/declarations ast))
+                 (compiled/engine path model units))
+        prep {:model model :engine engine :opts opts}
         rng (java.util.Random. seed)
         stats (atom {})
-        deadline (+ (System/currentTimeMillis) (* 1000 (:seconds opts)))]
-    (println (str "Checking " shown " (seed " seed ")"))
+        ;; The compile is not part of the time the checking takes.
+        deadline (+ (System/currentTimeMillis) (* 1000 (:seconds opts)))
+        repeat-command (str "nex check " shown " --seed " seed (when (:interpret? opts) " --interpret"))]
+    (println (str "Checking " shown " (seed " seed ", " (:name engine) ")"))
     (let [saved (if (:save? opts) (check-saved prep source-id opts) [])
           saved-sigs (set (map :signature saved))
           ;; Run every unit, each with its share of the time left.
@@ -610,7 +620,10 @@
                         (str " The examples are saved in " (.getPath (saved-file source-id))
                              " and tried first next time.")))
                  "No failures found."))
-      (println (str "To repeat this run: nex check " shown " --seed " seed))
+      (when (pos? @(or (:misses engine) (atom 0)))
+        (println (str "Note: " (plural @(:misses engine) "step") " could not be run compiled,"
+                      " a mistake in nex check itself; --interpret runs them.")))
+      (println (str "To repeat this run: " repeat-command))
       (count all))))
 
 ;;
@@ -633,6 +646,8 @@ Options:
   --routine NAME       Call only routines with this name
   --allow-effects      Also call routines that may use files, the network,
                        the clock, threads or Java
+  --interpret          Run the program on the tree-walking interpreter, not
+                       compiled
   --no-shrink          Report failures as found, without shortening them
   --strict             Count an exception a routine raises itself (with
                        `raise`) as a failure
@@ -648,6 +663,7 @@ Options:
 (def ^:private flag-options
   {"--allow-effects" [:allow-effects? true]
    "--no-shrink" [:shrink? false]
+   "--interpret" [:interpret? true]
    "--no-save" [:save? false]
    "--strict" [:strict? true]})
 

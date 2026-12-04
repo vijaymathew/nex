@@ -36,11 +36,20 @@
         t'))
     t))
 
+(defn function-type?
+  "Is T a `Function(...)` type with its signature written out?"
+  [t]
+  (and (map? t) (= "Function" (:base-type t)) (contains? t :param-types)))
+
 (defn type-text
-  "T as Nex writes it: `Integer`, `Array[G]`, `?Dog`."
+  "T as Nex writes it: `Integer`, `Array[G]`, `?Dog`,
+   `Function(Integer, String): Boolean`."
   [t]
   (cond
     (string? t) t
+    (function-type? t) (str (when (:detachable t) "?")
+                            "Function(" (str/join ", " (map (comp type-text :type) (:param-types t))) ")"
+                            (when-let [r (:return-type t)] (str ": " (type-text r))))
     (map? t) (str (when (:detachable t) "?")
                   (:base-type t)
                   (when (seq (:type-args t))
@@ -56,7 +65,10 @@
     (map? t) (let [base (:base-type t)
                    replaced (when (string? base) (get subst base))
                    t' (cond-> t
-                        (seq (:type-args t)) (update :type-args (fn [args] (mapv #(subst-type % subst) args))))]
+                        (seq (:type-args t)) (update :type-args (fn [args] (mapv #(subst-type % subst) args)))
+                        (seq (:param-types t)) (update :param-types
+                                                       (fn [ps] (mapv #(update % :type subst-type subst) ps)))
+                        (:return-type t) (update :return-type subst-type subst))]
                (cond
                  (nil? replaced) t'
                  (string? replaced) (assoc t' :base-type replaced)

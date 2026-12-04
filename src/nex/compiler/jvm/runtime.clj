@@ -2101,6 +2101,32 @@
   (check-invariant! state value nil routine)
   value)
 
+;;
+;; `nex check` (nex.check.compiled)
+;;
+;; A program compiled for checking (nex.lower/*check-hooks?*) calls
+;; check-entered in every routine and constructor once its precondition has
+;; held, and check-interrupt on each iteration of a `from` loop.
+
+(def ^ThreadLocal check-entered-hook
+  "Per thread, a function the checker sets, called with the name of each
+   routine entered (\"Class.name\", or a free function's name), or nil."
+  (ThreadLocal.))
+
+(defn check-entered
+  [routine]
+  (when-let [f (.get check-entered-hook)]
+    (f routine))
+  nil)
+
+(defn check-interrupt
+  "Stop the loop calling this, by throwing, once its thread is interrupted:
+   the checker's time limit for one call has passed."
+  []
+  (when (.isInterrupted (Thread/currentThread))
+    (throw (InterruptedException. "interrupted")))
+  nil)
+
 (defn- nex-object-render
   "The generic `#<Class object>` rendering a Nex object has when its class
    defines no `to_string` (spec Any protocol), or nil when `value` is not a

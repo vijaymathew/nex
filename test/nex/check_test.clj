@@ -4,11 +4,14 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [nex.check :as check]
+            [nex.check.compiled :as compiled]
             [nex.check.gen :as gen]
             [nex.check.model :as model]
             [nex.check.run :as run]
+            [nex.compiler.jvm.file :as jvm-file]
             [nex.eval :as e]
             [nex.interpreter :as interp]
+            [nex.lower :as lower]
             [nex.parser :as p]))
 
 (defn- temp-dir []
@@ -81,6 +84,18 @@ end
                                      "        o1.increment\n"
                                      "        o1.decrement    -- Postcondition violation: one_less"))))))
 
+(deftest the-backend-is-named-test
+  (let [[_ compiled-report] (check counter {})
+        [_ interpreted-report] (check counter {:interpret? true})]
+    (is (str/includes? compiled-report "(seed 1, compiled)"))
+    (is (str/includes? interpreted-report "(seed 1, interpreted)"))
+    (testing "both find the same failure, shrunk the same way"
+      (is (str/includes? interpreted-report "Postcondition `one_less` of Counter.decrement does not hold"))
+      (is (str/includes? interpreted-report "o1.decrement    -- Postcondition violation: one_less")))
+    (testing "the command that repeats the run names the backend"
+      (is (str/includes? interpreted-report "--seed 1 --interpret"))
+      (is (not (str/includes? compiled-report "--interpret"))))))
+
 (deftest correct-class-has-no-failures-test
   (let [[n report] (check (str/replace counter "count := count - 2" "count := count - 1") {})]
     (is (zero? n))
@@ -92,8 +107,8 @@ end
     (let [[_ report] (check (str/replace counter "count := count - 2" "count := count - 1") {})]
       (is (re-find #"\(\d+ rejected by preconditions\)" report)))))
 
-(deftest kinds-of-failure-test
-  (let [[_ report] (check "class Calc
+(def ^:private calc
+  "class Calc
 create
   make
   do
@@ -131,15 +146,23 @@ feature
     end
   end
 end
-" {:timeout 500})]
-    (testing "a crash"
-      (is (str/includes? report "Division_by_Zero in Calc.share"))
-      (is (str/includes? report "let r1 := o1.share(0)")))
-    (testing "a precondition broken by a call the routine makes"
-      (is (str/includes? report "Precondition `small` of Calc.at is broken by a call made while running Calc.first_of")))
-    (testing "a call that does not return"
-      (is (str/includes? report "Calc.spin did not return within 500 ms"))
-      (is (str/includes? report "o1.spin(3)")))))
+")
+
+(defn- kinds-of-failure-are-found [report]
+  (testing "a crash"
+    (is (str/includes? report "Division_by_Zero in Calc.share"))
+    (is (str/includes? report "let r1 := o1.share(0)")))
+  (testing "a precondition broken by a call the routine makes"
+    (is (str/includes? report "Precondition `small` of Calc.at is broken by a call made while running Calc.first_of")))
+  (testing "a call that does not return"
+    (is (str/includes? report "Calc.spin did not return within 500 ms"))
+    (is (str/includes? report "o1.spin(3)"))))
+
+(deftest kinds-of-failure-test
+  (doseq [interpret? [false true]]
+    (testing (if interpret? "interpreted" "compiled")
+      (let [[_ report] (check calc {:timeout 500 :interpret? interpret?})]
+        (kinds-of-failure-are-found report)))))
 
 (deftest constructor-without-precondition-test
   (let [[n report] (check "class Box
@@ -227,7 +250,8 @@ end
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"No file"
                         (check/parse-args ["--seed" "1"])))
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Unknown option"
-                        (check/parse-args ["a.nex" "--fast"]))))
+                        (check/parse-args ["a.nex" "--fast"])))
+  (is (= ["a.nex" {:interpret? true}] (check/parse-args ["a.nex" "--interpret"]))))
 
 (deftest values-are-written-as-nex-test
   (is (= "[1, -2, 3]" (gen/render {:t :array :items [{:t :int :v 1} {:t :int :v -2} {:t :int :v 3}]})))
@@ -355,3 +379,134 @@ end
       (let [[n report] (check code {:strict? true})]
         (is (= 1 n))
         (is (str/includes? report "Reader.digit raised an exception: not a digit"))))))
+
+(def ^:private tools
+  "declare type Quantity = Integer where n: n > 0
+
+class Tools
+create
+  make
+  do
+  end
+feature
+  apply_twice(f: Function(n: Integer): Integer, x: Integer): Integer
+  do
+    result := f(f(x))
+  ensure
+    grows: result >= x
+  end
+
+  count_matching(xs: Array[Integer], p: Function(Integer): Boolean): Integer
+  do
+    across xs as x do
+      if p(x) then
+        result := result + 1
+      end
+    end
+  ensure
+    bounded: result <= xs.length
+  end
+
+  each(xs: Array[Integer], action: Function(Integer))
+  do
+    across xs as x do
+      action(x)
+    end
+  end
+
+  twice(s: String, q: Quantity): String
+  do
+    result := s
+    if q > 1 then
+      result := s + s
+    end
+  ensure
+    no_shorter: result.length >= s.length
+  end
+end
+")
+
+(deftest function-arguments-test
+  (doseq [interpret? [false true]]
+    (testing (if interpret? "interpreted" "compiled")
+      (let [[n report] (check tools {:interpret? interpret?})]
+        (testing "an `fn` is passed where a Function is expected, and shrunk to the simplest"
+          (is (= 1 n))
+          (is (str/includes? report "Postcondition `grows` of Tools.apply_twice does not hold"))
+          (is (str/includes? report
+                             "let r1 := o1.apply_twice(fn (a: Integer): Integer do result := 0 end, 1)")))
+        (testing "procedures and functions returning Boolean are called too"
+          (is (not (str/includes? report "not called"))))))))
+
+(deftest function-values-test
+  (let [m {:aliases {} :class-map {}}
+        f (fn [params ret] {:base-type "Function"
+                            :param-types (mapv (fn [t] {:name nil :type t}) params)
+                            :return-type ret})]
+    (is (= ["fn (a: Integer) do end"] (gen/function-values m (f ["Integer"] nil))))
+    (is (= ["fn (a: Integer): Boolean do result := false end"
+            "fn (a: Integer): Boolean do result := true end"
+            "fn (a: Integer): Boolean do result := a > 0 end"
+            "fn (a: Integer): Boolean do result := a % 2 = 0 end"]
+           (gen/function-values m (f ["Integer"] "Boolean"))))
+    (testing "a parameter of the result's type is returned as it is"
+      (is (some #{"fn (a: String, b: Integer): Integer do result := b end"}
+                (gen/function-values m (f ["String" "Integer"] "Integer")))))
+    (testing "a comparison of two strings"
+      (is (some #{"fn (a: String, b: String): Integer do result := a.length - b.length end"}
+                (gen/function-values m (f ["String" "String"] "Integer")))))
+    (testing "none when the result is of a class no parameter is"
+      (is (empty? (gen/function-values m (f ["Integer"] "Point"))))
+      (is (not (gen/supported-type? m (f ["Integer"] "Point")))))
+    (testing "the type is written as Nex writes it"
+      (is (= "Function(Integer, String): Boolean" (model/type-text (f ["Integer" "String"] "Boolean"))))
+      (is (= "?Function(Integer)" (model/type-text (assoc (f ["Integer"] nil) :detachable true)))))
+    (testing "simpler functions are the ones before"
+      (let [v {:t :fn :text "c" :alts ["a" "b"]}]
+        (is (= ["a" "b"] (map :text (gen/simpler v))))
+        (is (= "c" (gen/render v)))))))
+
+(deftest compiled-steps-test
+  (is (= [:create "Stack[Integer]" "make" 1]
+         (compiled/step-key {:op :create :type {:base-type "Stack" :type-args ["Integer"]}
+                             :ctor "make" :args [{:t :int :v 1}]})))
+  (is (= [:call "Stack[Integer]" "push" 1]
+         (compiled/step-key {:op :call :target "o1" :routine {:name "push" :owner "Stack[Integer]"}
+                             :args [{:t :int :v 1}]})))
+  (is (= [:function "half" 1]
+         (compiled/step-key {:op :call :routine {:name "half" :function? true} :args [{:t :int :v 1}]}))))
+
+(deftest check-hooks-only-in-a-check-build-test
+  (let [f (doto (java.io.File/createTempFile "nex_check_hooks" ".nex")
+            (spit "class A
+feature
+  f(n: Integer): Integer
+  require
+    pos: n > 0
+  do
+    from
+      let i := 0
+    until
+      i = n
+    do
+      i := i + 1
+    end
+    result := n
+  end
+end
+"))
+        uses-hooks? (fn [hooks?]
+                      (let [{:keys [source-id module-ast]} (e/prepare-file (.getPath f) {})
+                            {:keys [classes]} (binding [lower/*check-hooks?* hooks?]
+                                                (jvm-file/compile-ast source-id module-ast
+                                                                      {:skip-type-check true
+                                                                       :interns-merged? true}))]
+                        (boolean (some (fn [^bytes b]
+                                         (let [text (String. b "ISO-8859-1")]
+                                           (or (str/includes? text "check-entered")
+                                               (str/includes? text "check-interrupt"))))
+                                       (vals classes)))))]
+    (try
+      (is (false? (uses-hooks? false)) "an ordinary build calls neither hook")
+      (is (true? (uses-hooks? true)))
+      (finally (.delete f)))))

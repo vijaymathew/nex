@@ -6,9 +6,12 @@
      {:t :real :v 0.5}  {:t :bool :v true}  {:t :char :v \\a}
      {:t :str :v \"ab\"}  {:t :nil}  {:t :ref :var \"o1\"}
      {:t :array :items [..]}  {:t :set :items [..]}  {:t :map :entries [[k v] ..]}
+     {:t :fn :text \"fn (a: Integer): Boolean do result := a > 0 end\" :alts [..]}
 
    An object is a variable of the sequence's pool, or a new one: then the
-   value comes with the `create` steps that make it."
+   value comes with the `create` steps that make it. A function is an `fn`
+   chosen from a few that fit its type (function-values); :alts are those
+   before it, which are simpler."
   (:require [clojure.string :as str]
             [nex.check.model :as model]))
 
@@ -46,6 +49,7 @@
     :str (string-literal (:v v))
     :nil "nil"
     :ref (:var v)
+    :fn (:text v)
     :array (str "[" (str/join ", " (map render (:items v))) "]")
     :set (str "#{" (str/join ", " (map render (:items v))) "}")
     :map (if (empty? (:entries v))
@@ -97,6 +101,84 @@
 (def ^:private sample-chars [\a \b \z \A \Z \space \0 \9 \- \_])
 
 ;;
+;; Functions
+;;
+
+(def ^:private param-names ["a" "b" "c" "d" "e" "f" "g" "h"])
+
+(defn- constant-results
+  "What a function whose result type is T (alias resolved) can return
+   whatever its arguments, simplest first."
+  [t]
+  (concat
+   (when (model/detachable? t) ["nil"])
+   (case (model/type-base (model/attached t))
+     "Integer" ["0" "1" "-1"]
+     "Integer16" ["0i16" "1i16"]
+     "Integer32" ["0i32" "1i32"]
+     "Byte" ["0u8" "1u8"]
+     "Real" ["0.0" "1.0"]
+     "Boolean" ["false" "true"]
+     "Char" ["#a"]
+     "String" ["\"\"" "\"a\""]
+     "Array" ["[]"]
+     "Set" ["#{}"]
+     "Map" ["{}"]
+     nil)))
+
+(defn- derived-results
+  "What a function can return computed from its PARAMS ({:name :type}, the
+   types alias resolved), for result type T: a parameter of that type, and a
+   few sums, comparisons and tests."
+  [params t]
+  (let [text (comp model/type-text :type)
+        of-base (fn [base] (filter #(= base (:type %)) params))
+        ints (of-base "Integer")
+        strs (of-base "String")
+        pairs (for [base ["Integer" "Real" "Char" "String"]
+                    :let [ps (of-base base)]
+                    :when (>= (count ps) 2)]
+                (map :name (take 2 ps)))]
+    (concat
+     ;; A parameter of the result's type, which a detachable one is only
+     ;; when the result is detachable too.
+     (map :name (filter #(or (= (text %) (model/type-text t))
+                             (= (text %) (model/type-text (model/attached t))))
+                        params))
+     (case (model/type-base (model/attached t))
+       "Integer" (concat (map #(str (:name %) " + 1") ints)
+                         (when (>= (count ints) 2)
+                           (let [[x y] (map :name ints)]
+                             [(str x " - " y) (str y " - " x)]))
+                         (when (>= (count strs) 2)
+                           [(str (:name (first strs)) ".length - " (:name (second strs)) ".length")]))
+       "Boolean" (concat (map #(str (:name %) " > 0") ints)
+                         (map #(str (:name %) " % 2 = 0") ints)
+                         (mapcat (fn [[x y]] [(str x " < " y) (str x " = " y)]) pairs))
+       "String" (map #(str (:name %) " + \"!\"") strs)
+       nil))))
+
+(defn function-values
+  "`fn`s of the function type T, as Nex, simplest first: one doing nothing
+   for a procedure type; for a function type, ones returning a constant, a
+   parameter, or a little computed from the parameters. Empty when none can
+   be written (a result of a class type no parameter has)."
+  [model t]
+  (let [declared (:param-types t)
+        names (take (count declared) param-names)
+        resolved (mapv (fn [n {:keys [type]}] {:name n :type (first (model/resolve-alias model type))})
+                       names declared)
+        header (str "fn (" (str/join ", " (map (fn [n {:keys [type]}] (str n ": " (model/type-text type)))
+                                             names declared))
+                    ")")]
+    (when (<= (count declared) (count param-names))
+      (if-let [r (:return-type t)]
+        (let [r-resolved (first (model/resolve-alias model r))]
+          (vec (for [e (distinct (concat (constant-results r-resolved) (derived-results resolved r-resolved)))]
+                 (str header ": " (model/type-text r) " do result := " e " end"))))
+        [(str header " do end")]))))
+
+;;
 ;; Values of a type
 ;;
 
@@ -114,45 +196,56 @@
 
 (declare gen-value)
 
+(defn creation-options
+  "The ways to make a new object of type T (a program class type): each
+   {:class :type :constructors}, the type the object is made as, and its
+   creation procedures; none for `create C` of a class that has none."
+  [model t]
+  (let [cm (:class-map model)
+        base (model/type-base t)
+        candidates (if (seq (model/type-args t))
+                     (when-not (:deferred? (get cm base)) [base])
+                     (model/concrete-classes cm base))]
+    (vec (for [cls candidates
+               :let [class-def (get cm cls)
+                     subst (if (seq (model/type-args t))
+                             (zipmap (map :name (:generic-params class-def)) (model/type-args t))
+                             {})
+                     all (model/constructors cm cls subst)
+                     ctors (vec (remove :effect all))]
+               :when (or (empty? all) (seq ctors))]
+           {:class cls
+            :type (if (seq (model/type-args t)) (model/attached t) cls)
+            :constructors ctors}))))
+
 (defn creation-plan
   "Steps that make a new object of type T (a program class type), the last
    one binding it: {:value {:t :ref ..} :steps [..]}, or nil when there is no
    way to make one within DEPTH."
   [g t depth]
   (let [{:keys [model rng]} g
-        cm (:class-map model)
-        base (model/type-base t)
-        candidates (if (seq (model/type-args t))
-                     (when-not (:deferred? (get cm base)) [base])
-                     (model/concrete-classes cm base))]
-    (when (and (seq candidates) (< depth 4))
-      (let [cls (pick rng candidates)
-            class-def (get cm cls)
-            subst (if (seq (model/type-args t))
-                    (zipmap (map :name (:generic-params class-def)) (model/type-args t))
-                    {})
-            the-type (if (seq (model/type-args t)) (model/attached t) cls)
-            ctors (remove :effect (model/constructors cm cls subst))]
-        (when-not (and (empty? ctors) (seq (model/constructors cm cls subst)))
-          (let [ctor (when (seq ctors) (pick rng (vec ctors)))
-                args (mapv #(gen-value g (:type %) (inc depth)) (:params ctor))]
-            (when (every? some? args)
-              (let [var ((:fresh-var g) "o")]
-                {:value {:t :ref :var var}
-                 :steps (conj (vec (mapcat :steps args))
-                              {:op :create
-                               :var var
-                               :type the-type
-                               :class cls
-                               :ctor (:name ctor)
-                               ;; A refinement-typed parameter given a value
-                               ;; outside it is a bad input, as a broken
-                               ;; precondition is (see nex.check.run/classify).
-                               :routine (when ctor
-                                          (assoc ctor :refinements
-                                                 (set (keep #(second (model/resolve-alias model (:type %)))
-                                                            (:params ctor)))))
-                               :args (mapv :value args)})}))))))))
+        options (creation-options model t)]
+    (when (and (seq options) (< depth 4))
+      (let [{cls :class the-type :type ctors :constructors} (pick rng options)
+            ctor (when (seq ctors) (pick rng ctors))
+            args (mapv #(gen-value g (:type %) (inc depth)) (:params ctor))]
+        (when (every? some? args)
+          (let [var ((:fresh-var g) "o")]
+            {:value {:t :ref :var var}
+             :steps (conj (vec (mapcat :steps args))
+                          {:op :create
+                           :var var
+                           :type the-type
+                           :class cls
+                           :ctor (:name ctor)
+                           ;; A refinement-typed parameter given a value
+                           ;; outside it is a bad input, as a broken
+                           ;; precondition is (see nex.check.run/classify).
+                           :routine (when ctor
+                                      (assoc ctor :refinements
+                                             (set (keep #(second (model/resolve-alias model (:type %)))
+                                                        (:params ctor)))))
+                           :args (mapv :value args)})}))))))
 
 (defn- distinct-by-text [values]
   (vals (into {} (map (juxt (comp render :value) identity)) values)))
@@ -184,6 +277,12 @@
            (= base "String") (plain {:t :str :v (gen-string rng (:strings (:constants model)))})
            (= base "Any") (gen-value g (pick rng ["Integer" "String"]) depth)
 
+           (model/function-type? t)
+           (let [options (function-values model t)]
+             (when (seq options)
+               (let [i (.nextInt ^java.util.Random rng (count options))]
+                 (plain {:t :fn :text (nth options i) :alts (subvec options 0 i)}))))
+
            (and (contains? model/collection-types base) (< depth 3))
            (let [n (pick rng [0 0 1 1 2 3])
                  elem-type (if (= base "Map") (second args) (first args))
@@ -214,8 +313,9 @@
            :else nil))))))
 
 (defn supported-type?
-  "Can values of type T be made at all? (Function types and the built-in
-   classes other than scalars and collections cannot.)"
+  "Can values of type T be made at all? (A bare `Function`, a function type
+   no `fn` can be written for, and the built-in classes other than scalars
+   and collections cannot.)"
   [model t]
   (let [[t _] (model/resolve-alias model t)
         t (model/attached t)
@@ -224,6 +324,7 @@
     (cond
       (contains? model/scalar-types base) true
       (= base "Any") true
+      (model/function-type? t) (boolean (seq (function-values model t)))
       (contains? model/collection-types base) (every? #(supported-type? model %) (model/type-args t))
       (contains? cm base) (boolean (seq (model/concrete-classes cm base)))
       :else false)))
@@ -254,6 +355,9 @@
                    (filter simpler?)
                    (map #(assoc v :v %)))))
     :bool (when (:v v) [(assoc v :v false)])
+    :fn (let [alts (:alts v)]
+          (for [i (range (count alts))]
+            {:t :fn :text (nth alts i) :alts (subvec (vec alts) 0 i)}))
     :char (when-not (= \a (:v v)) [(assoc v :v \a)])
     :str (let [s (:v v)]
            (when (and (seq s) (not= "a" s))

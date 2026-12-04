@@ -269,6 +269,27 @@
 ;; constructor/invariant-method lowering all pick it up automatically.
 (def ^:dynamic *skip-contracts?* false)
 
+;; True while compiling a program for `nex check` (nex.check.compiled): each
+;; routine and constructor then tells the runtime, once its precondition has
+;; held, that it was entered (check-entered-stmts), and each `from` loop
+;; stops when its thread is interrupted (lower-loop-stmt), so a call that
+;; does not return can be stopped. Every other build emits neither. Bound
+;; around the whole compile by its caller.
+(def ^:dynamic *check-hooks?* false)
+
+(defn- check-entered-stmts
+  "Under *check-hooks?*, the statement telling the runtime that ROUTINE
+   (\"Class.name\", or a free function's name) was entered: its
+   precondition held. Otherwise none."
+  [routine]
+  (if (and *check-hooks?* routine)
+    [(ir/pop-node (ir/call-runtime-node "check-entered"
+                                        [(ir/const-node routine "String"
+                                                        (ir/object-jvm-type "java/lang/String"))]
+                                        "Any"
+                                        (ir/object-jvm-type "java/lang/Object")))]
+    []))
+
 ;; The free functions a whole-file compile calls directly, by the name a call
 ;; uses (see direct-free-function-targets). nil in the REPL, where a later
 ;; input may redefine a function, so every call looks it up by name at run
@@ -8095,7 +8116,11 @@
         test-ir (lower-expression env-with-variant (:until stmt))
         [env-after-body lowered-body] (lower-statements env-with-variant (:body stmt))
         [env-after-body invariant-end-stmts] (contract-assertions-ir env-after-body :invariant (:invariant stmt))
-        loop-body (vec (concat variant-prefix lowered-body invariant-end-stmts))]
+        interrupt-stmts (if *check-hooks?*
+                          [(ir/pop-node (ir/call-runtime-node "check-interrupt" [] "Any"
+                                                              (ir/object-jvm-type "java/lang/Object")))]
+                          [])
+        loop-body (vec (concat interrupt-stmts variant-prefix lowered-body invariant-end-stmts))]
     [(scoped-env env env-after-body)
      (ir/block-node
       (vec (concat lowered-init
@@ -8536,6 +8561,10 @@
                                          (concat (when result-init-stmt [result-init-stmt])
                                                  entry-validation-stmts
                                                  require-stmts
+                                                 ;; Not a closure's: it is named by
+                                                 ;; the routine that made it.
+                                                 (when-not (contains? fn-def :enclosing-routine)
+                                                   (check-entered-stmts routine))
                                                  old-stmts
                                                  lowered-body
                                                  ensure-stmts
@@ -8705,6 +8734,8 @@
                  :locals locals
                  :body (vec (concat runtime-field-set-stmts
                                     require-stmts
+                                    (check-entered-stmts
+                                     (str (or (:declared-in ctor-def) class-name) "." (:name ctor-def)))
                                     old-stmts
                                     core-body
                                     ensure-stmts
