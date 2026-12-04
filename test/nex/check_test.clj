@@ -84,6 +84,12 @@ end
                                      "        o1.increment\n"
                                      "        o1.decrement    -- Postcondition violation: one_less"))))))
 
+(deftest no-shrink-says-the-example-is-not-shortened-test
+  (let [[n report] (check counter {:shrink? false})]
+    (is (= 1 n))
+    (is (str/includes? report "example found, not shortened ("))
+    (is (not (str/includes? report "shortest example found")))))
+
 (deftest the-backend-is-named-test
   (let [[_ compiled-report] (check counter {})
         [_ interpreted-report] (check counter {:interpret? true})]
