@@ -1,5 +1,7 @@
 This reference documents the interpreter-level built-ins currently defined in `src/nex/interpreter.clj`.
 
+The `nex` command itself is documented in the [command reference](../cmd/README.md).
+
 ## Contents
 
 - [Built-in Functions](functions.md)

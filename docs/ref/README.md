@@ -2,6 +2,8 @@
 
 This reference documents the interpreter-level built-ins currently defined in `src/nex/interpreter.clj`.
 
+The `nex` command itself is documented in the [command reference](../cmd/README.md).
+
 > **The published reference is not generated from these files.**
 > The site at `vijaymathew.github.io/nex/docs/ref` is maintained by editing its
 > HTML **directly**. It was once rendered from this Markdown with Quarto, but that

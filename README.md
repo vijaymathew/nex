@@ -463,7 +463,8 @@ be found there.
 Failures are saved in `.nex-check/` beside the file, and tried first on the
 next run, which says which of them are fixed. `nex check` exits with status
 1 when it finds a failure. `--seed N` repeats a run. Run
-`nex check --help` for the other options.
+`nex check --help` for the other options, and see the
+[command reference](docs/cmd/check.md) for the details.
 
 ---
 
@@ -560,6 +561,7 @@ nex/
 | [Development Notes](docs/md/DEVELOPMENT.md) | Architecture and contribution notes |
 | [JVM Bytecode Translation Reference](https://schemer.in/nex/docs/design/chapter_5.html) | How the current JVM backend lowers and emits Nex programs |
 | [Library Reference Index](docs/ref/index.md) | Standard library reference (collections, I/O, networking, time, ...) |
+| [Command Reference](docs/cmd/README.md) | The `nex` command: running, the REPL, `compile`, `check`, `format`, `doc`, `eval` |
 
 ### Library Reference
 
