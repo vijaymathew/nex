@@ -1,3 +1,5 @@
+# Nex Reference
+
 This reference documents the interpreter-level built-ins currently defined in `src/nex/interpreter.clj`.
 
 The `nex` command itself is documented in the [command reference](../cmd/README.md).
@@ -11,6 +13,7 @@ The `nex` command itself is documented in the [command reference](../cmd/README.
 - [Cursor Types](cursor-types.md)
 - [System Classes](system-classes.md)
 - [Exception Classes](exceptions.md)
+- [Library Index](libraries.md)
 - [Data Libraries](data.md)
 - [Audio Libraries](audio.md)
 - [Graphics Libraries](graphics.md)
@@ -18,7 +21,6 @@ The `nex` command itself is documented in the [command reference](../cmd/README.
 - [Math Libraries](math.md)
 - [Text Libraries](text.md)
 - [Time Libraries](time.md)
-- [Library Index](libraries.md)
 - [Networking Libraries](networking.md)
 - [Concurrency Guide](../definition-of-nex/concurrency.html)
 

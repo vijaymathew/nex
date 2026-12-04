@@ -36,10 +36,14 @@ search on text that has one.
 | `ends_with` | `suffix: String` | `Boolean` | True if string ends with suffix. |
 | `trim` | none | `String` | Remove leading/trailing whitespace. |
 | `replace` | `old: String, new: String` | `String` | Replace all occurrences of `old`. |
+| `pad_end` | `pad: String, length: Integer` | `String` | Pad the right side with `pad` until the string reaches `length`. Returns unchanged if already at or above `length`. |
+| `pad_start` | `pad: String, length: Integer` | `String` | Pad the left side with `pad` until the string reaches `length`. Returns unchanged if already at or above `length`. |
+| `replicate` | `n: Integer` | `String` | Return the string repeated `n` times. |
 | `char_at` | `idx: Integer` | `Char` | Character at index. |
 | `chars` | none | `Array[Char]` | New array of characters in string order. |
 | `to_bytes` | none | `Array[Byte]` | UTF-8 bytes of the string. Raises if the text holds an unpaired surrogate (only text from the host can), rather than writing `?`. |
 | `split` | `delim: String` | `Array[String]` | Split into an array. |
+| `join` | `parts: Array[String]` | `String` | Concatenate `parts` with this string as the separator. |
 | `plus` | `other: Any` | `String` | Concatenate with `other`. |
 | `equals` | `other: Any` | `Boolean` | Equality check. |
 | `not_equals` | `other: Any` | `Boolean` | Inequality check. |

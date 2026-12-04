@@ -30,7 +30,7 @@ let add: Function(a: Integer, b: Integer): Integer :=
   fn (a, b: Integer): Integer do result := a + b end
 ```
 
-Parameters names in the signature are optional; the positional-only form is
+Parameter names in the signature are optional; the positional-only form is
 also valid:
 
 ```nex
@@ -301,14 +301,37 @@ end
 
 ### `deferred`
 
-A `deferred` class cannot be instantiated directly. It defines an interface — methods that subclasses are expected to override.
+A `deferred` class cannot be instantiated directly. It defines an interface. A method marked `deferred` has no body, and every concrete subclass must provide one. A deferred class can also have ordinary methods, and these may call the deferred ones.
 
 ```nex
 deferred class Shape
-  feature
-    area(): Real do end        -- overridden by each subclass
+feature
+  area(): Real deferred
+
+  describe(): String
+  do
+    result := "area " + area().to_string
+  end
 end
+
+class Square inherit Shape
+create
+  make(s: Real)
+  do
+    side := s
+  end
+feature
+  side: Real
+  area(): Real
+  do
+    result := side * side
+  end
+end
+
+print(create Square.make(3.0).describe())   -- "area 9.0"
 ```
+
+Both mistakes are caught before the program runs. `create Shape` is a type error (`Cannot instantiate deferred class Shape`). So is a class that inherits `Shape` without implementing `area`, unless that class is itself declared `deferred`.
 
 ### `sealed deferred`
 
@@ -339,3 +362,31 @@ match r of
   Err as err then print(err.msg)
 end
 ```
+
+### Class Constants
+
+A feature written `NAME = expression` (with an initializer and no constructor) is a class-level constant, shared by every instance and read through the class name. Its initializer is any expression — a scalar, an object, or a collection — and it is *interned*: evaluated once for the whole run, so every read returns the same value.
+
+```nex
+class Screen
+feature
+  WIDTH  = 1920
+  HEIGHT = 1080
+  AREA   = WIDTH * HEIGHT      -- may reference an earlier constant
+end
+
+print(Screen.AREA)               -- 2073600
+```
+
+Because an object- or collection-valued constant is one shared value, reference identity holds for it:
+
+```nex
+class Origin
+feature
+  POINT = create Point.make(0, 0)
+end
+
+print(Origin.POINT == Origin.POINT)   -- true: the one canonical value
+```
+
+A constant may reference an earlier constant of the same class or one inherited from a parent; a forward or cyclic reference among constants is a compile-time error.

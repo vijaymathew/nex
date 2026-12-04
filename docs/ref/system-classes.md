@@ -9,8 +9,9 @@ console.print_line(program.arguments.to_string)
 ```
 
 They are read-only, usable anywhere (top level, functions, classes), and give
-way to a declaration of the program's own: see *Predeclared names* in
-`docs/md/SYNTAX.md`.
+way to a declaration of the program's own: a top-level `let` of the same
+name, a function of that name, or the program's own `Console` or `Program`
+class. A parameter, field or local of the same name shadows them.
 
 ## `Console`
 

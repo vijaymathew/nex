@@ -2,7 +2,7 @@
 
 ## `data/Json`
 
-`Json` is a small JSON parser and serializer shipped as a Nex library under [`lib/data/json.nex`](/home/vijay/Projects/nex/lib/data/json.nex). Its methods are implemented on top of runtime `json_parse` and `json_stringify` primitives.
+`Json` is a small JSON parser and serializer shipped as a Nex library under [`lib/data/json.nex`](https://github.com/vijaymathew/nex/blob/main/lib/data/json.nex). Its methods are implemented on top of runtime `json_parse` and `json_stringify` primitives.
 
 ### Loading
 
@@ -96,9 +96,139 @@ end
 - `stringify` supports Nex `Map`, `Array`, scalar values, and `nil`.
 - Sets are serialized as JSON arrays.
 
+## `data/Result`
+
+`Result` is a sealed sum type for computations that either succeed or fail, shipped as a Nex library under `lib/data/result.nex`. A `Result[T, E]` is either an `Ok` carrying a success value of type `T`, or an `Err` carrying an error of type `E`. The error type is independent of the value type, so an error threads up through calls without being rewrapped.
+
+### Loading
+
+```nex
+intern data/Result
+```
+
+`intern data/Result` brings the `Result` type, its `Ok` and `Err` variants, and the `result_*` combinator functions into scope.
+
+### Types
+
+- `Result[T, E]` — sealed deferred parent.
+- `Ok[T, E]` — success; field `value: T`.
+- `Err[T, E]` — failure; field `error: E`.
+
+### Support
+
+| Target | Supported |
+|---|---|
+| JVM REPL / interpreter | Yes |
+| Generated JVM code | Yes |
+
+### Construction
+
+```nex
+let ok:  Result[Integer, String] := create Ok[Integer, String].make(5)
+let err: Result[Integer, String] := create Err[Integer, String].make("bad input")
+```
+
+Construction infers type arguments from the value: `create Ok.make(5)` is `Ok[Integer, Any]` and `create Err.make("bad")` is `Err[Any, String]`; the unmentioned parameter stays `Any`, so both assign to a `Result[Integer, String]`. Write explicit arguments to pin them.
+
+### Methods
+
+Query and unwrap are methods (type-preserving).
+
+| Method | Arguments | Returns | Description |
+|---|---|---|---|
+| `is_ok` | none | `Boolean` | True when the result is an `Ok`. |
+| `is_err` | none | `Boolean` | True when the result is an `Err`. |
+| `unwrap_or` | `fallback: T` | `T` | The `Ok` value, or `fallback` when this is an `Err`. |
+
+### Combinators
+
+The transforming combinators are free functions, because each introduces a fresh type parameter.
+
+| Function | Signature | Description |
+|---|---|---|
+| `result_map` | `(r: Result[T, E], f: Function(x: T): U): Result[U, E]` | Apply `f` to the success value, leaving an `Err` untouched. |
+| `result_and_then` | `(r: Result[T, E], f: Function(x: T): Result[U, E]): Result[U, E]` | Chain a fallible step, short-circuiting on the first `Err` (the bind / `and_then`). |
+| `result_map_err` | `(r: Result[T, E], f: Function(x: E): F): Result[T, F]` | Transform the error channel, leaving an `Ok` untouched (converts `Err[E]` into a caller's error type). |
+
+### Example
+
+```nex
+intern data/Result
+
+function parse_positive(raw: Integer): Result[Integer, String]
+do
+  if raw > 0 then
+    result := create Ok[Integer, String].make(raw)
+  else
+    result := create Err[Integer, String].make("not positive")
+  end
+end
+
+let doubled: Result[Integer, String] :=
+  result_map(parse_positive(21), fn (x: Integer): Integer do result := x * 2 end)
+
+match doubled of
+  Ok(value)  then print(value)          -- 42
+  Err(error) then print(error)
+end
+```
+
+## `data/Option`
+
+`Option` is a sealed sum type for a value that may be present or absent, shipped under `lib/data/option.nex`. An `Option[T]` is either a `Some` carrying a value of type `T`, or `None`. It is a typed alternative to a detachable `?T`: it survives through generic code and keeps the sealed-type exhaustiveness guarantee that plain `nil` does not.
+
+### Loading
+
+```nex
+intern data/Option
+```
+
+`intern data/Option` brings the `Option` type, its `Some` and `None` variants, and the `option_*` combinator functions into scope. Support matches `data/Result`.
+
+### Types
+
+- `Option[T]` — sealed deferred parent.
+- `Some[T]` — present; field `value: T`.
+- `None[T]` — absent; no fields.
+
+Construction infers the type argument: `create Some.make(42)` is `Some[Integer]`; write `create None[Integer].make()` to pin `None`'s parameter.
+
+### Methods
+
+| Method | Arguments | Returns | Description |
+|---|---|---|---|
+| `is_some` | none | `Boolean` | True when the option is a `Some`. |
+| `is_none` | none | `Boolean` | True when the option is `None`. |
+| `get_or` | `fallback: T` | `T` | The `Some` value, or `fallback` when this is `None`. |
+
+### Combinators
+
+| Function | Signature | Description |
+|---|---|---|
+| `option_map` | `(o: Option[T], f: Function(x: T): U): Option[U]` | Apply `f` to the contained value, leaving `None` untouched. |
+| `option_and_then` | `(o: Option[T], f: Function(x: T): Option[U]): Option[U]` | Chain an optional step, short-circuiting on `None`. |
+| `option_filter` | `(o: Option[T], pred: Function(x: T): Boolean): Option[T]` | Keep a `Some` only when it satisfies `pred`; otherwise yield `None`. |
+
+### Example
+
+```nex
+intern data/Option
+
+let present: Option[Integer] := create Some[Integer].make(10)
+let big: Option[Integer] :=
+  option_filter(present, fn (x: Integer): Boolean do result := x > 5 end)
+
+print(big.get_or(0))       -- 10
+
+match big of
+  Some(value) then print(value)
+  None        then print("absent")
+end
+```
+
 ## `data/Sexpr`
 
-`Sexpr` is a minimal s-expression parser and serializer shipped as a pure-Nex library under [`lib/data/sexpr.nex`](/home/vijay/Projects/nex/lib/data/sexpr.nex). Unlike `data/Json`, it does not lean on any runtime parsing primitive — the parser is a hand-rolled character-cursor recursive descent over the input string, and the AST is an ordinary `union` type.
+`Sexpr` is a minimal s-expression parser and serializer shipped as a pure-Nex library under [`lib/data/sexpr.nex`](https://github.com/vijaymathew/nex/blob/main/lib/data/sexpr.nex). Unlike `data/Json`, it does not lean on any runtime parsing primitive — the parser is a hand-rolled character-cursor recursive descent over the input string, and the AST is an ordinary `union` type.
 
 ### Loading
 

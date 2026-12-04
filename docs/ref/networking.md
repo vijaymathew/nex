@@ -8,7 +8,7 @@ The networking library surface under `lib/net` runs on the JVM:
 
 ## `net/Http_Client`
 
-`Http_Client` is a small portable HTTP client wrapper shipped as a Nex library under [`lib/net/http_client.nex`](/home/vijay/Projects/nex/lib/net/http_client.nex). Its Nex methods are implemented on top of the built-in `http_get`, `http_post` and `http_request` functions.
+`Http_Client` is a small portable HTTP client wrapper shipped as a Nex library under [`lib/net/http_client.nex`](https://github.com/vijaymathew/nex/blob/main/lib/net/http_client.nex). Its Nex methods are implemented on top of the built-in `http_get`, `http_post` and `http_request` functions.
 
 ### Loading
 
@@ -92,7 +92,7 @@ print(response.status())
 
 ## `net/Http_Server`
 
-`Http_Server` is a small HTTP server wrapper shipped as a Nex library under [`lib/net/http_server.nex`](/home/vijay/Projects/nex/lib/net/http_server.nex). Its Nex methods are implemented on top of runtime HTTP server built-ins.
+`Http_Server` is a small HTTP server wrapper shipped as a Nex library under [`lib/net/http_server.nex`](https://github.com/vijaymathew/nex/blob/main/lib/net/http_server.nex). Its Nex methods are implemented on top of runtime HTTP server built-ins.
 
 ### Loading
 
@@ -180,7 +180,7 @@ print(server.port)
 
 ## `net/Tcp_Socket`
 
-`Tcp_Socket` is a small blocking TCP client wrapper shipped as a Nex library under [`lib/net/tcp_socket.nex`](/home/vijay/Projects/nex/lib/net/tcp_socket.nex).
+`Tcp_Socket` is a small blocking TCP client wrapper shipped as a Nex library under [`lib/net/tcp_socket.nex`](https://github.com/vijaymathew/nex/blob/main/lib/net/tcp_socket.nex).
 
 ### Loading
 
@@ -256,7 +256,7 @@ end
 
 ## `net/Server_Socket`
 
-`Server_Socket` is a blocking TCP server wrapper shipped as a Nex library under [`lib/net/server_socket.nex`](/home/vijay/Projects/nex/lib/net/server_socket.nex).
+`Server_Socket` is a blocking TCP server wrapper shipped as a Nex library under [`lib/net/server_socket.nex`](https://github.com/vijaymathew/nex/blob/main/lib/net/server_socket.nex).
 
 ### Loading
 
