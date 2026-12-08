@@ -34,7 +34,7 @@ class Percent_Off inherit Price_Expr
     base: Price_Expr
     eval(d: Draft): Money
       do result := base.eval(d).less_percent(percent)
-      ensure no_increase: result <= base.eval(d)
+      ensure no_increase: not base.eval(d).is_negative() implies result <= base.eval(d)
       end
   invariant
     valid_percent: percent >= 0 and percent <= 100

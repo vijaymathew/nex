@@ -42,7 +42,7 @@ function plan_fulfillment(placed: Placed, routes: Array[Term],
           fx.add(create Reserve_Stock.make(warehouse_of(sol.value), placed.items))
           fx.add(create Send_Confirmation.make(placed.customer_email))
           fx.add(create Record_Order.make(placed))
-          result := create Ok[Placement, String].make(create Placement.make(placed, fx))
+          result := create Ok[Placement, String].make(create Placement.make(placed, fx, now))
         end
     end
   end

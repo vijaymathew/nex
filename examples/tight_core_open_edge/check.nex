@@ -238,6 +238,11 @@ match route(routing_query(placed_a), route_table) of
   Err as e then chk.check("route: zone-a resolves", "wh-1", "Err: " + e.error)
 end
 
+match plan_fulfillment(placed_a, route_table, 1700000000) of
+  Ok as pl then chk.check("plan: stamped with now", "1700000000", "" + pl.value.placed_at)
+  Err as e then chk.check("plan: stamped with now", "1700000000", "Err: " + e.error)
+end
+
 let placed_c: Placed := create Placed.make(two_items, sum_of(two_items), "a@b.com", "zone-c")
 chk.check("route: unknown zone fails", "true", "" + route(routing_query(placed_c), route_table).is_err())
 

@@ -15,5 +15,7 @@ class Placement
   feature
     order: Placed
     effects: Array[Effect]
-  create make(o: Placed, fx: Array[Effect]) do order := o  effects := fx end
+    placed_at: Instant         -- the shell's clock reading, passed in (Ch 6)
+  create make(o: Placed, fx: Array[Effect], at: Instant)
+    do order := o  effects := fx  placed_at := at end
 end

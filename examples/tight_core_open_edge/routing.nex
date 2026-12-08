@@ -101,15 +101,29 @@ function routing_query(o: Placed): Term
     result := create Compound.make("route", args)
   end
 
--- A domain guardrail on a committed solution (a real one checks stock and deadline).
-function satisfies_constraints(s: Substitution): Boolean
-  do result := s.bindings.contains_key("Warehouse") end
+-- A domain guardrail on a committed solution (a real one checks stock and deadline):
+-- does the query's warehouse, route(zone, warehouse, carrier, cost), now name one?
+function satisfies_constraints(query: Term, s: Substitution): Boolean
+  do
+    result := false
+    match query of
+      Compound as c then
+        if c.args.length >= 2 then
+          match s.resolve(c.args.get(1)) of
+            Atom then result := true
+            else result := false
+          end
+        end
+      else
+        result := false
+    end
+  end
 
 -- route's postcondition: a committed answer satisfies the domain.
-function is_admissible(r: Result[Substitution, String]): Boolean
+function is_admissible(query: Term, r: Result[Substitution, String]): Boolean
   do
     match r of
-      Ok as ok then result := satisfies_constraints(ok.value)
+      Ok as ok then result := satisfies_constraints(query, ok.value)
       Err then result := true
     end
   end
@@ -149,7 +163,7 @@ function route(query: Term, routes: Array[Term]): Result[Substitution, String]
     do
       match unify(query, routes.get(i), create Substitution.make()) of
         Ok as s then
-          if satisfies_constraints(s.value) then
+          if satisfies_constraints(query, s.value) then
             result := create Ok[Substitution, String].make(s.value)
             found := true
           end
@@ -159,5 +173,5 @@ function route(query: Term, routes: Array[Term]): Result[Substitution, String]
       i := i + 1
     end
   ensure
-    satisfies_domain: is_admissible(result)
+    satisfies_domain: is_admissible(query, result)
   end
