@@ -1740,7 +1740,8 @@
                                (vals @(:classes ctx)))
           {intern-classes :classes
            intern-functions :functions
-           intern-extensions :extensions} (intern/resolve-interned source-id ast)
+           intern-extensions :extensions
+           intern-statements :statements} (intern/resolve-interned source-id ast)
           ;; A module interned again brings back its classes as first
           ;; written; the session's own, possibly since extended (see
           ;; fold-session-extensions), must win, as on the compiled backend
@@ -1789,7 +1790,17 @@
                                ;; What fold-session-extensions left, and the
                                ;; `extend` blocks of the modules this input
                                ;; interns; check-program applies them.
-                               :extensions (vec (concat intern-extensions (:extensions ast))))
+                               :extensions (vec (concat intern-extensions (:extensions ast)))
+                               ;; The top-level statements of the modules
+                               ;; this input interns that have not run in
+                               ;; the session yet run ahead of it (see
+                               ;; nex.compiler.jvm.repl/augment-ast-with-
+                               ;; modules), defining their globals.
+                               :statements (vec (concat (if-let [session @*compiled-repl-session*]
+                                                          (compiled-repl/pending-intern-statements
+                                                           session intern-statements)
+                                                          intern-statements)
+                                                        (:statements augmented-ast))))
           ;; Previously defined classes/functions are included above only so the
           ;; type checker can resolve references from the *current* input. Their
           ;; bodies must not be re-validated: redefining one class can legitimately

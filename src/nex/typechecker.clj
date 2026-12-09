@@ -10062,9 +10062,10 @@
         ;; this instead, at the point each error is actually recorded, to
         ;; stamp it with whichever declaration it came from — a class or
         ;; function from an interned file otherwise reports a line number
-        ;; with no file to go with it (docs/proposals/namespaces.md). nil for
-        ;; a top-level `let`/anonymous function, always from the entry file's
-        ;; own :statements (resolve-interned* never touches those).
+        ;; with no file to go with it (docs/proposals/namespaces.md). For a
+        ;; top-level `let`/anonymous function, the :source-file of the
+        ;; statement it sits in: nil in the entry file's own, an interned
+        ;; file's for one resolve-interned* brought in.
         current-source-file (volatile! nil)
         add! (fn [nm label line]
                (let [msg (str "Undefined type: " nm (when label (str " — " label)))]
@@ -10161,17 +10162,21 @@
           (let [owner (str "constructor '" (:name ctor) "' in " cowner)]
             (check-params! (:params ctor) owner (:dbg/line ctor) local-generics)
             (check-body-lets! (:body ctor) owner local-generics)))))
-    ;; Top-level `let` statements — always the entry file's own :statements
-    ;; (resolve-interned* never touches those; see current-source-file above)
-    ;; — never mind whichever :source-file the classes loop above left set.
-    (vreset! current-source-file nil)
-    (doseq [{:keys [name var-type] line :dbg/line} (typed-let-nodes statements)
+    ;; Top-level `let` statements, each under its own statement's file (nil
+    ;; in the entry file; an interned file's top-level statements come
+    ;; first, stamped by resolve-interned*), never mind whichever
+    ;; :source-file the classes loop above left set.
+    (doseq [stmt statements
+            :let [_ (vreset! current-source-file (when (map? stmt) (:source-file stmt)))]
+            {:keys [name var-type] line :dbg/line} (typed-let-nodes [stmt])
             :while (not (full?))]
       (check! (str "variable '" name "'") line var-type #{}))
     ;; Top-level anonymous functions (`fn(...) ... end` used directly in a
     ;; top-level statement, e.g. as an argument, not bound through a typed
     ;; `let` above).
-    (doseq [{:keys [params return-type generic-params] line :dbg/line} (anonymous-function-nodes statements)
+    (doseq [stmt statements
+            :let [_ (vreset! current-source-file (when (map? stmt) (:source-file stmt)))]
+            {:keys [params return-type generic-params] line :dbg/line} (anonymous-function-nodes [stmt])
             :while (not (full?))]
       (let [local-generics (generic-param-names generic-params)]
         (check-params! params "a top-level anonymous function" line local-generics)
@@ -10500,7 +10505,10 @@
   (register-closure-let-signatures! env stmts)
   (register-assigned-names! env stmts)
   (doseq [stmt stmts]
-    (when (and (= ::failed (recovering #(check-statement env stmt)))
+    ;; A statement from an interned file (nex.intern/resolve-interned* puts
+    ;; them ahead of the program's own) reports its errors in that file.
+    (when (and (= ::failed (recovering #(with-source-file (:source-file stmt)
+                                          (fn [] (check-statement env stmt)))))
                (= :let (:type stmt))
                (string? (:name stmt))
                (nil? (env-lookup-var env (:name stmt))))

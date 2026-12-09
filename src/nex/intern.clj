@@ -269,12 +269,13 @@
   (letfn [(resolve* [current-source current-program seen]
             (let [ctx {:debug-source current-source}]
               (reduce
-               (fn [{:keys [classes imports functions type-aliases extensions seen]} {:keys [path class-name alias]}]
+               (fn [{:keys [classes imports functions type-aliases extensions statements seen]} {:keys [path class-name alias]}]
                  (let [file-path (find-intern-file ctx path class-name)
                        canonical (.getCanonicalPath (clojure.java.io/file file-path))]
                    (if (contains? seen canonical)
                      {:classes classes :imports imports :functions functions
-                      :type-aliases type-aliases :extensions extensions :seen seen}
+                      :type-aliases type-aliases :extensions extensions
+                      :statements statements :seen seen}
                      (let [file-ast (parse-interned-file file-path (slurp file-path))
                            nested (resolve* canonical file-ast (conj seen canonical))
                               ;; Classes/functions declared directly in this file are
@@ -297,6 +298,19 @@
                            all-file-extensions (concat (:extensions nested)
                                                        (map #(assoc % :source-file canonical)
                                                             (:extensions file-ast)))
+                              ;; Top-level statements, run once, in the order
+                              ;; the interpreter's process-intern runs them:
+                              ;; a nested module's before this file's own,
+                              ;; each module ahead of whatever interned it.
+                              ;; This file's own `let`s are therefore program
+                              ;; globals by the time the interning program's
+                              ;; statements (or any routine) read them. Each
+                              ;; is stamped with its file, so a type error in
+                              ;; one names that file (see nex.typechecker/
+                              ;; check-top-level-statements!).
+                           all-file-statements (concat (:statements nested)
+                                                       (map #(if (map? %) (assoc % :source-file canonical) %)
+                                                            (:statements file-ast)))
                               ;; Points at the *qualified* name (qualify-name path
                               ;; class-name), not the bare class-name — an unpathed
                               ;; intern makes this a no-op (qualify-name returns the
@@ -322,23 +336,28 @@
                         :functions (into functions all-file-functions)
                         :type-aliases (into type-aliases (concat all-file-type-aliases alias-type-alias))
                         :extensions (into extensions all-file-extensions)
+                        :statements (into statements all-file-statements)
                         :seen (:seen nested)}))))
-               {:classes [] :imports [] :functions [] :type-aliases [] :extensions [] :seen seen}
+               {:classes [] :imports [] :functions [] :type-aliases [] :extensions []
+                :statements [] :seen seen}
                (:interns current-program))))]
     (resolve* source-id program seen-files)))
 
 (defn resolve-interned
   "Everything intern declarations in PROGRAM bring into scope for static
    analysis, from one walk: {:classes [...] :functions [...] :imports [...]
-   :type-aliases [...]}, each as resolve-interned-classes, -functions,
-   -imports and -type-aliases return it. A caller that needs more than one
+   :type-aliases [...] :extensions [...] :statements [...]}, the first four
+   as resolve-interned-classes, -functions, -imports and -type-aliases
+   return them. :statements are the interned files' own top-level
+   statements, in the order they run (see resolve-interned*), each carrying
+   its file as :source-file. A caller that needs more than one
    of these should call this once: each of those four walks every interned
    file again, parsing it again."
   ([source-id program]
    (resolve-interned source-id program #{}))
   ([source-id program seen-files]
    (-> (resolve-interned* source-id program seen-files)
-       (select-keys [:classes :functions :imports :type-aliases :extensions])
+       (select-keys [:classes :functions :imports :type-aliases :extensions :statements])
        (update :imports distinct))))
 
 (defn resolve-interned-classes

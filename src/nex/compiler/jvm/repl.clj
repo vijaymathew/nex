@@ -44,6 +44,12 @@
      ;; in a later one that only uses it. See augment-ast-with-modules and
      ;; remember-top-level-ast!.
      :type-aliases (atom {})
+     ;; Canonical paths of the interned files whose top-level statements have
+     ;; already run in this session. `intern` brings a module's definitions
+     ;; back on every use, but runs its statements -- its globals'
+     ;; initializers -- once, as a whole-file run does (nex.intern/
+     ;; resolve-interned*). See pending-intern-statements.
+     :interned-statement-files (atom #{})
      ;; The message of the last exception `compile-and-eval!` swallowed to fall
      ;; back to the interpreter for a plain statement/expression cell, or nil
      ;; after a cell that didn't need to. `nex.repl` reads this to print a
@@ -483,6 +489,21 @@
     (assoc ast :statements (vec (:calls ast)))
     ast))
 
+(defn pending-intern-statements
+  "The interned-file STATEMENTS (nex.intern/resolve-interned's :statements,
+   each stamped with its :source-file) whose file has not had its statements
+   run in SESSION yet: those this input must run, ahead of its own."
+  [session statements]
+  (let [done (some-> (:interned-statement-files session) deref)]
+    (vec (remove #(contains? done (:source-file %)) statements))))
+
+(defn- mark-intern-statements-run!
+  "Record that the interned files whose statements MODULE-AST carries have
+   run them, once the input that carried them has run."
+  [session module-ast]
+  (when-let [files (seq (keep #(when (map? %) (:source-file %)) (:statements module-ast)))]
+    (swap! (:interned-statement-files session) into files)))
+
 (defn- augment-ast-with-modules
   [session source-id ast]
   (let [ast' (normalize-program-ast ast)
@@ -499,7 +520,15 @@
         ;; if it were a real redefinition, when nothing has actually changed.
         ;; They stay visible for typechecking/lowering regardless, via
         ;; `@(:class-asts session)`/`@(:function-asts session)`.
-        intern-classes (remove #(contains? @(:class-asts session) (:name %))
+        ;; The same goes for the synthetic class each of the session's
+        ;; functions is wrapped in (nex.walker/build-function-node): with its
+        ;; function dropped just below, nothing marks it as one any more, so
+        ;; it would be recompiled as an ordinary class, outside the session's
+        ;; globals -- a module function reading its own module's `let` then
+        ;; failed to lower when the module was interned again.
+        session-fn-class-names (set (keep :class-name (vals @(:function-asts session))))
+        intern-classes (remove #(or (contains? @(:class-asts session) (:name %))
+                                    (contains? session-fn-class-names (:name %)))
                                (:classes resolved))
         ;; A module's free functions come into scope alongside its classes; the
         ;; cell that runs the `intern` must carry them so remember-top-level-ast!
@@ -527,7 +556,12 @@
                ;; The `extend` blocks of the interned modules, and any of the
                ;; input's own the REPL could not fold into a known class (see
                ;; nex.repl/fold-session-extensions).
-               :extensions (vec (concat (:extensions resolved) (:extensions ast'))))
+               :extensions (vec (concat (:extensions resolved) (:extensions ast')))
+               ;; The top-level statements of the interned modules not yet
+               ;; run in this session, ahead of the input's own: their
+               ;; `let`s become session globals.
+               :statements (vec (concat (pending-intern-statements session (:statements resolved))
+                                        (:statements ast'))))
         ;; A target among the classes above takes its extensions directly; one
         ;; compiled by an earlier input is recompiled with them, unless it
         ;; already has them (its module interned again).
@@ -1188,6 +1222,8 @@
                         :imports (:imports module-ast)
                         :var-types var-types})]
      (remember-top-level-ast! session prepared-ast)
+     ;; The interpreter ran this input, interned modules' statements included.
+     (mark-intern-statements-run! session module-ast)
      (let [state (:state session)
            function-names (session-function-name-set session)
            existing-fns (clone-hash-map @(:functions state))]
@@ -1324,11 +1360,16 @@
                  method (.getMethod cls "eval" (into-array Class [(class state)]))
                  result (.invoke method nil (object-array [state]))]
              (sync-var-types-from-ast! session prepared-ast)
+             (mark-intern-statements-run! session module-ast)
              (reset! (:last-decline-reason session) nil)
              {:compiled? true
               :session session
               :output (rt/state-output state)
-              :result result})
+              ;; The value of the input's own last statement: one that has
+              ;; none (`intern M` alone) shows nothing, not the value of the
+              ;; last statement of a module it interns.
+              :result (when (seq (:statements (normalize-program-ast ast)))
+                        result)})
            (catch clojure.lang.ExceptionInfo e
              (if (deopt-compiled-exception? e declaring? redeclaring?)
                (do (reset! (:last-decline-reason session) (decline-reason e))

@@ -82,7 +82,7 @@
 
 (defn augment-ast-with-interns
   "Merge every interned file's classes/functions/imports/type-aliases into
-   AST. Also re-runs, on the merged result, passes that each ran once per
+   AST, and put its top-level statements ahead of AST's own. Also re-runs, on the merged result, passes that each ran once per
    file at parse time — before intern-resolution had merged anything — so
    each only ever saw that one file's own declarations:
 
@@ -111,7 +111,8 @@
          intern-functions :functions
          intern-imports :imports
          intern-type-aliases :type-aliases
-         intern-extensions :extensions} (intern/resolve-interned source-id ast)
+         intern-extensions :extensions
+         intern-statements :statements} (intern/resolve-interned source-id ast)
         merged-imports (merge-import-like-nodes intern-imports (:imports ast))
         merged (assoc ast
                       :imports merged-imports
@@ -119,7 +120,12 @@
                       :functions (walker/qualify-interned-function-class-names
                                   (vec (concat intern-functions (:functions ast))))
                       :type-aliases (vec (concat intern-type-aliases (:type-aliases ast)))
-                      :extensions (vec (concat intern-extensions (:extensions ast))))]
+                      :extensions (vec (concat intern-extensions (:extensions ast)))
+                      ;; An interned file's top-level statements run once,
+                      ;; ahead of this program's own, as the interpreter's
+                      ;; process-intern runs them: its `let`s are globals
+                      ;; that its routines and the interning program read.
+                      :statements (vec (concat intern-statements (:statements ast))))]
     (-> merged
         ;; `extend` blocks join their target classes now that every class of
         ;; the program is in one place (docs/proposals/open-features.md).

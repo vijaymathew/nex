@@ -478,6 +478,9 @@
                      ;; yet: an interned module may extend a class the file
                      ;; that interns it declares (see apply-extensions!).
                      :pending-extensions (atom [])
+                     ;; Canonical paths of the interned files whose top-level
+                     ;; statements have run (see process-intern).
+                     :interned-statement-files (atom #{})
                      ;; Every `extend` block applied so far, so a class
                      ;; registered again (a module interned by two others is
                      ;; evaluated twice) gets its extensions back.
@@ -1877,6 +1880,17 @@
            ;; the static analysis path (resolve-interned*, used for type
            ;; checking and the compiled backend) already gets this right by
            ;; rebinding :debug-source the same way per recursive call.
+        ;; Its top-level statements run once, however often it is interned,
+        ;; as on the compiled backend (nex.intern/resolve-interned*): its
+        ;; `let`s are globals, initialized once. Its definitions are loaded
+        ;; again each time, as before.
+        canonical (.getCanonicalPath (clojure.java.io/file file-path))
+        run-statements? (if-let [done (:interned-statement-files ctx)]
+                          (let [[before _] (swap-vals! done conj canonical)]
+                            (not (contains? before canonical)))
+                          true)
+        file-ast (cond-> file-ast
+                   (not run-statements?) (assoc :statements [] :calls []))
         _ (eval-node (assoc ctx :debug-source file-path) file-ast)
         _ (register-qualified-classes! ctx path (:classes file-ast))
            ;; Look up the class that was registered

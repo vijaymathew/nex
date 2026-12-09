@@ -493,6 +493,26 @@ intern math/Calculator as Calc
 `intern` first searches relative to the loaded file, then the current working directory, then `~/.nex/deps`.
 For path-qualified classes it accepts `lib/<path>/<Class>.nex`, `lib/<path>/<class>.nex`, and the corresponding `src/` variants.
 
+An interned file's top-level statements run once, before the statements of the file that interns
+it, however often it is interned. So a top-level `let` in it is a global that its own functions and
+the interning program can read:
+
+```nex
+-- tokens.nex
+union Token
+  Open_Paren
+  Word(s: String)
+end
+
+let OP := create Open_Paren
+```
+
+```nex
+intern Tokens
+
+print(OP)
+```
+
 Use `intern` for Nex-to-Nex modularity and `import` for target-platform interop.
 
 ## 14. A Complete Example

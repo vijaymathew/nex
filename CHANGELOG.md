@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **An interned file's top-level `let`s are globals.** Its top-level
+  statements run once, before those of the file that interns it, nested
+  interns first, however often it is interned. Its functions and the
+  interning program can read its `let`s. Before, only the interpreter ran
+  these statements; the type checker and the compiler saw only the file's
+  classes and functions, so a function that read its own file's `let`
+  failed with "Undefined variable" once the file was interned. The
+  interpreter now also runs them once rather than at every `intern`. In the
+  REPL a module's statements run the first time it is interned in the
+  session.
+
 ## 0.8.1 - 2026-12-04
 
 - **`nex check FILE` tests a file's classes against their own contracts.**
