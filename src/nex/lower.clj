@@ -1297,6 +1297,17 @@
         target-expr (normalize-call-target raw-target)]
     (if (nil? target-expr)
       (or
+       ;; Inside a class, a bare call to one of its own (or inherited) methods
+       ;; is an implicit call on `this`, and lower-call-without-target
+       ;; dispatches it that way before considering anything else -- so the
+       ;; inferred type must come from that same method. Checked first, or a
+       ;; same-named, same-arity top-level function (e.g. a `query(s)` free
+       ;; function next to a `Db.query(key)` method) supplies its own return
+       ;; type instead, and the call lowers with the wrong (say Void) type.
+       (when (:this-type env)
+         (some-> (or (class-method-def (current-class-def env) (:method expr) (count (:args expr)))
+                     (inherited-method-def env (current-class-def env) (:method expr) (count (:args expr))))
+                 function-return-type))
        ;; A local/parameter binding (e.g. a `Function`-typed parameter) shadows
        ;; a same-named, same-arity top-level free function, exactly like plain
        ;; lexical scoping everywhere else — so this must be checked before the
@@ -1345,11 +1356,7 @@
                                                (count (:args expr))))
                                    fn-def))
                                (:functions env))]
-         (infer-free-function-return-type env fn-def (:args expr)))
-       (when (:this-type env)
-         (some-> (or (class-method-def (current-class-def env) (:method expr) (count (:args expr)))
-                     (inherited-method-def env (current-class-def env) (:method expr) (count (:args expr))))
-                 function-return-type)))
+         (infer-free-function-return-type env fn-def (:args expr))))
       (or (java-call-return-type env expr target-expr)
           (infer-target-call-type env expr class-target-name across-item-type target-expr)))))
 
