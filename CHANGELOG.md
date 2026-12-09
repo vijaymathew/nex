@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.2 - 2026-12-09
+
 - **An interned file's top-level `let`s are globals.** Its top-level
   statements run once, before those of the file that interns it, nested
   interns first, however often it is interned. Its functions and the
