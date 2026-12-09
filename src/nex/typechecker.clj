@@ -10430,11 +10430,16 @@
                                  (set/difference reported))
                   errors' (into errors
                                 (map (fn [g]
-                                       (type-error
-                                        (str "Global '" g "' is read by a function or class body but is "
-                                             "not initialized before this call"
-                                             (when-let [wl (:dbg/line stmt)] (str " (line " wl ")"))
-                                             ". Move its `let` above that point."))))
+                                       ;; A statement from an interned file
+                                       ;; (nex.intern/resolve-interned*)
+                                       ;; names that file.
+                                       (error-with-source-file
+                                        (type-error
+                                         (str "Global '" g "' is read by a function or class body but is "
+                                              "not initialized before this call"
+                                              (when-let [wl (:dbg/line stmt)] (str " (line " wl ")"))
+                                              ". Move its `let` above that point."))
+                                        (:source-file stmt))))
                                 (sort violations))
                   gname (global-let-name global-names stmt)]
               (recur (cond-> defined gname (conj gname))
