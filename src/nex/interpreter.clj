@@ -2035,6 +2035,14 @@
       (when-let [aliases (:type-aliases ctx)]
         (swap! aliases into (map (juxt :name :type-expr)) type-aliases))
 
+      ;; `console` and `program` (nex.predeclared) are the program's first
+      ;; globals, bound before an interned file's top-level statements run,
+      ;; which read them too -- as in the compiled backend's merged program
+      ;; (nex.compiler.jvm.file/augment-ast-with-interns).
+      (doseq [stmt statements
+              :when (and (map? stmt) (:predeclared stmt))]
+        (eval-node ctx stmt))
+
       ;; Then, process all intern statements
       (doseq [intern-node interns]
         (when (map? intern-node)
@@ -2059,7 +2067,7 @@
       ;; Execute top-level executable statements in source order.
       ;; Fall back to legacy :calls-only programs if :statements is absent.
       (doseq [stmt-node (if (seq statements) statements calls)]
-        (when (map? stmt-node)
+        (when (and (map? stmt-node) (not (:predeclared stmt-node)))
           (eval-node ctx stmt-node)))))
 
   ;; Return the context for inspection

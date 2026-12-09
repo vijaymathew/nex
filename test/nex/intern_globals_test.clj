@@ -118,3 +118,37 @@ end
           (is (= ["2"] (cell "print(bump())")))
           (is (= [""] (cell "intern Counter")))
           (is (= ["[10, 1]"] (cell "print(COUNTS)"))))))))
+
+(deftest module-statements-see-predeclared-globals-test
+  (testing "`console` and `program` are bound before an interned file's
+            top-level statements, which may call a function reading them"
+    (with-files {"Greeter.nex" "function greet(name: String)
+do
+  console.print_line(\"hi \" + name)
+end
+
+greet(\"module\")
+"
+                 "main.nex" "intern Greeter
+greet(\"main\")"}
+      (fn [dir]
+        (is (= ["hi module" "hi main"] (run-both dir)))))))
+
+(deftest module-watermark-error-names-its-file-test
+  (testing "a global read before its `let` by a module's own top-level call
+            is reported in that module's file"
+    (with-files {"Late.nex" "function show(): Integer
+do
+  result := LIMIT
+end
+
+print(show())
+let LIMIT := 3
+"
+                 "main.nex" "intern Late\nprint(LIMIT)"}
+      (fn [dir]
+        (let [ex (is (thrown? clojure.lang.ExceptionInfo
+                              (e/eval-file (.getPath (io/file dir "main.nex")) {})))
+              msg (ex-message ex)]
+          (is (str/includes? msg "Late.nex"))
+          (is (str/includes? msg "Global 'LIMIT'")))))))

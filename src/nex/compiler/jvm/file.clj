@@ -114,6 +114,23 @@
          intern-extensions :extensions
          intern-statements :statements} (intern/resolve-interned source-id ast)
         merged-imports (merge-import-like-nodes intern-imports (:imports ast))
+        ;; `console` and `program` (nex.predeclared/add put them first in
+        ;; AST's own statements) come before every statement of the merged
+        ;; program, interned files' included: a module's top-level code
+        ;; reads them too, and they are the program's first globals
+        ;; (Definition §7.4.1). Worked out again against the merged program,
+        ;; so a module declaring one of those names itself makes the
+        ;; predeclared one give way, as the program's own declaration does.
+        own-statements (remove #(and (map? %) (:predeclared %)) (:statements ast))
+        predeclared? (not= (count own-statements) (count (:statements ast)))
+        statements (concat intern-statements own-statements)
+        statements (if predeclared?
+                     (concat (predeclared/statements
+                              {:statements statements
+                               :functions (concat intern-functions (:functions ast))
+                               :classes (concat intern-classes (:classes ast))})
+                             statements)
+                     statements)
         merged (assoc ast
                       :imports merged-imports
                       :classes (vec (concat intern-classes (:classes ast)))
@@ -125,7 +142,7 @@
                       ;; ahead of this program's own, as the interpreter's
                       ;; process-intern runs them: its `let`s are globals
                       ;; that its routines and the interning program read.
-                      :statements (vec (concat intern-statements (:statements ast))))]
+                      :statements (vec statements))]
     (-> merged
         ;; `extend` blocks join their target classes now that every class of
         ;; the program is in one place (docs/proposals/open-features.md).
