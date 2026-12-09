@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.2 - 2026-12-09
+
 - **An interned file's top-level `let`s are globals.** Its top-level
   statements run once, before those of the file that interns it, nested
   interns first, however often it is interned. Its functions and the
@@ -11,7 +13,22 @@
   failed with "Undefined variable" once the file was interned. The
   interpreter now also runs them once rather than at every `intern`. In the
   REPL a module's statements run the first time it is interned in the
-  session.
+  session. `console` and `program` are bound before any of them, so a
+  module's top-level code can use them, and a type error in a module's
+  top-level statement names the module's file.
+
+- **Fixed: inside a class, a call to one of its own methods could take the
+  type of a free function with the same name.** The compiler called the
+  method but typed the call by a same-named, same-arity top-level function,
+  so with `function query(s: String)` next to a `Db.query(key): Db_Rows`
+  method, `query(key).add(entry)` inside `Db` failed with "Unsupported
+  target call expression for lowering (target-type \"Void\")". The
+  class's own or inherited method now wins, as the type checker and the
+  interpreter already had it.
+
+- **Fixed: `nex check --no-shrink` called its example "shortest example
+  found".** An example that was not shortened is now reported under
+  `example found, not shortened`.
 
 ## 0.8.1 - 2026-12-04
 

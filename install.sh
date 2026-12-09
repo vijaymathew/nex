@@ -10,7 +10,7 @@ set -e
 #   - a source checkout: builds that folder first (scripts/package-release.sh),
 #     which also needs the Clojure CLI.
 
-VERSION="0.8.1"
+VERSION="0.8.2"
 TARGET="jvm"
 INSTALL_DEPS=false
 INSTALL_PREFIX="${INSTALL_PREFIX:-/usr/local}"
