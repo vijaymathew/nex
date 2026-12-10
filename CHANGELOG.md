@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.3 - 2026-12-10
+
 - **`Json` rejects an object with the same key twice.** `create Json.make()`
   now raises an error that names where the key is repeated:
   `Json: points[2] has key "x" twice`. Before, the last value was kept
