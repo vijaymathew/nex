@@ -2553,6 +2553,10 @@
   [_state text]
   (json-types/nex-json-parse text))
 
+(defn builtin-json-parse-lenient
+  [_state text]
+  (json-types/nex-json-parse-lenient text))
+
 (defn builtin-json-stringify
   [_state value]
   (json-types/nex-json-stringify value))

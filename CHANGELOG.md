@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **`Json` rejects an object with the same key twice.** `create Json.make()`
+  now raises an error that names where the key is repeated:
+  `Json: points[2] has key "x" twice`. Before, the last value was kept
+  silently. `create Json.lenient()` keeps that old behaviour, and so does the
+  new `json_parse_lenient` primitive; `json_parse` itself is now strict too.
+- **Fixed: JSON objects of more than 8 keys lost their key order.** Both
+  `json_parse` and `json_stringify` scrambled the keys of such an object into
+  hash order. They now keep the order the keys were written in.
+
 ## 0.8.2 - 2026-12-09
 
 - **An interned file's top-level `let`s are globals.** Its top-level

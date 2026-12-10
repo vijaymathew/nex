@@ -1,21 +1,37 @@
 class Json
   note "JSON parser and serializer built on top of runtime JSON primitives."
 
+  private feature
+    lenient_keys: Boolean
+
 create
+  -- A parser that rejects an object with the same key twice, raising an
+  -- error that says where: "Json: points[2] has key \"x\" twice".
   make() do
+    lenient_keys := false
+  end
+
+  -- A parser that accepts an object with the same key twice and keeps the
+  -- last value, at the place of the first.
+  lenient() do
+    lenient_keys := true
   end
 
 feature
   parse(text: String): Any
     note "Parse JSON text into Nex arrays, maps, strings, numbers, booleans, and nil."
   do
-    result := json_parse(text)
+    if lenient_keys then
+      result := json_parse_lenient(text)
+    else
+      result := json_parse(text)
+    end
   end
 
   read(text: String): Json_Value
     note "Parse JSON text into a Json_Value, to read with typed accessors."
   do
-    result := create Json_Value.make(json_parse(text))
+    result := create Json_Value.make(parse(text))
   end
 
   stringify(value: Any): String

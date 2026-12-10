@@ -87,3 +87,64 @@ end")
   (testing "json_parse's object key order survives to .keys() on both backends"
     (is (= ["[\"z\", \"a\", \"m\"]"] (run-compiled json-object-key-order-round-trip-program)))
     (is (= ["[\"z\", \"a\", \"m\"]"] (run-interpreted json-object-key-order-round-trip-program)))))
+
+(def json-many-keys-order-program
+  "intern data/Json
+let j: Json := create Json.make()
+let text: String := \"{\\\"z\\\":1,\\\"y\\\":2,\\\"x\\\":3,\\\"w\\\":4,\\\"v\\\":5,\\\"u\\\":6,\\\"t\\\":7,\\\"s\\\":8,\\\"r\\\":9,\\\"q\\\":10}\"
+if convert j.parse(text) to m: Map[String, Any] then
+  print(m.keys())
+  print(j.stringify(m))
+end
+print(j.read(text).keys())")
+
+(deftest json-object-key-order-is-preserved-past-eight-keys-test
+  ;; clojure.data.json builds a PersistentHashMap for an object of more than
+  ;; 8 keys, so key order was lost before Nex saw the object; writing a Map
+  ;; through a Clojure map lost it again on the way out.
+  (testing "json_parse and json_stringify keep the order of 10 keys on both backends"
+    (let [keys-line "[\"z\", \"y\", \"x\", \"w\", \"v\", \"u\", \"t\", \"s\", \"r\", \"q\"]"
+          expected [keys-line
+                    "\"{\"z\":1,\"y\":2,\"x\":3,\"w\":4,\"v\":5,\"u\":6,\"t\":7,\"s\":8,\"r\":9,\"q\":10}\""
+                    keys-line]]
+      (is (= expected (run-compiled json-many-keys-order-program)))
+      (is (= expected (run-interpreted json-many-keys-order-program))))))
+
+(def json-duplicate-keys-program
+  "intern data/Json
+let j: Json := create Json.make()
+do
+  let a: Any := j.parse(\"{\\\"a\\\":1,\\\"a\\\":2}\")
+  print(\"accepted\")
+rescue
+  print(exception)
+end
+do
+  let b: Json_Value := j.read(\"{\\\"points\\\":[{\\\"x\\\":1},{\\\"x\\\":1,\\\"y\\\":2,\\\"x\\\":3}]}\")
+  print(\"accepted\")
+rescue
+  print(exception)
+end
+do
+  let c: Any := json_parse(\"{\\\"k\\\":0,\\\"m\\\":{\\\"n\\\":{\\\"p\\\":1,\\\"p\\\":2}}}\")
+  print(\"accepted\")
+rescue
+  print(exception)
+end
+print(j.read(\"{\\\"a\\\":1,\\\"b\\\":{\\\"a\\\":3},\\\"c\\\":[{\\\"a\\\":4},{\\\"a\\\":5}]}\").get(\"b\").get(\"a\").as_integer)
+let l: Json := create Json.lenient()
+if convert l.parse(\"{\\\"a\\\":1,\\\"b\\\":5,\\\"a\\\":2}\") to m: Map[String, Any] then
+  print(m.keys())
+  print(m.get(\"a\"))
+end")
+
+(deftest json-duplicate-keys-test
+  (testing "Json.make rejects a key written twice in one object, naming where; Json.lenient keeps the last value"
+    (let [expected ["Json: the top level has key \"a\" twice"
+                    "Json: points[1] has key \"x\" twice"
+                    "Json: m.n has key \"p\" twice"
+                    "3"
+                    "[\"a\", \"b\"]"
+                    "2"]]
+      (is (= expected (run-compiled json-duplicate-keys-program)))
+      (is (= expected (run-interpreted json-duplicate-keys-program))))))

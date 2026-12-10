@@ -1239,6 +1239,7 @@
    "__byte_array_to_utf8" "String"
    ;; http client / json
    "json_parse" "Any"
+   "json_parse_lenient" "Any"
    "json_stringify" "String"
    ;; http server
    "http_server_create" "Any"

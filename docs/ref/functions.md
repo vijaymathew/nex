@@ -116,6 +116,21 @@ Returned value mapping:
 - decimal/exponent -> `Real`
 - `null` -> `nil`
 
+An object's keys keep the order they were written in. An object with the
+same key twice is an error that names where it is:
+`Json: points[2] has key "x" twice`.
+
+This primitive is intended to support `lib/data/json.nex`.
+
+## `json_parse_lenient`
+
+```nex
+json_parse_lenient(text: String): Any
+```
+
+Like `json_parse`, but an object may have the same key twice: the last value
+is kept, at the place of the first.
+
 This primitive is intended to support `lib/data/json.nex`.
 
 ## `json_stringify`
@@ -124,7 +139,8 @@ This primitive is intended to support `lib/data/json.nex`.
 json_stringify(value: Any): String
 ```
 
-Serializes Nex `Map`, `Array`, scalar values, and `nil` into JSON text.
+Serializes Nex `Map`, `Array`, scalar values, and `nil` into JSON text. A
+`Map`'s keys are written in the map's own order.
 
 This primitive is intended to support `lib/data/json.nex`.
 
