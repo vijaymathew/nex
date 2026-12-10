@@ -2417,6 +2417,12 @@
        (throw (ex-info "json_parse expects exactly 1 argument"
                        {:function "json_parse" :expected 1 :actual (count args)})))
      (json-types/nex-json-parse (first args)))
+   "json_parse_lenient"
+   (fn [_ctx & args]
+     (when (not= (count args) 1)
+       (throw (ex-info "json_parse_lenient expects exactly 1 argument"
+                       {:function "json_parse_lenient" :expected 1 :actual (count args)})))
+     (json-types/nex-json-parse-lenient (first args)))
    "json_stringify"
    (fn [_ctx & args]
      (when (not= (count args) 1)

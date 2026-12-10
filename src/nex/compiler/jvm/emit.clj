@@ -1516,6 +1516,7 @@
    "http_post"                               ["builtin-http-post" [:state :bvar]]
    "http_request"                            ["builtin-http-request" [:state :bvar]]
    "json_parse"                              ["builtin-json-parse" [:state :b0]]
+   "json_parse_lenient"                      ["builtin-json-parse-lenient" [:state :b0]]
    "json_stringify"                          ["builtin-json-stringify" [:state :b0]]
    "http_server_create"                      ["builtin-http-server-create" [:b0]]
    "http_server_get"                         ["builtin-http-server-get!" [:b0 :b1 :b2]]

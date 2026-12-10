@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **`Json` rejects an object with the same key twice.** `create Json.make()`
+  now raises an error that names where the key is repeated:
+  `Json: points[2] has key "x" twice`. Before, the last value was kept
+  silently. `create Json.lenient()` keeps that old behaviour, and so does the
+  new `json_parse_lenient` primitive; `json_parse` itself is now strict too.
+- **Fixed: JSON objects of more than 8 keys lost their key order.** Both
+  `json_parse` and `json_stringify` scrambled the keys of such an object into
+  hash order. They now keep the order the keys were written in.
+- **Fixed: a jar from `nex compile jvm` took 2-3 seconds to start.** Every
+  entry in the jar was stamped with the time the jar was written, and
+  Clojure uses a namespace's compiled classes only when they are newer than
+  its source beside them, so each run compiled `clojure.core` and the other
+  libraries shipped with their source again. Entries now keep the time of the
+  file they come from, and a jar starts in under a second. From a source
+  checkout, the runtime's own namespaces are now compiled ahead of time too
+  (in a separate JVM, once per process) rather than put in the jar as source.
+
 ## 0.8.2 - 2026-12-09
 
 - **An interned file's top-level `let`s are globals.** Its top-level

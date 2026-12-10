@@ -23,11 +23,18 @@ intern data/Json
 let json: Json := create Json.make()
 ```
 
+A JSON object should not have the same key twice, and `make` gives a parser
+that rejects one, raising an error that names where it is:
+`Json: points[2] has key "x" twice`. For input that is known to repeat keys,
+`create Json.lenient()` gives a parser that keeps the last value, at the place
+of the first.
+
 ### Methods
 
 | Method | Arguments | Returns | Description |
 |---|---|---|---|
-| `make` | none | `Json` | Create a JSON helper object. |
+| `make` | none | `Json` | Create a JSON helper object that rejects an object with the same key twice. |
+| `lenient` | none | `Json` | Create a JSON helper object that keeps the last value of a key written twice. |
 | `parse` | `text: String` | `Any` | Parse JSON text into Nex values. |
 | `read` | `text: String` | `Json_Value` | Parse JSON text into a `Json_Value`, to read with typed accessors (below). |
 | `stringify` | `value: Any` | `String` | Serialize Nex values into JSON text. |
@@ -41,6 +48,9 @@ let json: Json := create Json.make()
 - JSON decimal/exponent number -> `Real`
 - JSON boolean -> `Boolean`
 - JSON `null` -> `nil`
+
+An object's keys keep the order they were written in, in the `Map` that
+`parse` gives and in the text that `stringify` writes.
 
 ### Example
 

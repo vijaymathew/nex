@@ -4785,6 +4785,7 @@
    "http_post" check-builtin-http-post
    "http_request" check-builtin-http-request
    "json_parse"     (builtin-single-arg "json_parse" "String" "Any")
+   "json_parse_lenient" (builtin-single-arg "json_parse_lenient" "String" "Any")
    "json_stringify" (builtin-checked-args "json_stringify" 1 "String")
 
    ;; http server

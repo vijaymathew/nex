@@ -207,6 +207,44 @@ print(app.greet())")
           (when (.exists tmp-dir)
             (delete-tree! tmp-dir)))))))
 
+(deftest compile-jar-carries-runtime-as-classes-clojure-loads
+  ;; Clojure loads a namespace from its __init.class only when that is newer
+  ;; than the .clj beside it, and otherwise compiles the .clj at every start.
+  ;; compile-jar stamped every entry with the time it wrote the jar, so a
+  ;; program compiled clojure.core and every other library shipped with its
+  ;; source each time it started (2-3 s); and from a source checkout the
+  ;; runtime's own dependencies went in as source only.
+  (testing "every namespace in the jar loads from its classes, the runtime's dependencies included"
+    (let [tmp-dir (io/file (System/getProperty "java.io.tmpdir") "nex-jvm-jar-aot-test")
+          nex-file (io/file tmp-dir "app.nex")
+          out-dir (io/file tmp-dir "out")]
+      (try
+        (.mkdirs tmp-dir)
+        (spit nex-file "print(1)")
+        (let [result (file/compile-jar (.getPath nex-file) (.getPath out-dir) {})]
+          (with-open [jar (java.util.jar.JarFile. ^String (:jar result))]
+            (let [times (into {}
+                              (map (fn [^java.util.jar.JarEntry e] [(.getName e) (.getTime e)]))
+                              (enumeration-seq (.entries jar)))
+                  shadowed (for [[entry-name t] times
+                                 :when (str/ends-with? entry-name "__init.class")
+                                 :let [clj (str (subs entry-name 0 (- (count entry-name) (count "__init.class")))
+                                                ".clj")
+                                       clj-time (get times clj)]
+                                 :when (and clj-time (not (> t clj-time)))]
+                             entry-name)]
+              (is (empty? shadowed)
+                  "an __init.class not newer than its .clj is ignored in favour of the source")
+              (doseq [init ["clojure/core__init.class"
+                            "nex/compiler/jvm/runtime__init.class"
+                            "nex/types/runtime__init.class"
+                            "nex/types/json__init.class"
+                            "clojure/data/json__init.class"]]
+                (is (some? (get times init)) (str init " is missing from the jar"))))))
+        (finally
+          (when (.exists tmp-dir)
+            (delete-tree! tmp-dir)))))))
+
 (deftest compile-file-http-server-launcher-runs
   (testing "compile-file emits class files whose launcher can start and stop an HTTP server"
     (let [tmp-dir (io/file (System/getProperty "java.io.tmpdir") "nex-jvm-http-server-file-test")

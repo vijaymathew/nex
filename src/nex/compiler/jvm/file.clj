@@ -530,11 +530,21 @@
       (= entry-name "nex/compiler/jvm/runtime.clj")))
 
 (defn- add-entry!
-  [^JarOutputStream jar-out seen entry-name input-fn]
+  "Add ENTRY-NAME to the jar, last modified at MODIFIED (epoch millis), the
+   time of the file or jar entry it is copied from. Clojure loads a namespace
+   from its __init.class only when that is newer than the namespace's .clj
+   beside it, and otherwise compiles the .clj at every start: with every
+   entry stamped with the time the jar was written, a program spent seconds
+   compiling clojure.core and the other libraries that ship their source."
+  [^JarOutputStream jar-out seen entry-name modified input-fn]
   (when-not (or (skip-jar-entry? entry-name)
                 (contains? @seen entry-name))
     (swap! seen conj entry-name)
-    (.putNextEntry jar-out (JarEntry. entry-name))
+    (.putNextEntry jar-out (let [e (JarEntry. ^String entry-name)]
+                             ;; -1: the source jar entry has no time; the
+                             ;; JarOutputStream then stamps it, as before.
+                             (when-not (neg? modified) (.setTime e modified))
+                             e))
     (input-fn jar-out)
     (.closeEntry jar-out)))
 
@@ -555,7 +565,7 @@
              entry-name (if entry-prefix
                           (str entry-prefix "/" relative-name)
                           relative-name)]
-         (add-entry! jar-out seen entry-name
+         (add-entry! jar-out seen entry-name (.lastModified f)
                      (fn [out]
                        (with-open [in (FileInputStream. f)]
                          (io/copy in out)))))))))
@@ -566,7 +576,7 @@
     (doseq [entry (enumeration-seq (.entries jar))
             :when (not (.isDirectory ^JarEntry entry))]
       (let [entry-name (.getName ^JarEntry entry)]
-        (add-entry! jar-out seen entry-name
+        (add-entry! jar-out seen entry-name (.getTime ^JarEntry entry)
                     (fn [out]
                       (with-open [in (.getInputStream jar entry)]
                         (io/copy in out))))))))
@@ -581,6 +591,62 @@
   (binding [*compile-path* (.getPath (io/file compile-dir))]
     (compile 'nex.compiler.jvm.runtime))
   compile-dir)
+
+(defn- runtime-dependencies-aot?
+  "Whether the namespaces the compiled runtime loads come as AOT classes, as
+   from a release's nex.jar. From a source checkout they come as .clj files."
+  []
+  (some? (io/resource "nex/types/runtime__init.class")))
+
+(defn- compile-runtime-in-fresh-jvm!
+  "AOT-compile nex.compiler.jvm.runtime in a new JVM on this one's classpath
+   into DIR, or return nil if that fails. `compile` writes classes only for
+   the namespaces it loads, and in this JVM the runtime's dependencies
+   (nex.types.*, clojure.data.json) are loaded already: a jar would then
+   carry them as source, and compile them at every start."
+  [^File dir]
+  (try
+    (let [java (str (io/file (System/getProperty "java.home") "bin" "java"))
+          classpath (str (.getPath dir) File/pathSeparator (System/getProperty "java.class.path"))
+          form (pr-str `(binding [*compile-path* ~(.getPath dir)]
+                          (compile '~'nex.compiler.jvm.runtime)))
+          direct-linking (System/getProperty "clojure.compiler.direct-linking")
+          command (cond-> [java "-cp" classpath]
+                    direct-linking (conj (str "-Dclojure.compiler.direct-linking=" direct-linking))
+                    true (into ["clojure.main" "-e" form]))
+          process (-> (ProcessBuilder. ^java.util.List command)
+                      (.redirectErrorStream true)
+                      (.start))
+          output (slurp (.getInputStream process))]
+      (if (zero? (.waitFor process))
+        dir
+        (do (binding [*out* *err*]
+              (println "Warning: could not AOT-compile the Nex runtime in a new JVM;"
+                       "the jar will compile part of it at every start.")
+              (print output)
+              (flush))
+            nil)))
+    (catch Exception e
+      (binding [*out* *err*]
+        (println "Warning: could not AOT-compile the Nex runtime in a new JVM:" (.getMessage e)))
+      nil)))
+
+(def ^:private fresh-runtime-classes
+  "The runtime and its dependencies AOT-compiled once per process (from a
+   source checkout, where they do not come compiled), or nil if that failed.
+   The folder is deleted when the JVM exits."
+  (delay
+    (let [dir (io/file (System/getProperty "java.io.tmpdir")
+                       (str "nex-jvm-runtime-" (System/nanoTime)))]
+      (.mkdirs dir)
+      (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable #(delete-tree! dir)))
+      (compile-runtime-in-fresh-jvm! dir))))
+
+(defn- runtime-support-classes
+  "A folder of the AOT-compiled runtime classes to put in the jar."
+  [compile-dir]
+  (or (when-not (runtime-dependencies-aot?) @fresh-runtime-classes)
+      (compile-runtime-support! compile-dir)))
 
 (defn compile-jar
   "Compile a Nex file to a standalone JVM jar that includes generated classes,
@@ -600,7 +666,7 @@
          _ (.mkdirs compile-dir)]
      (try
        (let [compile-result (compile-file nex-file (.getPath classes-dir) opts)
-             _ (compile-runtime-support! compile-dir)
+             runtime-dir (runtime-support-classes compile-dir)
              manifest-str (str "Manifest-Version: 1.0\n"
                                "Main-Class: " (:main-class compile-result) "\n\n")
              manifest (Manifest. (ByteArrayInputStream. (.getBytes manifest-str)))
@@ -610,7 +676,7 @@
          (.mkdirs out-dir)
          (with-open [jar-out (JarOutputStream. (java.io.FileOutputStream. jar-file) manifest)]
            (add-file-tree! jar-out seen classes-dir nil jar-canonical-path)
-           (add-file-tree! jar-out seen compile-dir nil jar-canonical-path)
+           (add-file-tree! jar-out seen runtime-dir nil jar-canonical-path)
            (when (.exists (io/file "src"))
              (add-file-tree! jar-out seen "src" nil jar-canonical-path))
            (when (.exists (io/file "grammar"))
