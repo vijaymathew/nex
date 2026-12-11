@@ -15,6 +15,7 @@
             [nex.check.model :as model]
             [nex.interpreter :as interp]
             [nex.parser :as parser]
+            [nex.types.concurrency :as conc]
             [nex.types.runtime :as rt]))
 
 ;;
@@ -143,6 +144,12 @@
         refinement (when data (refinement-name data))
         param-refinements (set (:refinements routine))]
     (cond
+      ;; A channel operation that would have waited for ever: no other task
+      ;; can use the channels the checker passes (conc/call-alone). An input
+      ;; that cannot be tested, as one that breaks the precondition is.
+      (some conc/would-wait-alone? (chain t))
+      {:status :invalid :would-wait? true}
+
       (some #(instance? InterruptedException %) (chain t))
       {:status :fail :kind :hang}
 
@@ -208,17 +215,25 @@
 ;; Running a step
 ;;
 
+(def ^:dynamic *alone?*
+  "Whether a call runs alone: no task but its own can use a channel it is
+   given, since routines that start tasks are not called (see
+   conc/call-alone). Not so under --allow-effects."
+  true)
+
 (defn run-with-timeout
   "Call F on a fresh thread with a deep stack; its value, or what it threw.
    Past TIMEOUT-MS the thread is interrupted, which stops a loop (an
    interpreted one, or a compiled one built for checking); {:timeout? true}
-   then."
+   then. F runs alone (conc/call-alone) when *alone?*: no other task can use
+   a channel it is given, so a channel operation that would wait does not."
   [f timeout-ms]
-  (let [result (promise)
+  (let [alone? *alone?*
+        result (promise)
         thread (Thread. nil
                         (fn []
                           (deliver result
-                                   (try {:value (f)}
+                                   (try {:value (if alone? (conc/call-alone f) (f))}
                                         (catch Throwable t {:thrown t}))))
                         "nex-check"
                         (* 512 1024 1024))]

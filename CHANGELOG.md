@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- **`nex check` makes channels, tasks and atomics.** A routine or creation
+  procedure with a parameter of type `Channel[T]`, `Task`, `Task[T]`,
+  `Atomic_Integer`, `Atomic_Integer64`, `Atomic_Boolean` or
+  `Atomic_Reference[T]` was not called before ("no way to make a
+  Channel[String]"), and neither was a routine taking an object made by
+  one. A channel is made empty and buffered; a task, finished with a
+  generated result; an atomic, holding a generated value. A call that would
+  wait for ever on a channel, since no other task runs during a check, is
+  dropped at once and counted on its own ("would wait for ever on a
+  channel"), not reported as a hang; a `receive(ms)` gives `nil` at once.
+  The report also says "an" before a vowel: "no way to make an Animal".
+
+- **A task that fails with nothing awaiting it is reported.** Before, its
+  error disappeared: the program carried on and ended with status 0, and a
+  task waiting on the failed one looked as if it were waiting on a slow one.
+  Now, when the program ends, each such failure is printed after the
+  program's output, with its line, as `Error in a task that nothing awaited:
+  ...`, and `nex` exits with status 1. A program stopped by Ctrl-C or ended
+  by `exit` reports them too (with its own status). `await`, `await_any`,
+  `await_all` and a `select` clause on `t.await` all count as awaiting; a
+  cancelled task has not failed. A jar from `nex compile jvm` does the same.
+  The Definition (Section 6.1) now says what a task's failure is, and that
+  it is never lost.
+
 ## 0.8.3 - 2026-12-10
 
 - **`Json` rejects an object with the same key twice.** `create Json.make()`

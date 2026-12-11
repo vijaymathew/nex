@@ -43,7 +43,9 @@
         (str "not called: it " (:effect routine)))
       (some (fn [{:keys [type]}]
               (when-not (gen/supported-type? model type)
-                (str "not called: no way to make a " (model/type-text type))))
+                (let [text (model/type-text type)]
+                  (str "not called: no way to make "
+                       (if (re-find #"^\??[AEIOU]" text) "an " "a ") text))))
             (:params routine))))
 
 (defn- prepare-routine
@@ -144,7 +146,10 @@
                   (swap! calls inc)
                   (bump! stats routine-name :attempts)
                   (case (:status outcome)
-                    :invalid (do (bump! stats routine-name :invalid) :invalid)
+                    :invalid (do (bump! stats routine-name :invalid)
+                                 (when (:would-wait? outcome)
+                                   (bump! stats routine-name :would-wait))
+                                 :invalid)
                     ;; Ran, and reported an error: the sequence goes on
                     ;; without its result.
                     :raised (do (bump! stats routine-name :valid)
@@ -205,7 +210,12 @@
                                                       :args (mapv :value args)})))))))
         pick-routine (fn []
                        (when (seq testable)
-                         (let [weights (mapv #(/ 1.0 (inc (get-in @stats [(:routine-name %) :valid] 0)))
+                         ;; Fewer calls so far, more likely next. A call that
+                         ;; would wait on a channel counts: it never runs, and
+                         ;; would otherwise be tried again and again.
+                         (let [weights (mapv #(/ 1.0 (+ 1
+                                                        (get-in @stats [(:routine-name %) :valid] 0)
+                                                        (get-in @stats [(:routine-name %) :would-wait] 0)))
                                              testable)
                                total (reduce + weights)
                                r (* total (.nextDouble rng))]
@@ -495,13 +505,18 @@
    tested."
   [unit {:keys [calls sequences]} failures stats opts]
   (let [routines (concat (:constructors unit) (:routines unit))
-        rejected (reduce + (map #(get-in stats [(:routine-name %) :invalid] 0) routines))]
+        total (fn [k] (reduce + (map #(get-in stats [(:routine-name %) k] 0) routines)))
+        would-wait (total :would-wait)
+        rejected (- (total :invalid) would-wait)
+        untested (cond-> []
+                   (pos? rejected) (conj (str rejected " rejected by preconditions"))
+                   (pos? would-wait) (conj (str would-wait " would wait for ever on a channel")))]
     (println)
     (println (str (if (:functions? unit) "Free functions" (str "class " (:name unit))) ": "
                   (if (zero? calls)
                     "nothing could be called"
                     (str (plural sequences "sequence") ", " (plural calls "call")
-                         (when (pos? rejected) (str " (" rejected " rejected by preconditions)"))))))
+                         (when (seq untested) (str " (" (str/join ", " untested) ")"))))))
     (doseq [f failures]
       (print-failure f opts))
     (when (and (empty? failures) (pos? calls))
@@ -518,10 +533,15 @@
           raising (filter #(pos? (get-in stats [(:routine-name %) :raised] 0)) routines)]
       (doseq [r skipped]
         (println (str "  note  " (:name r) ": " (:skip r))))
-      (doseq [r never]
-        (println (str "  note  " (:name r) ": its precondition never held in "
-                      (plural (get-in stats [(:routine-name r) :attempts]) "attempt")
-                      ", so it was not tested")))
+      (doseq [r never
+              :let [attempts (get-in stats [(:routine-name r) :attempts])]]
+        (println (str "  note  " (:name r) ": "
+                      (if (= attempts (get-in stats [(:routine-name r) :would-wait] 0))
+                        (str "it would have waited for ever on a channel in "
+                             (plural attempts "attempt") " (nothing else can send or receive"
+                             " during a check), so it was not tested")
+                        (str "its precondition never held in " (plural attempts "attempt")
+                             ", so it was not tested")))))
       (doseq [r untried]
         (println (str "  note  " (:name r) ": not tested (it was never reached)")))
       (when (seq raising)
@@ -564,12 +584,22 @@
    :class nil
    :routine nil})
 
+(declare check-file*)
+
 (defn check-file
   "Check the Nex file at PATH with OPTS (see default-options). Prints a
    report; returns the number of failures."
   [path opts]
-  (let [opts (merge default-options opts)
-        shown (or (:display-path opts) path)
+  (let [opts (merge default-options opts)]
+    ;; Only with effects allowed may a routine called start a task that uses
+    ;; a channel; otherwise a call runs alone (nex.check.run/run-with-timeout).
+    (binding [run/*alone?* (not (:allow-effects? opts))]
+      (check-file* path opts))))
+
+(defn- check-file*
+  "check-file, with OPTS complete."
+  [path opts]
+  (let [shown (or (:display-path opts) path)
         seed (or (:seed opts) (rand-int Integer/MAX_VALUE))
         {:keys [source-id ast module-ast]} (nex-eval/prepare-file path {})
         model (model/build ast module-ast)

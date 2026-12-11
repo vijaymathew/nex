@@ -597,6 +597,10 @@
                           [(fn [] (.visitVarInsn mv Opcodes/ALOAD 0))])
       (.visitInsn mv Opcodes/POP)
 
+      ;; Keep the failures of tasks nothing awaits, for end-program! below.
+      (emit-runtime-call! mv "start-program!" [])
+      (.visitInsn mv Opcodes/POP)
+
       (emit-runtime-call! mv "make-repl-state" [])
       (.visitTypeInsn mv Opcodes/CHECKCAST repl-state-internal-name)
       (.visitVarInsn mv Opcodes/ASTORE 1)
@@ -627,6 +631,9 @@
 
       (emit-runtime-call! mv "print-state-output!"
                           [(fn [] (.visitVarInsn mv Opcodes/ALOAD 1))])
+      (.visitInsn mv Opcodes/POP)
+
+      (emit-runtime-call! mv "end-program!" [])
       (.visitInsn mv Opcodes/POP)
       (.visitLabel mv end-label)
       (emit-local-variable-table! mv start-label end-label

@@ -578,6 +578,23 @@ Task operations:
 - `await_any([t1, t2, ...])` waits for the first task to finish and returns its result
 - `await_all([t1, t2, ...])` waits for all tasks and returns an array of results
 
+If a task fails, `await` raises the failure in the task that waits. A failure
+that nothing awaits is not lost: it is reported when the program ends.
+
+```nex
+let t: Task := spawn do
+  raise "boom"
+end
+sleep(100)
+print("main done")
+```
+
+```text
+"main done"
+Error in a task that nothing awaited: boom
+  at line 2, in a spawn body
+```
+
 Use `Channel[T]` to communicate between tasks:
 
 ```nex

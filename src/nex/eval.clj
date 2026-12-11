@@ -8,6 +8,7 @@
             [nex.intern :as intern]
             [nex.typechecker :as tc]
             [nex.types.runtime :as rt]
+            [nex.types.concurrency :as conc]
             [nex.compiler.jvm.emit :as jvm-emit]
             [nex.compiler.jvm.file :as jvm-file]
             [nex.compiler.jvm.classloader :as loader]
@@ -181,7 +182,10 @@
         ;; just plumbing for this in-process call; it is what makes a jar
         ;; built from `classes` behave identically whether run through
         ;; nex.eval or directly (`java -jar foo.jar arg1 arg2`).
-        (.invoke m nil (object-array [(into-array String program-args)]))
+        ;; Hosted: the launcher must not report task failures or exit this
+        ;; JVM; run-file reports them for `nex file.nex`.
+        (binding [conc/*hosted-launch* true]
+          (.invoke m nil (object-array [(into-array String program-args)])))
         (System/setOut real-out)
         (flush-buf!)
         nil
@@ -479,23 +483,38 @@
       lines)))
 
 (defn- print-error!
-  "Print runtime or type error E as the `nex` command reports it."
-  [e file]
-  (println "Error:" (rt/nex-error-message e))
-  (let [lines (runtime-error-trace e file)
-        on-entry-of (:on-entry-of (ex-data e))]
-    (doseq [line lines]
-      (println line))
-    ;; The interpreter has no compiled frames to build a trace from.
-    (when (and (empty? lines) on-entry-of)
-      (println (str "  " on-entry-of " found the invariant already broken on entry: the object"
-                    " was changed since its last check, by a call back into it mid-update"
-                    " or through a shared reference.")))))
+  "Print runtime or type error E as the `nex` command reports it, its message
+   after HEADING (\"Error:\" by default)."
+  ([e file] (print-error! e file "Error:"))
+  ([e file heading]
+   (println heading (rt/nex-error-message e))
+   (let [lines (runtime-error-trace e file)
+         on-entry-of (:on-entry-of (ex-data e))]
+     (doseq [line lines]
+       (println line))
+     ;; The interpreter has no compiled frames to build a trace from.
+     (when (and (empty? lines) on-entry-of)
+       (println (str "  " on-entry-of " found the invariant already broken on entry: the object"
+                     " was changed since its last check, by a call back into it mid-update"
+                     " or through a shared reference."))))))
 
-(defn run-file
-  "Run FILE the way the `nex <file.nex>` command does: evaluate it, reporting
-   any syntax, type or runtime error on *out* exactly as the user sees it.
-   Returns the process exit code. opts as for eval-file."
+(defn- print-task-failures!
+  "Print FAILURES, the throwables of tasks that failed and that nothing
+   awaited, as the `nex` command reports a runtime error."
+  [failures file]
+  (doseq [^Throwable t failures]
+    (let [t (loop [t t]
+              (if (and (or (instance? java.lang.reflect.InvocationTargetException t)
+                           (instance? ExceptionInInitializerError t))
+                       (.getCause t))
+                (recur (.getCause t))
+                t))
+          ;; as run-compiled passes on an Error
+          e (if (instance? Exception t) t (ex-info (str t) {:cause t}))]
+      (print-error! e file "Error in a task that nothing awaited:"))))
+
+(defn- run-file*
+  "run-file, apart from its report of task failures nothing awaited."
   [file opts]
   (try
     (eval-file file opts)
@@ -524,6 +543,21 @@
     (catch Exception e
       (print-error! e file)
       1)))
+
+(defn run-file
+  "Run FILE the way the `nex <file.nex>` command does: evaluate it, reporting
+   any syntax, type or runtime error on *out* exactly as the user sees it.
+   Returns the process exit code. opts as for eval-file.
+
+   A task that failed and that nothing awaited is reported after the program
+   ends, and makes the exit code 1."
+  [file opts]
+  (conc/report-unawaited-failures! :nex-eval #(print-task-failures! % file))
+  (let [status (run-file* file opts)
+        failures (conc/take-unawaited-failures!)]
+    (print-task-failures! failures file)
+    (flush)
+    (if (seq failures) 1 status)))
 
 (defn -main
   "Main entry point for nex eval command.

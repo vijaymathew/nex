@@ -63,6 +63,85 @@
   task-executor
   (delay (or (virtual-thread-executor) (daemon-thread-pool))))
 
+;;
+;; Failures nothing awaited
+;;
+;; A task's failure reaches the program only through `await` (or `select`,
+;; `await_any`, `await_all`). A failed task that nothing awaits would otherwise
+;; vanish without a trace, so the program that runs Nex code (`nex file.nex`,
+;; a compiled jar) asks for them to be kept, and reports those still unawaited
+;; when the program ends (Definition, Section 6.1).
+
+(defonce ^:private ^java.util.concurrent.ConcurrentHashMap unawaited-failures
+  ;; task future -> [order failure]: a CompletableFuture hashes by identity.
+  (java.util.concurrent.ConcurrentHashMap.))
+
+(defonce ^:private failure-order (AtomicLong.))
+
+(defonce ^:private failure-reports
+  ;; {:owner <who reports> :report <fn of the failures>}, or nil while no
+  ;; program has asked for reports: then nothing is kept (the test suite, the
+  ;; REPL, an embedding host).
+  (atom nil))
+
+(defn take-unawaited-failures!
+  "The failures, in the order they happened, of tasks that failed and have
+   not been awaited since; they are forgotten, so each is taken once."
+  []
+  (let [entries (vec (.entrySet unawaited-failures))]
+    (->> entries
+         (keep (fn [^java.util.Map$Entry entry]
+                 ;; remove, not clear: a task awaited meanwhile is gone already
+                 (when (.remove unawaited-failures (.getKey entry) (.getValue entry))
+                   (.getValue entry))))
+         (sort-by first)
+         (mapv second))))
+
+(defn report-unawaited-failures!
+  "Ask for the failures of tasks nothing awaits to be kept, and for REPORT (a
+   function of a non-empty vector of throwables) to print them. OWNER names the
+   caller. The first caller wins: a later call, such as a compiled program's
+   own launcher run inside `nex file.nex`, changes nothing. Whatever is still
+   unreported when the JVM shuts down (`exit`, an interrupt, a program that
+   failed) is reported then. Returns the owner in charge."
+  [owner report]
+  (let [[old new] (swap-vals! failure-reports #(or % {:owner owner :report report}))]
+    (when (nil? old)
+      (.addShutdownHook (Runtime/getRuntime)
+                        (Thread. ^Runnable
+                         (fn []
+                           (let [failures (take-unawaited-failures!)]
+                             (when (seq failures)
+                               ((:report new) failures)
+                               (flush)))))))
+    (:owner new)))
+
+(def ^:dynamic *hosted-launch*
+  "True while a host runs a compiled program's launcher in its own JVM
+   (nex.eval/run-compiled), rather than the launcher starting the JVM itself
+   (`java -jar`). The launcher then leaves failures nothing awaited to the
+   host: it must not keep them, nor exit the host's JVM over them."
+  false)
+
+(defn unawaited-failures-owner
+  "Who asked for failures nothing awaited to be reported, or nil."
+  []
+  (:owner @failure-reports))
+
+(defn- note-failure!
+  "Keep FAILURE of the task whose future is CF, for reporting unless the task
+   is awaited. Called before CF completes, so an await that sees the failure
+   always finds it here to remove."
+  [cf failure]
+  (when @failure-reports
+    (.put unawaited-failures cf [(.incrementAndGet ^AtomicLong failure-order) failure])))
+
+(defn note-awaited!
+  "The outcome of the task with future CF has reached the program, so its
+   failure, if it failed, is not to be reported as unawaited."
+  [cf]
+  (.remove unawaited-failures cf))
+
 (defn make-task
   ([future] (make-task future nil))
   ([future runner]
@@ -88,7 +167,10 @@
                      (try
                        (.complete cf (f))
                        (catch Throwable e
-                         (.completeExceptionally cf e))))
+                         (note-failure! cf e)
+                         ;; Already done means cancelled: not a failure.
+                         (when-not (.completeExceptionally cf e)
+                           (note-awaited! cf)))))
                    (finally
                      ;; Once cleared, task-cancel can no longer interrupt this
                      ;; thread; drop an interrupt that landed before that, so
@@ -111,6 +193,9 @@
                   :receivers (queue-empty)})}))
 
 (defn task-await
+  "TASK's result, waiting at most TIMEOUT ms when one is given
+   (task-timeout-signal if it is not done by then). A failed task's failure is
+   raised here, and no longer counts as unawaited."
   ([task]
    (task-await task nil))
   ([task timeout]
@@ -122,6 +207,7 @@
      (catch CancellationException _
        (throw (ex-info "Task cancelled" {:task task})))
      (catch ExecutionException e
+       (note-awaited! (:future task))
        (throw (or (.getCause e) e)))
      (catch InterruptedException e
        (.interrupt (Thread/currentThread))
@@ -164,6 +250,38 @@
 (defn task-cancelled? [task]
   (.isCancelled ^CompletableFuture (:future task)))
 
+;;
+;; Running alone
+;;
+;; `nex check` calls a routine on a thread of its own, with no other task
+;; that could ever send to or receive from the channels it passes. A channel
+;; operation that would wait there would wait for ever, so it is decided at
+;; once: a timed one gives its timeout result, and an untimed one raises
+;; would-wait-alone, which the checker counts as an input it cannot test.
+
+(defonce ^:private ^ThreadLocal alone (ThreadLocal.))
+
+(defn call-alone
+  "Call F, a function of no arguments, with this thread's channel operations
+   decided at once rather than waiting (see above)."
+  [f]
+  (let [before (.get alone)]
+    (.set alone true)
+    (try (f)
+         (finally (.set alone before)))))
+
+(defn- alone? [] (true? (.get alone)))
+
+(defn would-wait-alone?
+  "Whether throwable T says a channel operation would have waited for ever
+   (see call-alone)."
+  [t]
+  (true? (:nex/would-wait-alone (ex-data t))))
+
+(defn- would-wait-alone [operation]
+  (ex-info (str "The channel " operation " would wait for ever: no other task can use the channel")
+           {:nex/would-wait-alone true}))
+
 (defn queue-remove-first
   [q pred]
   (reduce (fn [acc item]
@@ -194,11 +312,14 @@
                (do
                  (swap! (:state ch) update :buffer queue-conj value)
                  [:buffered])
+               (alone?)
+               [:alone]
                :else
                (do
                  (swap! (:state ch) update :senders queue-conj {:value value :ack ack})
                  [:wait ack]))))]
      (case (first deliver-now)
+       :alone (if timed? false (throw (would-wait-alone "send")))
        :buffered (if timed? true nil)
        :receiver (do (deliver (second deliver-now) value) (if timed? true nil))
        :wait (let [result (if timed?
@@ -263,11 +384,14 @@
                  [:sender sender])
                closed?
                [:closed]
+               (alone?)
+               [:alone]
                :else
                (do
                  (swap! (:state ch) update :receivers queue-conj out)
                  [:wait out]))))]
      (case (first ready)
+       :alone (if timed? nil (throw (would-wait-alone "receive")))
        :buffer (let [[_ value promoted] ready]
                  (when promoted
                    (deliver (:ack promoted) true))
