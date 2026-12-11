@@ -7,6 +7,11 @@
      {:t :str :v \"ab\"}  {:t :nil}  {:t :ref :var \"o1\"}
      {:t :array :items [..]}  {:t :set :items [..]}  {:t :map :entries [[k v] ..]}
      {:t :fn :text \"fn (a: Integer): Boolean do result := a > 0 end\" :alts [..]}
+     {:t :channel :elem \"Integer\" :capacity 2}   an empty buffered channel
+     {:t :atomic :class \"Atomic_Integer\" :v {:t :int :v 3}}
+     {:t :atomic :class \"Atomic_Reference\" :elem \"String\" :v {:t :nil}}
+     {:t :task :v {:t :int :v 3}}   a task that finished with that result;
+     {:t :task}                     one with no result
 
    An object is a variable of the sequence's pool, or a new one: then the
    value comes with the `create` steps that make it. A function is an `fn`
@@ -54,7 +59,13 @@
     :set (str "#{" (str/join ", " (map render (:items v))) "}")
     :map (if (empty? (:entries v))
            "{}"
-           (str "{" (str/join ", " (map (fn [[k x]] (str (render k) ": " (render x))) (:entries v))) "}"))))
+           (str "{" (str/join ", " (map (fn [[k x]] (str (render k) ": " (render x))) (:entries v))) "}"))
+    :channel (str "create Channel[" (:elem v) "].with_capacity(" (:capacity v) ")")
+    :atomic (str "create " (:class v) (when (:elem v) (str "[" (:elem v) "]"))
+                 ".make(" (render (:v v)) ")")
+    :task (if (contains? v :v)
+            (str "spawn do result := " (render (:v v)) " end")
+            "spawn do end")))
 
 (defn refs
   "The pool variables value V mentions."
@@ -63,6 +74,7 @@
     :ref #{(:var v)}
     (:array :set) (into #{} (mapcat refs) (:items v))
     :map (into #{} (mapcat (fn [[k x]] (concat (refs k) (refs x)))) (:entries v))
+    (:atomic :task) (if (contains? v :v) (refs (:v v)) #{})
     #{}))
 
 ;;
@@ -196,6 +208,40 @@
 
 (declare gen-value)
 
+(def made-builtin-types
+  "The built-in classes, other than scalars and collections, that the checker
+   makes values of: an empty buffered channel, an atomic holding a value, and
+   a task that has finished."
+  #{"Channel" "Task" "Atomic_Integer" "Atomic_Integer64" "Atomic_Boolean" "Atomic_Reference"})
+
+(defn- detachable-type
+  "T with a `?`."
+  [t]
+  (if (map? t) (assoc t :detachable true) {:base-type t :detachable true}))
+
+(defn- builtin-value
+  "A value of built-in class BASE with type arguments ARGS (one of
+   made-builtin-types): {:value :steps}, or nil."
+  [g base args depth]
+  (let [{:keys [rng]} g
+        elem (first args)
+        holding (fn [inner-type make]
+                  (when-let [inner (gen-value g inner-type (inc depth))]
+                    {:value (make (:value inner)) :steps (:steps inner)}))]
+    (case base
+      "Channel" (when elem
+                  {:value {:t :channel :elem (model/type-text elem) :capacity (pick rng [1 2 4])}
+                   :steps []})
+      ("Atomic_Integer" "Atomic_Integer64")
+      (holding "Integer" (fn [v] {:t :atomic :class base :v v}))
+      "Atomic_Boolean" (holding "Boolean" (fn [v] {:t :atomic :class base :v v}))
+      "Atomic_Reference" (when elem
+                           (holding (detachable-type elem)
+                                    (fn [v] {:t :atomic :class base :elem (model/type-text elem) :v v})))
+      "Task" (if elem
+               (holding elem (fn [v] {:t :task :v v}))
+               {:value {:t :task} :steps []}))))
+
 (defn creation-options
   "The ways to make a new object of type T (a program class type): each
    {:class :type :constructors}, the type the object is made as, and its
@@ -302,6 +348,9 @@
                          {:value {:t :map :entries (mapv (fn [[k x]] [(:value k) (:value x)]) pairs)}
                           :steps (vec (mapcat (fn [[k x]] (concat (:steps k) (:steps x))) pairs))}))))
 
+           (and (contains? made-builtin-types base) (not (contains? cm base)) (< depth 3))
+           (builtin-value g base args depth)
+
            (contains? cm base)
            (let [candidates (pool-candidates model pool t)]
              (if (and (seq candidates) (chance? rng 0.8))
@@ -314,8 +363,8 @@
 
 (defn supported-type?
   "Can values of type T be made at all? (A bare `Function`, a function type
-   no `fn` can be written for, and the built-in classes other than scalars
-   and collections cannot.)"
+   no `fn` can be written for, and the built-in classes other than scalars,
+   collections and made-builtin-types cannot.)"
   [model t]
   (let [[t _] (model/resolve-alias model t)
         t (model/attached t)
@@ -327,6 +376,11 @@
       (model/function-type? t) (boolean (seq (function-values model t)))
       (contains? model/collection-types base) (every? #(supported-type? model %) (model/type-args t))
       (contains? cm base) (boolean (seq (model/concrete-classes cm base)))
+      ;; empty, so no value of its element type is needed
+      (= "Channel" base) (= 1 (count (model/type-args t)))
+      (= "Atomic_Reference" base) (and (= 1 (count (model/type-args t)))
+                                       (supported-type? model (first (model/type-args t))))
+      (contains? made-builtin-types base) (every? #(supported-type? model %) (model/type-args t))
       :else false)))
 
 ;;
@@ -359,6 +413,9 @@
           (for [i (range (count alts))]
             {:t :fn :text (nth alts i) :alts (subvec (vec alts) 0 i)}))
     :char (when-not (= \a (:v v)) [(assoc v :v \a)])
+    :channel (when (> (:capacity v) 1) [(assoc v :capacity 1)])
+    (:atomic :task) (when (contains? v :v)
+                      (map #(assoc v :v %) (simpler (:v v))))
     :str (let [s (:v v)]
            (when (and (seq s) (not= "a" s))
              (distinct (map #(assoc v :v %)

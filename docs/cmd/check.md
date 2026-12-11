@@ -45,6 +45,13 @@ The contracts decide each call's outcome:
 - A value outside a refinement type (`declare type Quantity = Integer where
   n: n > 0`) passed to a parameter of that type is a bad input, like a
   broken precondition, and is dropped.
+- A call that would wait for ever on a channel, a `receive` from an empty
+  one or a `send` to a full one, is dropped too, and counted apart as
+  "would wait for ever on a channel". During a check no other task runs
+  that could send or receive, so the call waits for nothing: the checker
+  says so at once rather than when the time limit runs out. A `receive(ms)`
+  or `send(v, ms)` gives its timeout result (`nil`, `false`) at once, as
+  it would after waiting.
 
 A failure is reported once, however many routines lead to it. A broken
 contract is told apart by the contract (its kind, label and routine). A
@@ -76,7 +83,8 @@ A routine is not called, and the report says why, when:
   `--allow-effects` calls them all anyway.
 - a parameter has a type no value can be made for: a bare `Function`, a
   `Function(...)` type whose result no generated function can give, or a
-  built-in class other than the scalar and collection types.
+  built-in class other than the scalar and collection types, `Channel`,
+  `Task` and the atomics.
 
 ## Generated arguments
 
@@ -93,6 +101,9 @@ A routine is not called, and the report says why, when:
 | `?T` | Sometimes `nil` |
 | `Function(...)` | One of a few `fn`s that fit the type (see below) |
 | `Any` | An `Integer` or a `String` |
+| `Channel[T]` | An empty buffered channel of capacity 1, 2 or 4: `create Channel[T].with_capacity(2)` |
+| `Task`, `Task[T]` | A task that has finished, with a generated result: `spawn do result := 3 end` |
+| `Atomic_Integer`, `Atomic_Integer64`, `Atomic_Boolean`, `Atomic_Reference[T]` | One holding a generated value (`nil` sometimes, for `Atomic_Reference`) |
 
 A function argument is an `fn` that does nothing, for a procedure type. For
 a function type it returns a constant of the result type, one of its

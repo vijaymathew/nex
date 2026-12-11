@@ -271,6 +271,171 @@ end
     (is (= {:t :str :v ""} (first (gen/simpler {:t :str :v "abc"}))))
     (is (empty? (gen/simpler {:t :int :v 0})))))
 
+(deftest built-in-values-are-written-as-nex-test
+  (is (= "create Channel[String].with_capacity(2)"
+         (gen/render {:t :channel :elem "String" :capacity 2})))
+  (is (= "create Atomic_Integer.make(-1)"
+         (gen/render {:t :atomic :class "Atomic_Integer" :v {:t :int :v -1}})))
+  (is (= "create Atomic_Reference[String].make(nil)"
+         (gen/render {:t :atomic :class "Atomic_Reference" :elem "String" :v {:t :nil}})))
+  (is (= "spawn do result := 3 end" (gen/render {:t :task :v {:t :int :v 3}})))
+  (is (= "spawn do end" (gen/render {:t :task})))
+  (testing "simpler: a channel of capacity 1, an atomic or a task holding a simpler value"
+    (is (= [{:t :channel :elem "String" :capacity 1}]
+           (gen/simpler {:t :channel :elem "String" :capacity 4})))
+    (is (empty? (gen/simpler {:t :channel :elem "String" :capacity 1})))
+    (is (= {:t :task :v {:t :int :v 0}} (first (gen/simpler {:t :task :v {:t :int :v 9}}))))
+    (is (empty? (gen/simpler {:t :task}))))
+  (testing "a task or an atomic mentions the pool variables its value does"
+    (is (= #{"o1"} (gen/refs {:t :task :v {:t :ref :var "o1"}})))))
+
+(def ^:private ledger
+  "class Payment
+create
+  make(id: String, amount: Integer, reply: Channel[String])
+  do
+    this.id := id
+    this.amount := amount
+    this.reply := reply
+  end
+feature
+  id: String
+  amount: Integer
+  reply: Channel[String]
+end
+
+class Ledger
+create
+  make
+  do
+    applied := {}
+  end
+feature
+  balance: Integer
+  applied: Map[String, String]
+
+  apply(p: Payment): String
+  require
+    positive: p.amount > 0
+  do
+    balance := balance + p.amount
+    applied.put(p.id, \"accepted\")
+    result := applied.get(p.id)
+  ensure
+    applied_once: old applied.contains_key(p.id) implies balance = old balance
+  end
+end
+")
+
+(deftest classes-taking-built-in-values-are-tested-test
+  (doseq [opts [{} {:interpret? true}]]
+    (testing (str "a channel is made for Payment, so Ledger.apply is called: " opts)
+      (let [[n report] (check ledger opts)]
+        (is (= 1 n) report)
+        (is (str/includes? report "Postcondition `applied_once` of Ledger.apply does not hold") report)
+        (is (str/includes? report "create Channel[String].with_capacity(1)") report)
+        (is (not (str/includes? report "no way to make")) report)))))
+
+(def ^:private mailbox
+  "class Mailbox
+feature
+  take(c: Channel[Integer]): Integer
+  do
+    result := c.receive
+  end
+
+  take_or_zero(c: Channel[Integer]): Integer
+  do
+    if ?c.receive(500) as v then
+      result := v
+    end
+  ensure
+    zero: result = 0
+  end
+
+  fill(c: Channel[String], n: Integer)
+  require
+    small: n >= 0 and n <= 6
+  do
+    repeat n do
+      c.send(\"x\")
+    end
+  ensure
+    holds_all: c.size = n
+  end
+
+  doubled(t: Task[Integer]): Integer
+  do
+    result := t.await * 2
+  ensure
+    even: result % 2 = 0
+  end
+
+  bump(a: Atomic_Integer): Integer
+  do
+    result := a.increment
+  ensure
+    grew: result = a.load
+  end
+end
+")
+
+(deftest channel-operations-that-would-wait-are-not-failures-test
+  (doseq [opts [{} {:interpret? true}]]
+    (testing (str opts)
+      (let [start (System/nanoTime)
+            [n report] (check mailbox opts)
+            seconds (/ (- (System/nanoTime) start) 1e9)]
+        (testing "a receive on an empty channel and a send on a full one are inputs it cannot test"
+          (is (zero? n) report)
+          (is (str/includes? report "would wait for ever on a channel") report)
+          (is (str/includes? report "take: it would have waited for ever on a channel") report))
+        (testing "without waiting: a timed receive gives nil at once"
+          (is (< seconds 20) report))))))
+
+(deftest with-effects-a-channel-wait-is-real-test
+  (testing "--allow-effects calls a routine that starts a task; its channel waits for the task"
+    (let [[n report] (check "class Worker
+feature
+  doubled(n: Integer): Integer
+  require
+    small: n.abs < 1000
+  do
+    let c: Channel[Integer] := create Channel[Integer]
+    spawn do
+      c.send(n * 2)
+    end
+    result := c.receive
+  ensure
+    twice: result = n * 2
+  end
+end
+" {:allow-effects? true :sequences 5})]
+      (is (zero? n) report)
+      (is (not (str/includes? report "would wait")) report))))
+
+(deftest no-way-to-make-has-its-article-test
+  (let [[_ report] (check "deferred class Animal
+feature
+  name: String deferred
+end
+
+class Box
+feature
+  open(p: Process): Integer
+  do
+    result := 1
+  end
+
+  pet(a: Animal): Integer
+  do
+    result := 1
+  end
+end
+" {})]
+    (is (str/includes? report "no way to make a Process") report)
+    (is (str/includes? report "no way to make an Animal") report)))
+
 (deftest model-test
   (let [code "class Base [G]
 create

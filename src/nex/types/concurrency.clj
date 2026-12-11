@@ -250,6 +250,38 @@
 (defn task-cancelled? [task]
   (.isCancelled ^CompletableFuture (:future task)))
 
+;;
+;; Running alone
+;;
+;; `nex check` calls a routine on a thread of its own, with no other task
+;; that could ever send to or receive from the channels it passes. A channel
+;; operation that would wait there would wait for ever, so it is decided at
+;; once: a timed one gives its timeout result, and an untimed one raises
+;; would-wait-alone, which the checker counts as an input it cannot test.
+
+(defonce ^:private ^ThreadLocal alone (ThreadLocal.))
+
+(defn call-alone
+  "Call F, a function of no arguments, with this thread's channel operations
+   decided at once rather than waiting (see above)."
+  [f]
+  (let [before (.get alone)]
+    (.set alone true)
+    (try (f)
+         (finally (.set alone before)))))
+
+(defn- alone? [] (true? (.get alone)))
+
+(defn would-wait-alone?
+  "Whether throwable T says a channel operation would have waited for ever
+   (see call-alone)."
+  [t]
+  (true? (:nex/would-wait-alone (ex-data t))))
+
+(defn- would-wait-alone [operation]
+  (ex-info (str "The channel " operation " would wait for ever: no other task can use the channel")
+           {:nex/would-wait-alone true}))
+
 (defn queue-remove-first
   [q pred]
   (reduce (fn [acc item]
@@ -280,11 +312,14 @@
                (do
                  (swap! (:state ch) update :buffer queue-conj value)
                  [:buffered])
+               (alone?)
+               [:alone]
                :else
                (do
                  (swap! (:state ch) update :senders queue-conj {:value value :ack ack})
                  [:wait ack]))))]
      (case (first deliver-now)
+       :alone (if timed? false (throw (would-wait-alone "send")))
        :buffered (if timed? true nil)
        :receiver (do (deliver (second deliver-now) value) (if timed? true nil))
        :wait (let [result (if timed?
@@ -349,11 +384,14 @@
                  [:sender sender])
                closed?
                [:closed]
+               (alone?)
+               [:alone]
                :else
                (do
                  (swap! (:state ch) update :receivers queue-conj out)
                  [:wait out]))))]
      (case (first ready)
+       :alone (if timed? nil (throw (would-wait-alone "receive")))
        :buffer (let [[_ value promoted] ready]
                  (when promoted
                    (deliver (:ack promoted) true))

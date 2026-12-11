@@ -32,7 +32,9 @@
             [nex.compiler.jvm.runtime :as rt]
             [nex.eval :as nex-eval]
             [nex.lower :as lower]
-            [nex.types.runtime :as types-rt]))
+            [nex.types.concurrency :as conc]
+            [nex.types.runtime :as types-rt])
+  (:import [java.util.concurrent CompletableFuture]))
 
 ;;
 ;; Wrappers
@@ -118,6 +120,12 @@
               (recur queue seen (into out (map (fn [f] [(fn-key f) f])) (gen/function-values model t)))
 
               (contains? model/collection-types base)
+              (recur (into queue (map (fn [a] [a (inc depth)])) (model/type-args t)) seen out)
+
+              ;; the values a task or an atomic reference holds (a channel
+              ;; is made empty)
+              (and (#{"Task" "Atomic_Reference"} base)
+                   (not (contains? (:class-map model) base)))
               (recur (into queue (map (fn [a] [a (inc depth)])) (model/type-args t)) seen out)
 
               (contains? (:class-map model) base)
@@ -252,7 +260,22 @@
                (let [m (java.util.LinkedHashMap.)]
                  (doseq [[k x] (map vector ks xs)]
                    (.put m k x))
-                 m))))))
+                 m)))
+      :channel (rt/create-channel (:capacity v))
+      :atomic (let [x (->compiled ctx (:v v))]
+                (if (= ::missing x)
+                  x
+                  ((case (:class v)
+                     "Atomic_Integer" rt/create-atomic-integer
+                     "Atomic_Integer64" rt/create-atomic-integer64
+                     "Atomic_Boolean" rt/create-atomic-boolean
+                     "Atomic_Reference" rt/create-atomic-reference)
+                   x)))
+      ;; finished already, as `spawn do result := x end` would be once run
+      :task (let [x (if (contains? v :v) (->compiled ctx (:v v)) nil)]
+              (if (= ::missing x)
+                x
+                (conc/make-task (CompletableFuture/completedFuture x)))))))
 
 (defn- field-values
   "The values of V's fields, when V is an object of one of the program's

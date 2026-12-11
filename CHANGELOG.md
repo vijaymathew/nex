@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **`nex check` makes channels, tasks and atomics.** A routine or creation
+  procedure with a parameter of type `Channel[T]`, `Task`, `Task[T]`,
+  `Atomic_Integer`, `Atomic_Integer64`, `Atomic_Boolean` or
+  `Atomic_Reference[T]` was not called before ("no way to make a
+  Channel[String]"), and neither was a routine taking an object made by
+  one. A channel is made empty and buffered; a task, finished with a
+  generated result; an atomic, holding a generated value. A call that would
+  wait for ever on a channel, since no other task runs during a check, is
+  dropped at once and counted on its own ("would wait for ever on a
+  channel"), not reported as a hang; a `receive(ms)` gives `nil` at once.
+  The report also says "an" before a vowel: "no way to make an Animal".
+
 - **A task that fails with nothing awaiting it is reported.** Before, its
   error disappeared: the program carried on and ended with status 0, and a
   task waiting on the failed one looked as if it were waiting on a slow one.
