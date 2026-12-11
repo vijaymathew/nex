@@ -144,6 +144,11 @@ end
 ### Notes
 
 - If a task fails, `await` re-raises the failure.
+- A failure that nothing awaits is reported when the program ends, after the
+  program's own output: `Error in a task that nothing awaited: ...`. The
+  `nex` command then exits with status 1, unless the program called `exit`.
+  `await_any`, `await_all` and a `select` clause on `t.await` count as
+  awaiting; `await(ms)` counts only if the task finished in time.
 - If a cancelled task is awaited, a task-cancelled failure is raised.
 - `await(ms)` returns `nil` only for timeout; failure and cancellation still raise.
 

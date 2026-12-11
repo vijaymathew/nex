@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **A task that fails with nothing awaiting it is reported.** Before, its
+  error disappeared: the program carried on and ended with status 0, and a
+  task waiting on the failed one looked as if it were waiting on a slow one.
+  Now, when the program ends, each such failure is printed after the
+  program's output, with its line, as `Error in a task that nothing awaited:
+  ...`, and `nex` exits with status 1. A program stopped by Ctrl-C or ended
+  by `exit` reports them too (with its own status). `await`, `await_any`,
+  `await_all` and a `select` clause on `t.await` all count as awaiting; a
+  cancelled task has not failed. A jar from `nex compile jvm` does the same.
+  The Definition (Section 6.1) now says what a task's failure is, and that
+  it is never lost.
+
 ## 0.8.3 - 2026-12-10
 
 - **`Json` rejects an object with the same key twice.** `create Json.make()`

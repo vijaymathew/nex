@@ -182,3 +182,26 @@ print(a.balance.amount)")
         (finally
           (when (.exists tmp-dir)
             (delete-tree! tmp-dir)))))))
+
+(deftest cli-run-script-reports-unawaited-task-failures-test
+  (testing "bin/nex <file.nex> reports a failed task that nothing awaited, on both backends"
+    (let [tmp-dir (unique-tmp-dir "nex-cli-unawaited-task")
+          lost (io/file tmp-dir "lost.nex")
+          awaited (io/file tmp-dir "awaited.nex")]
+      (try
+        (.mkdirs tmp-dir)
+        (spit lost "let t: Task := spawn do\n  raise \"boom\"\nend\nsleep(200)\nprint(\"main done\")\n")
+        (spit awaited (str "let t: Task := spawn do\n  raise \"boom\"\nend\n"
+                           "do\n  t.await\nrescue\n  print(\"caught: \" + exception)\nend\n"))
+        (doseq [backend [[] ["--interpret"]]]
+          (let [{:keys [exit out]} (apply run-process! "." nex-bin (.getPath lost) backend)]
+            (is (= 1 exit) out)
+            (is (str/includes? out "main done") out)
+            (is (str/includes? out "Error in a task that nothing awaited: boom") out))
+          (let [{:keys [exit out]} (apply run-process! "." nex-bin (.getPath awaited) backend)]
+            (is (= 0 exit) out)
+            (is (str/includes? out "caught: boom") out)
+            (is (not (str/includes? out "nothing awaited")) out)))
+        (finally
+          (when (.exists tmp-dir)
+            (delete-tree! tmp-dir)))))))

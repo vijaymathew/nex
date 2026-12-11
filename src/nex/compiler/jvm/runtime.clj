@@ -423,6 +423,7 @@
      (catch CancellationException _
        (throw (ex-info "Task cancelled" {:task task})))
      (catch ExecutionException e
+       (conc/note-awaited! (:future task))
        (throw (or (.getCause e) e)))
      (catch InterruptedException e
        (.interrupt (Thread/currentThread))
@@ -1723,6 +1724,40 @@
              (.getCause t))
       (recur (.getCause t))
       t)))
+
+(defn- print-unawaited-failures!
+  "Print FAILURES, the throwables of tasks that failed and that nothing
+   awaited, for a compiled program run on its own (nex.eval prints them with
+   a trace when it runs the program)."
+  [failures]
+  (doseq [t failures]
+    (println "Error in a task that nothing awaited:"
+             (rt/nex-error-message (unwrap-reflective-exception t)))))
+
+(defn start-program!
+  "Called by a compiled program's launcher (emit-launcher-main!) before the
+   program runs: keep the failures of tasks that nothing awaits, to report
+   them when the program ends. A host running the launcher in its own JVM
+   (conc/*hosted-launch*) decides that for itself: `nex file.nex` reports
+   them, a test or a tool does not."
+  []
+  (when-not conc/*hosted-launch*
+    (conc/report-unawaited-failures! :launcher print-unawaited-failures!))
+  nil)
+
+(defn end-program!
+  "Called by a compiled program's launcher when the program has run to its
+   end: report the failures of tasks that nothing awaited, and exit with
+   status 1 if there are any. A host that runs the launcher reports them."
+  []
+  (when (and (not conc/*hosted-launch*)
+             (= :launcher (conc/unawaited-failures-owner)))
+    (let [failures (conc/take-unawaited-failures!)]
+      (when (seq failures)
+        (print-unawaited-failures! failures)
+        (flush)
+        (System/exit 1))))
+  nil)
 
 (defn retry-signal?
   [throwable]
