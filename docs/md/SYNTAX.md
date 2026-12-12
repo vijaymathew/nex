@@ -1284,6 +1284,42 @@ an implementation may rename its parameters. It may not take a name that the
 inherited contract already uses for something else, such as a field: that
 name would then mean the parameter.
 
+### Contracts checked at compile time
+
+Some broken preconditions are caught before the program runs. When a call
+passes constants that can never satisfy the callee's precondition, the call
+would fail every time, so the type checker rejects it:
+
+```nex
+function safe_div(a, b: Integer): Integer
+  require
+    nonzero: b /= 0
+  do
+    result := a / b
+  end
+
+print(safe_div(10, 0))
+-- Type error at line 8, column 7: This call to safe_div can never meet its
+-- precondition `nonzero` (b /= 0), since b is 0. The call would always fail.
+```
+
+The checker puts each argument in place of its parameter and works out each
+assertion of the precondition. It reports an assertion only when it is
+certainly false. One it cannot decide is left to the check at run time, so
+this never rejects a call that could succeed. At present it decides:
+
+- calls of free functions and constructors (`create Stack.make(0)`). A call
+  of a feature on an object is left to run time: an override in the object's
+  class may accept more calls than the routine of its declared type.
+- arguments that are `Integer`, `Boolean` and `Char` constants, or arithmetic
+  on them (`3 - 3`). A variable is not followed, even one set to a constant
+  just before.
+- assertions made of those values with `+ - * / %`, comparisons, `and`, `or`,
+  `implies` and `not`. Anything else, such as a feature call, is undecided.
+
+A constant given a refinement type is checked the same way (see [Refinement
+Types](#refinement-types)).
+
 ## Error Handling
 
 ```nex
@@ -1863,6 +1899,15 @@ and a return of that type. Widening (`Quantity` → `Integer`) is always free.
 function debit(amount: Quantity): Integer do   -- amount checked on entry
   result := amount
 end
+```
+
+A constant that can never satisfy the predicate is a type error, in a `let`,
+an assignment to a variable, or an argument of a free function or a
+constructor:
+
+```nex
+let q: Quantity := 0   -- Type error: 0 is not a Quantity: a Quantity n must satisfy `n > 0`.
+debit(-5)              -- Type error: -5 is not a Quantity: ...
 ```
 
 Notes and current limits:

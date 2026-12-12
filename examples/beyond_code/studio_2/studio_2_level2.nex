@@ -135,7 +135,10 @@ function main() do
 
   let out_of_bounds_blocked: Boolean := false
   do
-    let obj: World_Object := create World_Object.make("o1", -5, 0, 10)
+    -- held in a variable: written as a constant, the call would be rejected
+    -- when the program is compiled, so it would never get to run.
+    let start_x := -5
+    let obj: World_Object := create World_Object.make("o1", start_x, 0, 10)
     console.print_line("after:  BUG — created an out-of-bounds object")
   rescue
     console.print_line("after:  blocked — " + exception + " (cannot place an object out of bounds)")

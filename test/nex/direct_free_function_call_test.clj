@@ -135,7 +135,7 @@ end
 function try_checked(): String do
   result := \"no\"
   do
-    let x := checked(-1)
+    let bad := -1\n    let x := checked(bad)
   rescue
     result := \"caught: \" + exception.to_string
   end

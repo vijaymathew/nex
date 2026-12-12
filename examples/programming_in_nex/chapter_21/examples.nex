@@ -61,7 +61,10 @@ end
 
 let refused := ""
 do
-  print(half(7))
+  -- held in a variable: written as a constant, the call would be rejected
+  -- when the program is compiled, so it would never get to run.
+  let seven := 7
+  print(half(seven))
 rescue
   if convert exception to v: Precondition_Violation then
     refused := "refused: " + v.message

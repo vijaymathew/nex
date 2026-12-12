@@ -9,6 +9,7 @@
             [nex.fmt :as fmt]
             [nex.redeclare :as redeclare]
             [nex.contracts :as contracts]
+            [nex.static-contracts :as static-contracts]
             [nex.types.bootstrap :as bootstrap]
             [nex.types.builtins :as bi]
             [nex.refinements :as refs]))
@@ -65,6 +66,10 @@
     ;; the raw, unparameterized body back) is untouched — only
     ;; expand-type-aliases and validate-generic-args need this.
     :type-alias-generic-params (atom {})
+    ;; A refinement alias's predicate ({name -> {:refinement {:binder
+    ;; :predicate} :base-type type-expr}}), for nex.static-contracts to read a
+    ;; constant against. Lives on the root env (env-lookup-refinement).
+    :refinements (atom {})
     :non-nil-vars (atom #{})
     ;; Names bound in this env's :vars that are fields of the enclosing class
     ;; (see bind-visible-class-fields!). A field is never narrowed by a nil
@@ -130,6 +135,18 @@
 (defn- env-root
   [env]
   (loop [e env] (if (:parent e) (recur (:parent e)) e)))
+
+(defn- env-add-refinement
+  [env name refinement base-type]
+  (when-let [refinements (:refinements (env-root env))]
+    (swap! refinements assoc name {:refinement refinement :base-type base-type})))
+
+(defn- env-lookup-refinement
+  "The refinement TYPE-NAME declares, as {:refinement :base-type}, when it is
+   a non-generic refinement alias."
+  [env type-name]
+  (when (string? type-name)
+    (some-> (:refinements (env-root env)) deref (get type-name))))
 
 (defn env-lookup-global
   "Look up a top-level global's type. Globals live on the root env and are
@@ -2561,6 +2578,33 @@
     (check-expression env arg)))
 
 (def ^:private method-generic-counter (atom 0))
+
+;; Contracts checked at compile time (nex.static-contracts): a constant that
+;; can never satisfy a precondition or a refinement is a type error, since
+;; the code using it would always fail.
+
+(defn- check-constant-refinement!
+  "Reject constant expression VALUE given type TYPE-NAME when TYPE-NAME is a
+   refinement VALUE can never satisfy."
+  [env type-name value]
+  (when-let [{:keys [refinement base-type]} (env-lookup-refinement env type-name)]
+    (when (static-contracts/broken-refinement? refinement base-type value)
+      (let [msg (static-contracts/refinement-message type-name refinement value)]
+        (throw (ex-info msg {:error (type-error msg)}))))))
+
+(defn- check-constant-arguments!
+  "Reject a call of CALLEE (named so in the message) whose constant ARGS can
+   never satisfy its precondition ASSERTIONS, written against PARAMS, or the
+   refinement type of one of PARAMS. Only a routine whose precondition is
+   exactly its own `require` may be checked this way: a free function or a
+   constructor. A method's precondition depends on the object's class at
+   run time, since an override may accept more."
+  [env callee assertions params args]
+  (when-let [broken (static-contracts/broken-precondition assertions params args)]
+    (let [msg (static-contracts/precondition-message callee broken)]
+      (throw (ex-info msg {:error (type-error msg)}))))
+  (doseq [[{:keys [type]} arg] (map vector params args)]
+    (check-constant-refinement! env type arg)))
 
 (defn- check-call-signature
   [env method args method-sig type-map & {:keys [arg-types raw-type-map]}]
@@ -4994,6 +5038,16 @@
                             {:error (type-error
                                      (argument-mismatch-message env (:name param) method
                                                                 arg-type param-type arg))})))))
+      ;; A free function's class holds the function as its callN, marked
+      ;; with :function-name; any other Function value's contract is unknown.
+      (when-let [fn-member (when class-def
+                             (some #(when (and (= :method (:type %))
+                                               (= call-name (:name %))
+                                               (:function-name %))
+                                      %)
+                                   (feature-members class-def)))]
+        (check-constant-arguments! env (:function-name fn-member)
+                                   (:require fn-member) (:params fn-member) args))
           ;; A Function value carrying an explicit signature knows its own return
           ;; type; prefer it over the generic callN result (which is Any). Still
           ;; resolve it through type-map: when that signature is itself generic
@@ -5584,7 +5638,12 @@
              env args (map #(assoc %1 :type %2) params param-types) arg-types type-map
              (when (and *refinement-sites* (seq generic-args))
                (zipmap (map #(type-name-string (:name %)) gparams)
-                       (map (partial keep-refinements env) generic-args))))))
+                       (map (partial keep-refinements env) generic-args))))
+            ;; A constructor checks its own `require` only, none inherited.
+            (when-let [ctor-def (class-own-constructor env (or (:declaring-class ctor-sig) class-name)
+                                                       ctor-name (count args))]
+              (check-constant-arguments! env (str class-name "." ctor-name)
+                                         (:require ctor-def) (:params ctor-def) args))))
         target-type))))
 
 (defn- check-create-map-entry
@@ -6374,7 +6433,11 @@
                      (and (not (let-shadowed? env target))
                           (lookup-class-field-member env current-class target current-class)))]
         (record-refinement-site! env value var-type val-type
-                                 (boolean (or field? (#{"result" "Result"} target))))))
+                                 (boolean (or field? (#{"result" "Result"} target))))
+        ;; Only where the assignment itself is checked: `result` is checked
+        ;; as the routine returns, so it may hold anything until then.
+        (when-not (or field? (#{"result" "Result"} target) (:arrow-result stmt))
+          (check-constant-refinement! env var-type value))))
     (when-not var-type
       (if (and (env-lookup-var env "__current_class__")
                (env-lookup-global env target))
@@ -6626,6 +6689,9 @@
                                (assignment-mismatch-message env (str "variable '" name "'")
                                                             val-type inferred-type value))})))
     (env-add-var env name inferred-type)
+    ;; After NAME is bound, so the code after a rejected `let` still sees it.
+    (when-not (#{"result" "Result"} name)
+      (check-constant-refinement! env var-type value))
     ;; A mark already in this env for NAME was about the variable this one
     ;; shadows.
     (swap! (:non-nil-vars env) disj name)
@@ -10661,9 +10727,11 @@
            (throw (type-alias-cycle-error
                    (first (filter #(= (first cycle) (:name %)) type-aliases))
                    cycle)))
-         (doseq [{:keys [name type-expr generic-params]} (or type-aliases [])]
+         (doseq [{:keys [name type-expr generic-params refinement]} (or type-aliases [])]
            (env-add-type-alias env name type-expr)
-           (env-add-type-alias-generic-params env name generic-params))
+           (env-add-type-alias-generic-params env name generic-params)
+           (when (and refinement (empty? generic-params))
+             (env-add-refinement env name refinement type-expr)))
 
        ;; Register function variables (name -> generated class): the bare
        ;; name, always (an ambiguous one just gets whichever fn-def visits

@@ -926,7 +926,8 @@ print(use(5))")]
     (let [main-file (write-lib-and-main!
                      "declare type Quantity = Integer where n: n > 0"
                      "function use(x: Quantity): Integer do result := x end
-print(use(-1))")]
+let z := -1
+print(use(z))")]
       (is (= "Refinement Quantity violated" (:error (run-cross-file main-file)))))))
 
 (deftest cross-file-refinement-field-assignment-is-enforced-test
@@ -1005,10 +1006,10 @@ function maybe_q(v: Integer): ?Q do result := v end
 
 (deftest direct-refinement-sites-on-both-backends
   (testing "let, parameter, return, nested let"
-    (doseq [body ["let q: Q := -3"
-                  "print(want_q(0))"
+    (doseq [body ["let z := -3\nlet q: Q := z"
+                  "let z := 0\nprint(want_q(z))"
                   "print(bad_ret())"
-                  "if true then\n  let q: Q := 0\nend"]]
+                  "let z := 0\nif true then\n  let q: Q := z\nend"]]
       (is (violates-on-both? "Q" (str coverage-prelude body)) body)))
   ;; A field's check names the field, not the refinement (see
   ;; narrow-field-assignment), as cross-file-refinement-field-assignment-
@@ -1031,8 +1032,8 @@ function maybe_q(v: Integer): ?Q do result := v end
     (doseq [body ["let qs: Array[Quantity] := [1]\nqs.add(0)"
                   "let qs: Array[Quantity] := [1, -1]"
                   "let raw: Array[Integer] := [0]\nlet qs: Array[Quantity] := raw"
-                  "let q: Quantity := -1"
-                  "function f(q: Quantity): Integer do result := q end\nprint(f(0))"
+                  "let z := -1\nlet q: Quantity := z"
+                  "function f(q: Quantity): Integer do result := q end\nlet z := 0\nprint(f(z))"
                   "let t: Task[Quantity] := spawn do result := -5 end\nprint(t.await)"]
             interpret? [false true]]
       (is (= "Refinement Quantity violated"
@@ -1213,19 +1214,19 @@ end
 (deftest reassigning-a-refinement-local-is-checked
   (testing "at the assignment itself, wherever the local is"
     (doseq [[rname body]
-            [["Q" "let q: Q := 5\nq := -1"]
+            [["Q" "let q: Q := 5\nq := q - 6"]
              ["Q" "let q: ?Q := nil\nq := 3\nq := nil\nq := -1"]
              ["Pair" "let p: Pair[String] := [\"a\", \"b\"]\np := [\"c\"]"]
              ["Q" "let q: Q := 5\nfrom let i := 0 until i = 3 do\n  q := q - 2\n  i := i + 1\nend"]
-             ["Q" "function f(): Integer do\n  let q: Q := 1\n  q := 0\n  result := q\nend\nprint(f())"]]]
+             ["Q" "function f(): Integer do\n  let q: Q := 1\n  q := q - 1\n  result := q\nend\nprint(f())"]]]
       (is (violates-on-both? rname (str reassign-prelude body)) body)))
   (testing "so a value broken by reassignment can no longer reach a slot that trusts its type"
-    (doseq [body ["let q: Q := 5\nq := -1\nlet qs: Array[Q] := [q]"
-                  "let q: Q := 5\nq := -1\nlet b: Box[Q] := create Box[Q].make(q)"
-                  "let q: Q := 5\nq := -1\nlet b: Box[Q] := create Box[Q].make(1)\nb.set(q)"]]
+    (doseq [body ["let q: Q := 5\nq := q - 6\nlet qs: Array[Q] := [q]"
+                  "let q: Q := 5\nq := q - 6\nlet b: Box[Q] := create Box[Q].make(q)"
+                  "let q: Q := 5\nq := q - 6\nlet b: Box[Q] := create Box[Q].make(1)\nb.set(q)"]]
       (is (violates-on-both? "Q" (str reassign-prelude body)) body)))
   (testing "the error is reported at the assignment"
-    (is (str/includes? (reported-error (str reassign-prelude "let q: Q := 5\nq := -1"))
+    (is (str/includes? (reported-error (str reassign-prelude "let q: Q := 5\nq := q - 6"))
                        "  at line 10"))))
 
 (deftest reassigning-a-refinement-local-with-valid-values
@@ -1257,7 +1258,7 @@ print(p)"))))))
                   (doseq [l ["declare type Q = Integer where n: n > 0"
                              "let q: Q := 5"
                              "q := 7"
-                             "q := -1"
+                             "q := q - 8"
                              "q"]]
                     (repl/eval-code ctx l)))
                 (finally

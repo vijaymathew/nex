@@ -11,7 +11,10 @@ assert cell_name(2, 7) = "C7"
 assert cells_in_range("A1", "B2") = ["A1", "A2", "B1", "B2"]
 let refused := false
 do
-  let bad := cell_name(26, 1)
+  -- held in a variable: written as a constant, the call would be rejected
+  -- when the program is compiled, so it would never get to run.
+  let column := 26
+  let bad := cell_name(column, 1)
 rescue
   refused := exception.to_string.contains("column_in_range")
 end
