@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **A variable shared with a closure is shared wherever it is declared.** When
+  a closure or a `spawn` body used a variable that was also assigned, the
+  compiled backend shared it only if it was a `let` directly in a routine or a
+  `do` block, with a name used nowhere else in the routine. Assigning to a
+  parameter inside a closure failed with "Unable to infer expression type
+  during lowering", or ran and lost the assignment: `bump()` left `n` as it
+  was. So did a `let` in a branch, a loop or another closure, with no error at
+  all. Now a parameter or a `let` is shared in every scope, including a
+  routine's `ensure` and `rescue` and the functions that read a top-level
+  variable, as it always was with `--interpret`. A program that relied on the
+  old result prints a different one.
+
+- **A nil check no longer outlives a `retry`.** In `if d /= nil then do ...
+  rescue ... retry end end`, the type checker took `d` as not nil throughout
+  the block, though the block runs again after its own `d := nil`, and the
+  program then failed with "Used a value that is void (nil)". An assignment to
+  `d` in a block that can be retried, or in its `rescue`, now ends the nil
+  check for the block, as one in a loop's body does. Check `d` inside the
+  block instead.
+
 - **Some broken contracts are caught at compile time.** A call that passes
   constants which can never satisfy the callee's precondition is now a type
   error, since it would fail every time it ran: `safe_div(10, 0)` against

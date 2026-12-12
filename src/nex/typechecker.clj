@@ -7274,6 +7274,19 @@
                                                             val-type field-type (:value stmt)))})))
     (record-refinement-site! env (:value stmt) field-type val-type true)))
 
+(declare collect-illegal-retry)
+
+(defn- kill-retried-non-nil!
+  "Forget, before BODY is checked, that any name BODY or its RESCUE assigns is
+   non-nil, when RESCUE can `retry` BODY. BODY then runs again after those
+   assignments, as a loop's does (see check-loop), so a nil check from before
+   it no longer holds. A `retry` in a block nested in RESCUE that has a rescue
+   of its own retries that block instead."
+  [env body rescue]
+  (when (seq (collect-illegal-retry rescue false))
+    (doseq [n (:all (assigned-names-in [body rescue]))]
+      (env-kill-non-nil! env n))))
+
 (defn check-statement
   "Check a statement"
   [env stmt]
@@ -7297,6 +7310,7 @@
           :loop (check-loop env stmt)
           :select (check-select env stmt)
           :scoped-block (do
+                          (kill-retried-non-nil! env (:body stmt) (:rescue stmt))
                           (let [block-env (make-type-env env)]
                             (doseq [s (:body stmt)] (check-statement block-env s)))
                           (when-let [rescue (:rescue stmt)]
