@@ -1317,8 +1317,12 @@ this never rejects a call that could succeed. At present it decides:
 - assertions made of those values with `+ - * / %`, comparisons, `and`, `or`,
   `implies` and `not`. Anything else, such as a feature call, is undecided.
 
+With `--skip-contracts`, preconditions are not checked at run time, so such a
+call might succeed, and it is not rejected.
+
 A constant given a refinement type is checked the same way (see [Refinement
-Types](#refinement-types)).
+Types](#refinement-types)). `--skip-contracts` does not turn this off, since
+refinement types are still checked at run time.
 
 ## Error Handling
 

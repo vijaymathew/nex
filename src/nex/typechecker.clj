@@ -33,6 +33,13 @@
    reference bindings from earlier inputs that this type-check env does not carry."
   false)
 
+(def ^:dynamic *skip-contracts?*
+  "When true (`--skip-contracts`), the program runs with no precondition
+   checks, so a call that breaks one may still succeed and is not rejected
+   (check-constant-arguments!). A refinement type is enforced either way, so
+   its constants are still checked."
+  false)
+
 (defn make-type-env
   "Create a new type environment"
   ([] (make-type-env nil))
@@ -2598,9 +2605,11 @@
    refinement type of one of PARAMS. Only a routine whose precondition is
    exactly its own `require` may be checked this way: a free function or a
    constructor. A method's precondition depends on the object's class at
-   run time, since an override may accept more."
+   run time, since an override may accept more. The precondition is not
+   checked under `--skip-contracts` (*skip-contracts?*)."
   [env callee assertions params args]
-  (when-let [broken (static-contracts/broken-precondition assertions params args)]
+  (when-let [broken (when-not *skip-contracts?*
+                      (static-contracts/broken-precondition assertions params args))]
     (let [msg (static-contracts/precondition-message callee broken)]
       (throw (ex-info msg {:error (type-error msg)}))))
   (doseq [[{:keys [type]} arg] (map vector params args)]
@@ -10606,6 +10615,7 @@
   ([{:keys [classes calls statements imports functions type-aliases duplicate-functions duplicate-classes
             function-signature-conflicts] :as program} opts]
    (binding [*strict-undefined-targets* (boolean (:strict-undefined-targets? opts))
+             *skip-contracts?* (boolean (:skip-contracts? opts))
              *collected-errors* (atom [])]
      (let [env (make-type-env)
            normalized-functions (normalize-function-defs classes functions)
@@ -10952,7 +10962,8 @@
 
 (defn check-program
   "Type check a complete program.
-   opts may include :var-types - a map of {var-name => type} for pre-existing variables.
+   opts may include :var-types - a map of {var-name => type} for pre-existing variables,
+   and :skip-contracts? - whether it will run with contract checks off.
    The program's `extend` blocks are merged into their target classes first
    (nex.extend/apply-extensions; a no-op when the caller already did)."
   ([program] (check-program program {}))

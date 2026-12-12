@@ -14,9 +14,11 @@
   object, since an override may accept more calls. It works out `Integer`,
   `Boolean` and `Char` constants with arithmetic, comparisons, `and`, `or`,
   `implies` and `not`. An assertion it cannot decide is left to the check at
-  run time, so a call that could succeed is never rejected. A program that
-  broke a precondition on purpose with constants, to see the run-time error,
-  no longer compiles. See "Contracts checked at compile time" in
+  run time, so a call that could succeed is never rejected. With
+  `--skip-contracts` a precondition is not checked at all, so a call that
+  breaks one is not rejected either; refinement types are still checked. A
+  program that broke a precondition on purpose with constants, to see the
+  run-time error, no longer compiles. See "Contracts checked at compile time" in
   `docs/md/SYNTAX.md`.
 
 - **`nex check` makes channels, tasks and atomics.** A routine or creation

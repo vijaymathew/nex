@@ -330,7 +330,8 @@
            module-ast (if (:skip-type-check opts)
                         module-ast
                         (let [result (tc/type-check module-ast (cond-> {:strict-undefined-targets? true
-                                                                        :reject-discarded-top-level? true}
+                                                                        :reject-discarded-top-level? true
+                                                                        :skip-contracts? (:skip-contracts? opts)}
                                                                  (:max-errors opts) (assoc :max-errors (:max-errors opts))))]
                           (when-not (:success result)
                             (throw (ex-info "Type checking failed"

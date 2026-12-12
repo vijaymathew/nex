@@ -5,6 +5,8 @@
    checker cannot decide is left to the run-time check."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
+            [nex.compiler.jvm.file :as file]
+            [nex.eval :as e]
             [nex.parser :as p]
             [nex.static-contracts :as sc]
             [nex.typechecker :as tc]))
@@ -178,3 +180,50 @@ c.f(0)"))))
          (type-check-errors (str quantity "function g(q: Quantity) do end\ng(0)"))))
   (is (seq (type-check-errors (str quantity "class K create make(q: Quantity) do end end\nlet k := create K.make(0)"))))
   (is (type-checks? (str quantity "function g(q: Quantity) do end\ng(2)"))))
+
+;; ---------------------------------------------------------------------------
+;; --skip-contracts
+
+(def ^:private half-of-zero
+  "function half(n: Integer): Integer
+  require
+    pos: n > 0
+  do
+    result := n / 2
+  end
+print(half(0))")
+
+(defn- with-file [code f]
+  (let [file (java.io.File/createTempFile "static_contracts" ".nex")]
+    (try
+      (spit file code)
+      (f (.getPath file))
+      (finally (.delete file)))))
+
+(deftest skip-contracts-turns-precondition-errors-off
+  (testing "preconditions are not checked at run time then, so the call succeeds"
+    (doseq [opts [{} {:interpret? true}]]
+      (with-file half-of-zero
+        (fn [path]
+          (is (thrown-with-msg? Exception #"can never meet its precondition"
+                                (e/eval-file path opts)))
+          (is (= "0" (str/trim (with-out-str
+                                 (e/eval-file path (assoc opts :skip-contracts? true)))))
+              (str "opts " opts))))))
+  (testing "a constructor's too"
+    (is (:success (tc/type-check (p/ast (str stack "let s := create Stack.make(0)"))
+                                 {:skip-contracts? true}))))
+  (testing "and in `nex compile jvm`"
+    (let [ast (p/ast half-of-zero)]
+      (is (thrown-with-msg? Exception #"Type checking failed"
+                            (file/compile-ast "half.nex" ast {})))
+      (is (some? (file/compile-ast "half.nex" ast {:skip-contracts? true}))))))
+
+(deftest skip-contracts-keeps-refinement-errors
+  (testing "a refinement type is enforced at run time even then"
+    (doseq [code ["let q: Quantity := 0"
+                  "let q: Quantity := 1\nq := -5"
+                  "function g(q: Quantity) do end\ng(0)"]]
+      (is (not (:success (tc/type-check (p/ast (str quantity code))
+                                        {:skip-contracts? true})))
+          code))))
