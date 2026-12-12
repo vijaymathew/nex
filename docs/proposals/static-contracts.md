@@ -1,4 +1,4 @@
-# Proposal: Checking contracts with value ranges
+# Proposal: Checking and proving contracts
 
 Status: **draft**. Step 1, the check on constant arguments, is implemented
 (`src/nex/static_contracts.clj`). This proposal covers the steps after it.
@@ -29,12 +29,16 @@ There is no constant in the call `percent(total, count)`. But `report` requires
 `count <= 0`, and `percent` requires `whole > 0`, so the call can never succeed.
 
 For each variable, the checker keeps the range of values it may have at that
-point in the program. The work comes in two main parts:
+point in the program. The work comes in three parts:
 
 1. **Reject more calls that always fail**, using ranges learned from `require`
    and `if`.
 2. **Report which calls are proved safe**, with a new command, `nex verify`.
    It never changes which programs compile.
+3. **Prove that routines keep their promises**: that a routine which is called
+   correctly meets its `ensure`, for every input. `nex verify` does this with
+   the Z3 solver, in the way the Dafny language does. See
+   [Proving routines](#proving-routines).
 
 ## Background
 
@@ -258,9 +262,350 @@ Proofs need more facts than errors do, so this part also adds:
   once assigning to one is checked (see [Bugs found](#bugs-found-while-writing-this));
 - `let` values, as above.
 
+## Proving routines
+
+Checking a call asks "is this precondition met?". Proving a routine asks more:
+if the precondition holds, does the body always meet the postcondition? The
+work is in four stages. Stages A and B are planned. C and D are a direction,
+which A and B must leave room for.
+
+| Stage | Covers | What it can prove |
+|---|---|---|
+| **A** | numbers and booleans | postconditions, loops, no overflow, no division by zero |
+| **B** | strings and arrays | indexes in bounds, statements about every element |
+| **C** | objects | class invariants, what a call leaves unchanged |
+| **D** | help for hard proofs | facts the solver cannot find by itself |
+
+### How a proof works
+
+```nex
+function quotient(a, b: Integer): Integer
+require
+  not_negative: a >= 0
+  positive: b > 0
+do
+  from
+    let left := a
+  invariant
+    split: a = result * b + left
+    enough: left >= 0
+  variant
+    left
+  until left < b do
+    result := result + 1
+    left := left - b
+  end
+ensure
+  close: result * b <= a and a - result * b < b
+end
+
+print(quotient(17, 5))
+```
+
+`nex verify` turns the routine into a list of *obligations*, statements that
+must be true if the routine is right. Each is a formula, and Z3 is asked whether
+any values make it false. If none can, it is proved for every input.
+
+A loop may run any number of times, so it cannot be followed step by step. Its
+`invariant` takes the place of that. The obligations are:
+
+1. The invariant holds when the loop starts.
+2. If it holds and `left < b` is false, one run of the body makes it hold again.
+3. The variant is not negative, and each run of the body makes it smaller. So
+   the loop ends.
+4. When the loop ends, the invariant holds and `left < b` is true. From these
+   two facts alone, `close` follows.
+
+Other obligations come from the code itself: the precondition of each call, each
+`assert`, each value given a refinement type, each division, and each arithmetic
+operation that might overflow.
+
+**Contracts have obligations too.** The postcondition above might have been
+written `a < (result + 1) * b`. That reads better, but `(result + 1) * b` can
+overflow when `a` is close to the largest `Integer`. The contract then raises an
+exception although `result` is right. `nex verify` should report it.
+
+### Calls
+
+A call is judged by the callee's contract, never its body:
+
+1. Prove the callee's `require`.
+2. Forget whatever the call may have changed.
+3. Assume the callee's `ensure`.
+
+Step 3 is safe even when the callee itself is not proved, because its `ensure`
+is still checked at run time before the caller goes on. The report must say that
+this does not hold under `--skip-contracts`.
+
+A callee with no `ensure` tells its caller nothing. `nex verify` should say so
+when a proof fails for that reason.
+
+For a method, the contract is that of the declared class. An override is proved
+against the contract it really has: any of the inherited preconditions may have
+let the call in, and all of the inherited postconditions must hold.
+
+### Loops without an invariant
+
+`nex verify` reports every loop that has no `invariant`:
+
+```text
+  line 8   this loop has no invariant, so nothing is known about `result`
+           after it. Add an invariant.
+```
+
+It does not guess one. The rest of the routine is still checked, knowing only
+that the `until` condition is true after the loop and that variables the loop
+does not assign are unchanged.
+
+Only `from` loops can have an invariant today. `repeat` and `across` have no
+place for one, so this advice could not be followed. Stage A lets both take an
+`invariant`, written before `do`. Stage B adds a name for the elements an
+`across` has visited (see [below](#the-elements-an-across-has-visited)). This is
+the only new syntax that A and B need.
+
+### Results
+
+Each obligation has one of three results:
+
+| Result | Meaning |
+|---|---|
+| Proved | true for every input |
+| Failed | an input breaks it, and running the routine with that input confirmed it |
+| Unknown | not proved, with the reason |
+
+When a proof does not succeed, Z3 usually offers values that break the formula.
+They may be impossible in practice, for example when an invariant is too weak.
+So `nex verify` runs the routine with them and reports a failure only when it
+really happens. It uses the machinery of `nex check`, and follows the same
+rule: a routine that may reach outside the program is not run.
+
+For `quotient` with its postcondition written the other way, the report might
+be:
+
+```text
+$ nex verify quotient.nex
+quotient.nex: 1 routine, 11 obligations
+  proved   10
+  failed    1
+
+  line 18  quotient              close: result * b <= a and a < (result + 1) * b
+           Arithmetic overflow in the postcondition
+           quotient(9223372036854775807, 9223372036854775806)
+```
+
+No result stops a program from compiling.
+
+### Stage A: numbers and booleans
+
+Covers the bodies of routines that use only `Integer`, `Boolean` and `Char`
+parameters and locals, with `if`, loops, `assert`, calls and recursion.
+
+- **Integers.** Z3 works with whole numbers of any size. Each operation gets an
+  obligation that its result fits in 64 bits. This is easier for the solver than
+  imitating 64-bit arithmetic, and it is how overflow is found.
+- **Division.** `/` and `%` round toward zero in Nex, but not in Z3's language.
+  The translation must allow for this, or proofs about negative numbers will be
+  wrong.
+- **Multiplying two variables** makes a problem that no solver can always
+  decide. Some of these will be unknown.
+- **`Real`** is unknown at first. Z3 can reason about floating-point numbers,
+  but slowly.
+- **`retry`** makes a routine a loop with nowhere to write an invariant. Nothing
+  is known about the variables it may have changed (see rule 3 in
+  [When a fact stops holding](#when-a-fact-stops-holding)).
+- **Recursion.** A recursive call is judged by its contract like any other. This
+  shows the result is right *if* the routine returns. Nex has no `variant` for a
+  routine, so `nex verify` must say that it did not prove the recursion ends.
+
+### Stage B: strings and arrays
+
+**Strings** never change, so a string is simply a value. Stage B covers `=`,
+`length`, emptiness and `char_at`. The meaning of `length` must match Nex's own
+for characters outside the basic set.
+
+**Arrays** add two questions. The first is indexes: `xs.get(i)` gets the
+obligation that `i` is in bounds. The second is statements about every element:
+
+```nex
+function none_above(xs: Array[Integer], limit: Integer): Boolean
+do
+  result := xs.all(fn (x: Integer): Boolean => x <= limit)
+end
+
+function largest(xs: Array[Integer]): Integer
+require
+  some: xs.length > 0
+do
+  result := xs.get(0)
+  from
+    let i := 1
+  invariant
+    in_range: 1 <= i and i <= xs.length
+    so_far: none_above(xs.slice(0, i), result)
+  variant
+    xs.length - i
+  until i = xs.length do
+    if xs.get(i) > result then result := xs.get(i) end
+    i := i + 1
+  end
+ensure
+  at_least_all: none_above(xs, result)
+end
+
+print(largest([3, 9, 4]))
+```
+
+To use `at_least_all`, the verifier must understand `all` and `any` with an `fn`,
+and must look inside `none_above`. This is the one exception to judging calls by
+their contract, and it needs a *pure* function: one that changes nothing, reaches
+nothing outside the program and is not recursive. Nex can work out which
+functions are pure. A contract that calls one that is not gets a report, since
+checking it could change the program's behaviour.
+
+#### The elements an `across` has visited
+
+An `across` invariant often needs to mention the elements handled so far.
+`after` gives them a name:
+
+```text
+result := xs.get(0)
+across xs as x after seen
+  invariant
+    so_far: none_above(seen, result)
+do
+  if x > result then result := x end
+end
+```
+
+`seen` holds every item the cursor has produced and the body has finished with,
+in order. It starts empty, and gains `x` at the end of each run of the body. Its
+type is `Array[T]`, where `T` is the type `across` already gives `x`.
+
+It is defined by the cursor's items and not by the collection, so it works with
+everything `across` does: arrays, strings, sets, maps, a `Cursor`, and any class
+with a `cursor` of its own. For a map, the items are its entries.
+
+What can be *proved* depends on what is known about the cursor:
+
+| Looping over | Known when the loop ends | Known to end |
+|---|---|---|
+| `Array`, `String` | `seen` is exactly its elements, in order | yes |
+| `Set`, `Map` | `seen` is exactly its elements, in an unknown order | yes |
+| any other cursor | only what the invariant says | no |
+
+The first two rows need a body that does not change the collection. In the last
+row the invariant is still proved, and still useful: if it says `total >= 0`,
+that is known after the loop. But nothing connects `seen` to the object looped
+over, because that is for its class to say. A way to say it belongs to stage C.
+Until then `nex verify` reports that it did not prove the loop ends.
+
+- `after seen` is optional. An invariant such as `total >= 0` does not need it.
+- `seen` can be used only in the invariant. It is then not built at all under
+  `--skip-contracts`.
+- Otherwise it is built as the loop runs, and keeps every item. A loop over a
+  very long or endless cursor should leave it out.
+- `after` is a keyword only in this position. It is a common name in existing
+  programs.
+
+`repeat` gets no such name. A loop whose invariant needs the count can keep its
+own counter, or be written with `from`.
+
+#### What a call may change
+
+**Arrays can be changed by a call.** Two names may also refer to the same array.
+Stage B needs a simple answer to "what did that call change?":
+
+- Work out, for each routine, whether it may change an array. A routine does if
+  it calls something like `add` or `put`, or calls a routine that does.
+- After a call that may, forget the contents and length of every array.
+- After assigning into one array, forget every other array of the same type that
+  might be the same one. An array made in this routine and not yet passed on or
+  stored cannot be.
+
+This is cautious. It will leave some true statements unknown, which stage C
+improves.
+
+### Stage C: objects
+
+Most Nex code is methods that change fields. Judging a call by its contract is
+then not enough, because a contract says what changed and not what stayed the
+same. After `a.deposit(10)`, the verifier cannot tell that `b.balance` or
+`a.owner` is unchanged.
+
+A `modifies` clause answers this. It lists everything a routine may change, and
+so promises that all else is unchanged. This syntax is a sketch:
+
+```text
+deposit(amount: Integer)
+  require
+    positive: amount > 0
+  modifies
+    balance
+  do
+    balance := balance + amount
+  ensure
+    added: balance = old balance + amount
+  end
+```
+
+- **It should rarely need writing.** For most routines Nex can work it out from
+  the body. It helps that only the class that declares a field may assign it. It
+  must be written for a deferred routine, which has no body, and where an
+  override would change more than the routine it redefines.
+- **Aliasing.** In `a.move_to(b, 10)`, `a` and `b` may be the same account. A
+  contract such as `balance = old balance - amount` is then false. The verifier
+  must consider this unless `require` rules it out with `other /= this`.
+- **Class invariants** are assumed when a qualified call starts and proved when
+  it ends, which is where Nex checks them at run time.
+
+### Stage D: help for hard proofs
+
+When the solver cannot find a proof, the programmer can supply a step. Dafny has
+*lemmas*, which are proved facts that other proofs can use, and *ghost* code,
+which exists only for proofs and is not compiled. `assert` already does a little
+of this, since it gives the solver a fact to prove first and then use. Stage D
+would be designed from the cases where `assert` is not enough.
+
+### Keeping C and D possible
+
+These choices cost little now and avoid rewriting A and B later:
+
+1. **Obligations are separate from provers.** One part turns a routine into
+   obligations, and another tries to prove them. Ranges are the first prover and
+   Z3 the second. New stages add obligations, not a new design.
+2. **Every routine has a summary of what it may change.** In stage A it is empty
+   or "anything". Stage B adds arrays, and stage C adds fields and the `modifies`
+   clause, which states the same summary by hand.
+3. **The state includes objects from the start.** Obligations describe variables
+   and, separately, the contents of objects, even while stage A says nothing
+   about the second.
+4. **New words are not reserved.** `modifies` and any words for stage D should
+   be keywords only where the clause can appear, so that existing programs that
+   use them as names still compile.
+
+### What is not covered
+
+`with "java"` blocks, `spawn`, channels, and functions held in variables whose
+body is not known. A routine that uses them is reported as unknown. Its contract
+can still be used by its callers, for the reason given under [Calls](#calls).
+
+### Z3
+
+Only `nex verify` uses Z3. Compiling and running programs never does. Nex runs
+it as a separate program and sends it text in SMT-LIB, the standard language for
+solvers, so another solver could be used instead.
+
+- **Users install Z3 themselves.** If it is missing, `nex verify` says how to
+  install it on the user's system, and stops.
+- **Results must be repeatable.** Different versions can prove different things,
+  so Nex should state the version it is tested with, warn about others, and fix
+  the random seed. The limit on each proof should be Z3's count of its own work
+  rather than time, so that a slow machine gives the same answer as a fast one.
+
 ## Which types to add next
 
-The order should follow the preconditions people write. These are the 803
+This is about the ranges that the compiler uses. The order should follow the
+preconditions people write. These are the 803
 conditions in every `require` in `examples/` and `lib/` (297 files), after
 splitting `and`, `or`, `implies` and `not`:
 
@@ -285,8 +630,8 @@ Two things stand out:
   group a simple extension could cover. Lengths follow closely, though that row
   counts arrays and other collections as well as strings.
 - **Few conditions compare two variables.** Ranges cannot express
-  `low <= high`. That is the main reason to add a solver, and it accounts for
-  only a small share here.
+  `low <= high`. Few preconditions need a solver for that reason. Postconditions
+  do, since most of them relate `result` to the parameters.
 
 Array lengths need more care than string lengths. A `String` never changes, but
 an `Array` can be changed by any code that holds it, so a fact about
@@ -303,12 +648,20 @@ Each step can be merged on its own.
    and facts should use the same function.
 2. **Ranges as errors.** Ranges in `static_contracts.clj`, facts in the type
    environment, and facts from `require` and `if`, for `Integer` and `Boolean`.
-3. **`nex verify`**, with the extra facts listed above.
-4. **Strings:** constants first, then lengths and emptiness.
-5. **Decide on a solver.** Run `nex verify` on real programs and look at what
-   is still unknown. Add an SMT solver such as Z3 only if many of those need
-   to compare variables with each other. It would bring a large native
-   dependency and errors that are harder to explain.
+3. **`nex verify` for calls**, with the extra facts listed above. It is built
+   on obligations, with ranges as the only prover.
+4. **Strings in ranges:** constants first, then lengths and emptiness.
+5. **Z3 as the second prover**, for the same obligations. This settles how Z3 is
+   run and reported before there is much for it to prove.
+6. **Stage A without loops:** postconditions, overflow, division and calls.
+7. **Stage A with loops:** invariants, variants, the report for loops without an
+   invariant, and `invariant` in `repeat` and `across`.
+8. **Failing inputs:** run what Z3 suggests, with the machinery of `nex check`.
+9. **Stage B:** strings, then array indexes, then `all` and `any` with pure
+   functions, then `across ... after`.
+
+After step 9, look at what is still unknown in real programs before designing
+stage C.
 
 Expect step 2 to find few errors by itself, since code that *always* fails is
 rare. Its main value is the base it gives step 3.
@@ -322,6 +675,14 @@ rare. Its main value is the base it gives step 3.
   [When a fact stops holding](#when-a-fact-stops-holding), showing that a
   program that works is *not* rejected. These matter more than the tests that
   errors are found.
+- **The translation to Z3:** the most serious mistake is to prove something
+  false. For small ranges of inputs, run each routine of a test set on every
+  input, and check that nothing proved ever fails. Include division of negative
+  numbers and the limits of `Integer`.
+- **Wrong programs:** take proved routines, change one operator or constant in
+  each, and check that the proof no longer succeeds.
+- **`across ... after`:** every kind of collection, a `Cursor`, and a class with
+  a cursor of its own, on both backends.
 - **Inheritance:** a redefined method gives no facts from its `require`.
 - **Existing programs:** the full test suite and every file in `examples/`
   still pass. A new rejection there is either a real mistake or a bug in this
@@ -331,8 +692,10 @@ rare. Its main value is the base it gives step 3.
 
 - Removing run-time checks for proved calls. It could be a later optimisation,
   chosen explicitly.
-- Proving postconditions, class invariants or loop invariants.
-- Requiring a program to be fully proved.
+- Requiring a program to be proved. `nex verify` reports, and nothing else
+  depends on what it finds.
+- Guessing loop invariants.
+- Stages C and D, for now.
 
 ## Decisions
 
@@ -345,11 +708,16 @@ rare. Its main value is the base it gives step 3.
 2. **The new command is `nex verify`**, not an option of `nex check`. One reads
    the program and the other runs it. `nex verify` has no `--skip-contracts`
    option, since its purpose is to reason about contracts.
-
-## Open questions
-
-1. **Should `nex verify` fail when a call is unknown?** Recommendation: exit
-   with 0 by default, and add `--strict` for use in CI.
+3. **Stages A and B come first.** The design must leave room for C and D (see
+   [Keeping C and D possible](#keeping-c-and-d-possible)).
+4. **`nex verify` depends on Z3.**
+5. **A loop with no invariant is reported**, with the advice to add one.
+6. **An unknown result does not make `nex verify` fail.** It exits with 0, or
+   with 1 under `--strict`, for use in CI. A *failed* obligation is different: it
+   comes with an input that breaks the program, and always exits with 1.
+7. **Users install Z3 themselves.** When it is missing, `nex verify` prints how
+   to install it on the user's system.
+8. **`across ... after seen` names the elements visited so far**, for any cursor.
 
 ## Bugs found while writing this
 
