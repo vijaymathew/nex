@@ -116,7 +116,10 @@ function main() do
   -- 3. A creation precondition rejects an object that would be born invalid.
   console.print_line("3. creation preconditions")
   do
-    let bad: Account := create Account.with_balance(-10)
+    -- held in a variable: written as a constant, the call would be rejected
+    -- when the program is compiled, so it would never get to run.
+    let initial := -10
+    let bad: Account := create Account.with_balance(initial)
     console.print_line("  with_balance(-10) succeeded -- unexpected! " + bad.to_text)
   rescue
     console.print_line("  with_balance(-10) rejected by require non_negative")
@@ -134,7 +137,9 @@ function main() do
   console.print_line("  Rectangle.make(3, 4): area = " + r.area.to_string +
                      ", perimeter = " + r.perimeter.to_string)
   do
-    let bad: Rectangle := create Rectangle.make(0, 4)
+    -- held in a variable, as above
+    let width := 0
+    let bad: Rectangle := create Rectangle.make(width, 4)
     console.print_line("  make(0, 4) succeeded -- unexpected!")
   rescue
     console.print_line("  make(0, 4) rejected by require positive_width")

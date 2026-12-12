@@ -216,7 +216,7 @@ end
 (deftest inherited-routine-test
   (testing "named by the class that declares it"
     (names-routine (str base "let h := create Heir.make(1)\nh.f") "two" "Base.f")
-    (names-routine (str base "let h := create Heir.make(0)") "pos" "Base.make"))
+    (names-routine (str base "let zero := 0\nlet h := create Heir.make(zero)") "pos" "Base.make"))
   (testing "on entry: :on-entry-of names the object's class"
     (names-routine (str base "let h: Heir := create Heir.make(1)\nh.deposit(10, create Auditor)")
                    "consistent" "Base.statement" "Heir.statement")))
@@ -298,7 +298,8 @@ require
 do
   result := x / 2
 end
-print(half(3))" "even" "half"))
+let three := 3
+print(half(three))" "even" "half"))
   (testing "a closure, by the routine that made it"
     (names-routine "class A
 feature
