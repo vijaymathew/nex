@@ -254,7 +254,8 @@ Proofs need more facts than errors do, so this part also adds:
   is positive;
 - loop conditions: the `until` condition is false in the body and true after
   the loop;
-- parameters and locals of a refinement type: a `Quantity` is always above 0;
+- locals of a refinement type: a `Quantity` is always above 0. Parameters too,
+  once assigning to one is checked (see [Bugs found](#bugs-found-while-writing-this));
 - `let` values, as above.
 
 ## Which types to add next
@@ -297,9 +298,9 @@ mean `x <= 0.0`.
 
 Each step can be merged on its own.
 
-1. **Fix `retry` for nil checks.** Rule 3 is also missing from the existing
-   nil checks (see [Bugs found](#bugs-found-while-writing-this)). Fixing it
-   first gives facts a correct base.
+1. **Fix `retry` for nil checks.** Done. Rule 3 was also missing from the
+   existing nil checks. `kill-retried-non-nil!` in `typechecker.clj` applies it,
+   and facts should use the same function.
 2. **Ranges as errors.** Ranges in `static_contracts.clj`, facts in the type
    environment, and facts from `require` and `if`, for `Integer` and `Boolean`.
 3. **`nex verify`**, with the extra facts listed above.
@@ -352,49 +353,26 @@ rare. Its main value is the base it gives step 3.
 
 ## Bugs found while writing this
 
-Both exist today and neither comes from the contract check.
+None of these come from the contract check.
 
-1. **A nil check survives `retry`.** The type checker accepts this program, but
-   the second run of the block reads `d.x` when `d` is nil, and prints "Used a
-   value that is void (nil)":
-
-   ```nex
-   class P
-   feature
-     x: Integer
-   end
-
-   function g(d: ?P)
-   do
-     let tries := 0
-     if d /= nil then
-       do
-         print(d.x)
-         d := nil
-         raise "again"
-       rescue
-         print(exception)
-         tries := tries + 1
-         if tries < 3 then retry end
-       end
-     end
-   end
-
-   g(create P)
-   ```
-
-2. **Assigning to a parameter inside a closure does not compile.** The compiled
-   backend reports "internal error in the compiled backend: Unable to infer
-   expression type during lowering". With `--interpret` it prints 8, and the
-   same closure works on a `let` local.
+1. **A nil check survived `retry`.** Fixed. In `if d /= nil then do ... rescue
+   ... retry end end`, `d` counted as not nil even when the block set it to nil
+   before running again.
+2. **A parameter assigned inside a closure did not compile, or kept its old
+   value.** Fixed, along with the same fault for a `let` in a branch, a loop or
+   a closure.
+3. **Assigning to a parameter of a refinement type is not checked.** Not fixed.
+   This prints -2, where the same assignment to a `let` variable is a refinement
+   violation:
 
    ```nex
-   function h(n: Integer)
+   declare type Quantity = Integer where n: n > 0
+
+   function take(q: Quantity)
    do
-     let bump := fn () do n := 8 end
-     bump()
-     print(n)
+     q := q - 5
+     print(q)
    end
 
-   h(0)
+   take(3)
    ```
