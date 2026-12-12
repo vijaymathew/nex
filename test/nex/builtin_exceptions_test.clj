@@ -128,7 +128,7 @@ do
     if k = 4 then print((create P.make).f(1)) end
     if k = 5 then (create P.make).breaker end
     if k = 6 then assert named: k = 0 end
-    if k = 7 then print(q(0)) end
+    if k = 7 then print(q(k - 7)) end
     if k = 8 then print([1].get(5)) end
     if k = 9 then
       let m: Map[String, Integer] := {}

@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Some broken contracts are caught at compile time.** A call that passes
+  constants which can never satisfy the callee's precondition is now a type
+  error, since it would fail every time it ran: `safe_div(10, 0)` against
+  `require nonzero: b /= 0` reports `This call to safe_div can never meet its
+  precondition 'nonzero' (b /= 0), since b is 0.` Before, the program ran up
+  to the call and failed there. The same goes for a constant given a
+  refinement type that it can never satisfy: `let q: Quantity := 0`, an
+  assignment to such a variable, or such an argument. This first step checks
+  calls of free functions and constructors, not features called on an
+  object, since an override may accept more calls. It works out `Integer`,
+  `Boolean` and `Char` constants with arithmetic, comparisons, `and`, `or`,
+  `implies` and `not`. An assertion it cannot decide is left to the check at
+  run time, so a call that could succeed is never rejected. A program that
+  broke a precondition on purpose with constants, to see the run-time error,
+  no longer compiles. See "Contracts checked at compile time" in
+  `docs/md/SYNTAX.md`.
+
 - **`nex check` makes channels, tasks and atomics.** A routine or creation
   procedure with a parameter of type `Channel[T]`, `Task`, `Task[T]`,
   `Atomic_Integer`, `Atomic_Integer64`, `Atomic_Boolean` or
