@@ -31,6 +31,7 @@
 (declare lower-call-expr)
 (declare dispatch-path-call-ir lower-expr-identifier* typed-call-virtual-node typed-method-descriptor)
 (declare lower-member-assign-stmt)
+(declare box-type box-create box-read)
 (declare lower-call-stmt)
 (declare lower-loop-stmt)
 (declare lower-class-def lower-class-def*)
@@ -1871,6 +1872,26 @@
                              (:slot exception-local))])])
       [body-env lowered-body])))
 
+(defn- lower-boxed-params
+  "The boxes of a routine's :boxed-params (see box-params): [env' stmts
+   copy-back]. STMTS make them, before the body and outside its rescue, and
+   COPY-BACK, the routine's last act before its postcondition, gives each
+   parameter what its box then holds."
+  [env {:keys [boxed-params]}]
+  (let [[env' stmts] (lower-statements
+                      env
+                      (mapv (fn [{:keys [name type box]}]
+                              {:type :let :name box :synthetic true
+                               :var-type (box-type type)
+                               :value (box-create type {:type :identifier :name name})})
+                            boxed-params))
+        [_ copy-back] (lower-statements
+                       env'
+                       (mapv (fn [{:keys [name box]}]
+                               {:type :assign :target name :value (box-read box)})
+                             boxed-params))]
+    [env' (vec stmts) (vec copy-back)]))
+
 (defn- lower-scoped-statements
   [env statements]
   (let [[child-env lowered] (lower-statements (scoped-child-env env) statements)]
@@ -3356,6 +3377,7 @@
 (declare rewrite-statements-for-closures)
 (declare anonymous-function-signature-type)
 (declare rewrite-statements-for-closures*)
+(declare rewrite-scope-for-closures box-params boxed-param-types)
 (declare sync-callable-into-class-def)
 
 (defn- capture-reference!
@@ -3434,8 +3456,9 @@
 
 (defn- rewrite-anonymous-function-for-closures
   [ctx local-types captures expr]
-  (let [params (or (:params expr) [])
-        fn-locals (into {"result" (or (:return-type expr) "Any")}
+  (let [expr (box-params ctx expr)
+        params (or (:params expr) [])
+        fn-locals (into (assoc (boxed-param-types expr) "result" (or (:return-type expr) "Any"))
                         (map (fn [{:keys [name type]}] [name type]))
                         params)
         nested-ctx (assoc ctx :var-types (merge (:var-types ctx) local-types) :inside-closure? true)
@@ -3443,17 +3466,20 @@
         ;; text as much as its body is: a name only they mention is captured
         ;; all the same.
         own-captures (atom {})
-        rewrite-assertions (fn [assertions]
+        rewrite-assertions (fn [locals assertions]
                              (when assertions
                                (mapv #(update % :condition
-                                              (fn [c] (rewrite-expression-for-closures nested-ctx fn-locals own-captures c)))
+                                              (fn [c] (rewrite-expression-for-closures nested-ctx locals own-captures c)))
                                      assertions)))
-        [rewritten-body] (rewrite-statements-for-closures* nested-ctx fn-locals own-captures (:body expr))
-        rewritten-require (rewrite-assertions (:require expr))
-        rewritten-ensure (rewrite-assertions (:ensure expr))
-        rewritten-rescue (when (:rescue expr)
+        rewritten-require (rewrite-assertions fn-locals (:require expr))
+        ;; What the body declares, its ensure and rescue can read.
+        [rewritten-body body-locals {:keys [ensure rescue]}]
+        (rewrite-scope-for-closures nested-ctx fn-locals own-captures (:body expr)
+                                    (select-keys expr [:ensure :rescue]))
+        rewritten-ensure (rewrite-assertions body-locals ensure)
+        rewritten-rescue (when rescue
                            (first (rewrite-statements-for-closures*
-                                   nested-ctx (assoc fn-locals "exception" "Any") own-captures (:rescue expr))))
+                                   nested-ctx (assoc body-locals "exception" "Any") own-captures rescue)))
         nested-captures @own-captures
         capture-vec (->> nested-captures
                          (map (fn [[name type]] {:name name :type type}))
@@ -3514,6 +3540,7 @@
                                :require rewritten-require
                                :ensure rewritten-ensure
                                :rescue rewritten-rescue
+                               :boxed-params (:boxed-params expr)
                                ;; Its contract violations are the routine's
                                ;; that made it, as the interpreter, which
                                ;; runs it as part of that routine, has it.
@@ -3829,15 +3856,350 @@
   [cursor-name]
   (str cursor-name "#item"))
 
+;; --- Shared mutable captures ---
+;;
+;; A closure's captures are VALUES, copied into it as it is made (see
+;; rewrite-anonymous-function-for-closures and its capture constructor). That
+;; is right for a variable nothing assigns, and for a reference to an object.
+;; It is wrong for a variable that is assigned: the closure and the code
+;; around it, or two closures, each go on with a copy of their own, and
+;; neither sees what the other assigns.
+;;
+;; So a variable that is both assigned and used inside a closure or `spawn`
+;; body in its scope holds a small object, a Closure_Mut_Box[T] with one
+;; `value: T` field, in place of its value. A read of it becomes a read of
+;; the box's `value` and an assignment a call of the box's `set`; the closures
+;; copy the reference, and so share the box.
+;;
+;; This is done as the closure rewrite below brings each variable into scope,
+;; whatever block that is in:
+;;   - a `let` is boxed where it stands (box-let), and its uses in the rest of
+;;     its scope are rewritten. A loop body's `let` gets a new box each time
+;;     round, as it gets a new variable.
+;;   - a parameter arrives as a plain value, so it is copied into a box the
+;;     routine makes before its body (box-params, lower-boxed-params). The
+;;     box is outside the body's `rescue`, so a `retry` finds what the failed
+;;     attempt assigned. When the body is done the value is copied back, for
+;;     the routine's `ensure`.
+;; map-name-uses follows the scope of one variable, so another of the same
+;; name, a closure's parameter or a `let` in a nested block, is left alone.
+(def ^:private closure-mut-box-class-name "Closure_Mut_Box")
+
+(def ^:private closure-mut-box-class-def
+  "The Closure_Mut_Box[T] class-def, parsed once from real Nex source (not
+   hand-built AST) so its shape always matches whatever the parser/walker
+   currently produce for an ordinary generic class."
+  (delay
+    (first (:classes (parser/ast
+                      (str "class " closure-mut-box-class-name "[T]\n"
+                           "create\n"
+                           "  make(v: T) do value := v end\n"
+                           "feature\n"
+                           "  value: T\n"
+                           "  set(v: T) do value := v end\n"
+                           "end"))))))
+
+(defn- closure-own-text
+  "Everything FN-NODE's routine is written as: its body, its contract clauses
+   and its rescue arm."
+  [fn-node]
+  (keep fn-node [:require :body :ensure :rescue]))
+
+(defn anonymous-function-signature-type
+  "A Function(...) type read directly off an :anonymous-function EXPR's
+   own :params/:return-type — nil for any other node shape. Mirrors
+   nex.typechecker/anonymous-function-provisional-signature exactly, and
+   exists for the identical reason: EXPR's signature is always fully
+   determined by what's written on the literal itself, regardless of
+   what its body references — unlike infer-prepass-type (via
+   tc/infer-expression-type), which type-checks the WHOLE body in an
+   isolated, standalone env to infer a closure's type, and so throws
+   (silently, swallowed by its own try/catch, falling back to \"Any\")
+   the moment that body references a sibling closure the isolated check
+   knows nothing about — exactly the shape of a mutually- or forward-
+   referencing closure. Callers needing an untyped closure-let's type use
+   this FIRST, falling back to infer-prepass-type only when EXPR isn't a
+   closure literal at all."
+  [expr]
+  (when (and (map? expr) (= :anonymous-function (:type expr)))
+    {:base-type "Function"
+     :param-types (mapv (fn [p] {:name (:name p) :type (or (:type p) "Any")}) (:params expr))
+     :return-type (or (:return-type expr) "Any")}))
+
+(defn- box-let-type
+  "The Nex type to instantiate Closure_Mut_Box[T] at for a boxed :let —
+   its own declared :var-type when present, otherwise its
+   anonymous-function-signature-type (see there for why this can't go
+   through the ordinary infer-prepass-type path other boxed :lets use),
+   or inferred the ordinary way for any other kind of value. Falls back
+   to \"Any\" only when inference itself cannot determine one; T is
+   erased to Object on the JVM regardless, so \"Any\" here costs a
+   convert at an unusual, untyped-let use site, never a lowering
+   failure."
+  [ctx local-types let-stmt]
+  (let [value (:value let-stmt)]
+    (or (:var-type let-stmt)
+        (anonymous-function-signature-type value)
+        (infer-prepass-type ctx local-types value)
+        "Any")))
+
+(defn- box-read
+  "A bare read of a boxed name — `total` -> `total.value` — as the same
+   shape an ordinary bare field access already lowers through (see
+   rewrite-expression-for-closures' own `this`-field-read rewrite)."
+  [name]
+  {:type :call :target {:type :identifier :name name} :method "value"
+   :args [] :has-parens false})
+
+(defn- box-write
+  "A `:=` write to a boxed name — `total := v` -> `total.set(v)` — a
+   METHOD call, not a direct `.value := v` field write: Nex enforces that
+   a field is writable only from within its own declaring class (see
+   nex.lower/lower-member-assign-stmt's encapsulation check), and this
+   write can happen from code that is not Closure_Mut_Box itself and is
+   not always inside a closure body either — a forward-referenced
+   closure-let's box (see box-forward-referenced-closures) is filled in
+   by a plain top-level/function/method statement, nowhere near any
+   closure's own runtime-object bypass for that same check. A public
+   method has no such restriction, so routing every box write through one
+   (set(v), declared alongside the field) sidesteps it uniformly, for a
+   write from inside a closure body or from ordinary surrounding code
+   alike."
+  [name value]
+  {:type :call :target {:type :identifier :name name} :method "set" :args [value] :has-parens true})
+
+
+(defn- box-type
+  [t]
+  {:base-type closure-mut-box-class-name :type-args [t]})
+
+(defn- box-create
+  "A new Closure_Mut_Box[T] holding VALUE."
+  [t value]
+  {:type :create
+   :class-name closure-mut-box-class-name
+   :generic-args [t]
+   :constructor "make"
+   :args [value]})
+
+(defn- closure-node?
+  [node]
+  (contains? #{:anonymous-function :spawn} (:type node)))
+
+(defn- let-of?
+  [name node]
+  (and (map? node) (= :let (:type node)) (= name (:name node))))
+
+(defn- map-name-uses
+  "SCOPE, code in which the variable NAME is visible, with each use of NAME
+   replaced by what (F kind node in-closure?) returns. KIND is
+     :read      the variable's value
+     :receiver  a call on it, whose :target is the bare string NAME
+     :call      a call of the function it holds, `NAME(...)`
+     :write     an assignment to it
+     :rebound   a `convert` or object test that binds NAME anew, whose own
+                scope is not followed (see shared-name?).
+   IN-CLOSURE? is whether the use is inside a closure or `spawn` body in
+   SCOPE. Code where NAME means another variable (a parameter, a `let`, a
+   match or select clause's variable) is returned as it is."
+  [name f scope]
+  ;; A closure's body is reached twice, from its node and from its class's
+  ;; method, and so for a closure in it: 2^depth walks, without SEEN. It also
+  ;; keeps the two the same object.
+  (let [seen (java.util.IdentityHashMap.)]
+    (letfn [(fields [node in?]
+              (reduce-kv (fn [m k v] (if (coll? v) (assoc m k (walk v in?)) m)) node node))
+            ;; The initializer of a `let NAME` still sees the outer NAME,
+            ;; unless it is a closure, which sees itself.
+            (shadowing-let [node in?]
+              (if (= :anonymous-function (:type (:value node)))
+                node
+                (update node :value walk in?)))
+            (items [xs in?]
+              (let [out (loop [xs (seq xs) out []]
+                          (cond
+                            (nil? xs) out
+                            (let-of? name (first xs)) (into (conj out (shadowing-let (first xs) in?))
+                                                            (rest xs))
+                            :else (recur (next xs) (conj out (walk (first xs) in?)))))]
+                (if (vector? xs) out (apply list out))))
+            (walk-map [node in?]
+              (let [type (:type node)]
+                (cond
+                  (some #(= name (:name %)) (:params node)) node
+                  (closure-node? node) (fields node true)
+                  (let-of? name node) (shadowing-let node in?)
+
+                  (and (= :loop type) (some #(let-of? name %) (:init node)))
+                  (update node :init walk in?)
+
+                  ;; a match clause
+                  (and (contains? node :var-name) (contains? node :body) (= name (:var-name node)))
+                  node
+
+                  (and (contains? node :bindings) (some #(let-of? name %) (:bindings node)))
+                  (update node :bindings walk in?)
+
+                  ;; a select clause
+                  (and (contains? node :alias) (contains? node :expr) (= name (:alias node)))
+                  (update node :expr walk in?)
+
+                  (and (= :identifier type) (= name (:name node))) (f :read node in?)
+                  (and (= :assign type) (= name (:target node))) (f :write (fields node in?) in?)
+
+                  (and (= :call type) (= name (:target node))) (f :receiver (fields node in?) in?)
+
+                  (and (= :call type) (nil? (:target node)) (= name (:method node)))
+                  (f (if (or (:has-parens node) (seq (:args node))) :call :read) (fields node in?) in?)
+
+                  (and (#{:convert :attached-test} type) (= name (:var-name node)))
+                  (f :rebound (fields node in?) in?)
+
+                  :else (fields node in?))))
+            (walk [node in?]
+              (cond
+                (map? node) (if in?
+                              (or (.get seen node)
+                                  (let [node' (walk-map node in?)]
+                                    (.put seen node node')
+                                    node'))
+                              (walk-map node in?))
+                (sequential? node) (items node in?)
+                :else node))]
+      (walk scope false))))
+
+(defn- shared-name?
+  "Whether the variable NAME is both assigned and used inside a closure in
+   SCOPE, so that it needs a box. Not when a `convert` or object test in SCOPE
+   binds the same name: how far that binding reaches is not followed."
+  [name scope]
+  (let [assigned? (volatile! false)
+        in-closure? (volatile! false)
+        rebound? (volatile! false)]
+    (map-name-uses name
+                   (fn [kind node in?]
+                     (when in? (vreset! in-closure? true))
+                     (case kind
+                       :write (vreset! assigned? true)
+                       :rebound (vreset! rebound? true)
+                       nil)
+                     node)
+                   scope)
+    (and @assigned? @in-closure? (not @rebound?))))
+
+(defn- maybe-shared-names
+  "The names assigned somewhere in NODE, a whole routine, and mentioned in
+   some closure in it: the only ones shared-name? can be true of, whatever
+   their scope. Most routines have none, and are spared the closer look."
+  [node]
+  (let [assigned (into #{} (comp (filter #(= :assign (:type %))) (keep :target)) (aw/maps node))]
+    (if (empty? assigned)
+      #{}
+      (into #{}
+            (comp (filter closure-node?)
+                  (mapcat #(aw/maps (closure-own-text %)))
+                  (mapcat (fn [n]
+                            (case (:type n)
+                              :identifier [(:name n)]
+                              :assign [(:target n)]
+                              :call [(:target n) (when (nil? (:target n)) (:method n))]
+                              nil)))
+                  (filter assigned))
+            (aw/maps node)))))
+
+(defn- holds-function?
+  "Whether a variable of type T may be called, `f(x)`: a Function, or a name
+   that is neither a built-in type nor a class, so an alias for one."
+  [ctx t]
+  (let [base (if (map? t) (:base-type t) t)]
+    (or (= "Function" base)
+        (not (or (tc/builtin-type? base)
+                 (some #(= base (:name %)) (:classes ctx)))))))
+
+(defn- use-box
+  "SCOPE with each use of the variable NAME, of type T, made a use of the box
+   that the variable BOX holds."
+  [ctx name box t scope]
+  (map-name-uses name
+                 (fn [kind node _in?]
+                   (let [debug (into {} (filter #(= "dbg" (namespace (key %)))) node)]
+                     (case kind
+                       :read (merge debug (box-read box))
+                       :write (merge debug (box-write box (:value node)))
+                       :receiver (assoc node :target (box-read box))
+                       :call (if (holds-function? ctx t)
+                               (merge debug {:type :call :target (box-read box) :method nil
+                                             :args (:args node) :has-parens true})
+                               node)
+                       node)))
+                 scope))
+
+(defn- note-boxed!
+  "Record that the program needs the Closure_Mut_Box class."
+  [ctx]
+  (some-> (:any-boxed? ctx) (reset! true)))
+
+(defn- tie-self-recursion
+  "VALUE, what `let NAME := VALUE` gives, with the calls of NAME in it made
+   self-recursive when it is a closure (rewrite-self-recursive-calls)."
+  [name value]
+  (if (and (map? value) (= :anonymous-function (:type value)))
+    (reduce (fn [value k]
+              (cond-> value
+                (get value k) (update k #(rewrite-self-recursive-calls name %))))
+            value
+            [:require :body :ensure :rescue])
+    value))
+
+(defn- let-type
+  "The type `let` statement STMT, not rewritten yet, gives its variable."
+  [ctx local-types stmt]
+  (or (when-not (:var-type stmt)
+        (when-let [cursor-name (across-item-cursor-name stmt)]
+          (get local-types (across-item-type-key cursor-name))))
+      (box-let-type ctx local-types stmt)))
+
+(defn- box-let
+  "[STMT' SCOPE'] for STMT, a `let` whose variable is visible in SCOPE: its
+   value in a box and SCOPE using that, if the variable needs one."
+  [ctx local-types stmt scope]
+  (let [name (:name stmt)]
+    (if (and (contains? (:maybe-shared ctx) name)
+             (not= closure-mut-box-class-name (:base-type (:var-type stmt)))
+             (shared-name? name scope))
+      (let [t (let-type ctx local-types stmt)]
+        (note-boxed! ctx)
+        [(assoc stmt
+                :var-type (box-type t)
+                :value (box-create t (tie-self-recursion name (:value stmt))))
+         (use-box ctx name name t scope)])
+      [stmt scope])))
+
+(defn- box-params
+  "CALLABLE, a routine or a closure, with each parameter that needs a box
+   read and assigned through one in its body and rescue. They are listed in
+   :boxed-params, as {:name :type :box}, for lower-boxed-params to make."
+  [ctx callable]
+  (reduce (fn [callable {:keys [name type]}]
+            (let [scope (select-keys callable [:body :rescue])
+                  type (or type "Any")
+                  box (str "__param_" name)]
+              (if (and (contains? (:maybe-shared ctx) name)
+                       (shared-name? name scope))
+                (do (note-boxed! ctx)
+                    (-> (merge callable (use-box ctx name box type scope))
+                        (update :boxed-params (fnil conj []) {:name name :type type :box box})))
+                callable)))
+          callable
+          (:params callable)))
+
+(defn- boxed-param-types
+  [callable]
+  (into {} (map (fn [{:keys [type box]}] [box (box-type type)])) (:boxed-params callable)))
+
 (defn- rewrite-let-stmt-for-closures
   [ctx local-types captures stmt]
-  (let [value (if (and (map? (:value stmt)) (= :anonymous-function (:type (:value stmt))))
-                (reduce (fn [value k]
-                          (cond-> value
-                            (get value k) (update k #(rewrite-self-recursive-calls (:name stmt) %))))
-                        (:value stmt)
-                        [:require :body :ensure :rescue])
-                (:value stmt))
+  (let [value (tie-self-recursion (:name stmt) (:value stmt))
         value' (rewrite-expression-for-closures ctx local-types captures value)
         stmt' (assoc stmt :value value')
       ;; anonymous-function-signature-type first, from the ORIGINAL
@@ -3948,8 +4310,10 @@
                            ;; then its destructured fields (:bindings), then
                            ;; its guard, whose `convert`s the body sees narrowed.
                            (let [clause-local-types (assoc local-types (:var-name clause) (:class-name clause))
-                                 [bindings' bound-local-types]
-                                 (rewrite-statements-for-closures* ctx clause-local-types captures (:bindings clause))
+                                 [bindings' bound-local-types scope]
+                                 (rewrite-scope-for-closures ctx clause-local-types captures (:bindings clause)
+                                                             (select-keys clause [:guard :body]))
+                                 clause (merge clause scope)
                                  guard' (when (:guard clause)
                                           (rewrite-expression-for-closures ctx bound-local-types captures (:guard clause)))
                                  body-local-types (narrow-local-types-by-condition ctx bound-local-types (:guard clause))]
@@ -3964,7 +4328,11 @@
 
 (defn- rewrite-loop-stmt-for-closures
   [ctx local-types captures stmt]
-  (let [[init' local-types'] (rewrite-statements-for-closures* ctx local-types captures (:init stmt))]
+  ;; What :init declares is visible in the whole loop.
+  (let [[init' local-types' scope] (rewrite-scope-for-closures
+                                    ctx local-types captures (:init stmt)
+                                    (select-keys stmt [:until :variant :invariant :body]))
+        stmt (merge stmt scope)]
     [(assoc stmt
             :init init'
             :until (rewrite-expression-for-closures ctx local-types' captures (:until stmt))
@@ -4073,15 +4441,30 @@
 
     [stmt local-types]))
 
-(defn- rewrite-statements-for-closures*
-  [ctx local-types captures statements]
+(defn- rewrite-scope-for-closures
+  "STATEMENTS rewritten, where what they declare is visible in REST as well:
+   [statements' local-types' rest']. REST, a map of code not rewritten yet (a
+   loop's condition and body, a routine's rescue), only has its uses of the
+   variables boxed here changed (see box-let)."
+  [ctx local-types captures statements rest]
   (loop [remaining (vec statements)
+         rest rest
          current-local-types local-types
          rewritten []]
     (if-let [stmt (first remaining)]
-      (let [[stmt' next-local-types] (rewrite-statement-for-closures ctx current-local-types captures stmt)]
-        (recur (subvec remaining 1) next-local-types (conj rewritten stmt')))
-      [rewritten current-local-types @captures])))
+      (let [[stmt {remaining :statements rest :rest}]
+            (let [scope {:statements (subvec remaining 1) :rest rest}]
+              (if (= :let (:type stmt))
+                (box-let ctx current-local-types stmt scope)
+                [stmt scope]))
+            [stmt' next-local-types] (rewrite-statement-for-closures ctx current-local-types captures stmt)]
+        (recur remaining rest next-local-types (conj rewritten stmt')))
+      [rewritten current-local-types rest])))
+
+(defn- rewrite-statements-for-closures*
+  [ctx local-types captures statements]
+  (let [[rewritten local-types'] (rewrite-scope-for-closures ctx local-types captures statements nil)]
+    [rewritten local-types' @captures]))
 
 (defn- rewrite-statements-for-closures
   [ctx local-types statements]
@@ -4138,19 +4521,24 @@
   [ctx callable initial-var-types]
   (let [;; The routine a closure made here belongs to, for its contract
         ;; violations' :routine (see rewrite-anonymous-function-for-closures).
-        ctx (assoc ctx :routine (callable-routine-name (:this-type ctx) callable))
+        ctx (assoc ctx
+                   :routine (callable-routine-name (:this-type ctx) callable)
+                   :maybe-shared (maybe-shared-names (select-keys callable [:body :ensure :rescue])))
+        callable (box-params ctx callable)
         params (or (:params callable) [])
-        local-types (into {"result" (or (:return-type callable) "Any")}
+        local-types (into (assoc (boxed-param-types callable) "result" (or (:return-type callable) "Any"))
                           (map (fn [{:keys [name type]}] [name type]))
                           params)
-        [body _ _] (rewrite-statements-for-closures (assoc ctx :var-types initial-var-types)
-                                                    local-types
-                                                    (:body callable))
+        ;; What the body declares, its ensure and rescue can read.
+        [body body-local-types {:keys [ensure rescue]}]
+        (rewrite-scope-for-closures (assoc ctx :var-types initial-var-types)
+                                    local-types (atom {}) (:body callable)
+                                    (select-keys callable [:ensure :rescue]))
         ;; A lambda in a contract clause (`require all_fit: xs.all(fn (w) =>
         ;; w.length <= n)`) captures the routine's arguments just as one in
         ;; the body does, so the clauses are rewritten too; left alone, the
         ;; lambda's body could not see `n`.
-        rewrite-assertions (fn [assertions]
+        rewrite-assertions (fn [local-types assertions]
                              (when assertions
                                (mapv #(update % :condition
                                               (fn [c] (rewrite-expression-for-closures
@@ -4159,13 +4547,13 @@
                                      assertions)))
         rewritten-callable (cond-> (assoc callable :body body)
                              (:require callable)
-                             (assoc :require (rewrite-assertions (:require callable)))
+                             (assoc :require (rewrite-assertions local-types (:require callable)))
                              (:ensure callable)
-                             (assoc :ensure (rewrite-assertions (:ensure callable)))
+                             (assoc :ensure (rewrite-assertions body-local-types ensure))
                              (:rescue callable)
                              (assoc :rescue (first (rewrite-statements-for-closures (assoc ctx :var-types initial-var-types)
-                                                                                    (assoc local-types "exception" "Any")
-                                                                                    (:rescue callable)))))]
+                                                                                    (assoc body-local-types "exception" "Any")
+                                                                                    rescue))))]
     (cond-> rewritten-callable
       (:class-def callable)
       (assoc :class-def (sync-callable-into-class-def (:class-def callable) rewritten-callable)))))
@@ -4389,93 +4777,6 @@
       (update :functions resolve-functions-anonymous-function-context-types)
       (update :classes #(mapv resolve-class-anonymous-function-context-types %))))
 
-;; --- Shared mutable captures ---
-;;
-;; A closure's captures are ordinary VALUE snapshots taken at construction
-;; time (see lower-expr-anonymous-function and its capture constructor):
-;; each `fn(...)` literal gets its own private copy of whatever an outer
-;; variable currently holds. That is correct for a captured variable no
-;; closure ever reassigns, and even for ONE closure that both reads and
-;; writes its own capture (repeat calls to that SAME closure instance see
-;; its own prior writes, since it's the same object's own field). It breaks
-;; the moment TWO SEPARATE closures are meant to share one mutable variable
-;; — `let total := 0 / let add := fn(x) do total := total + x end / let
-;; peek := fn() do result := total end` — each closure snapshots its own
-;; copy of `total` at its own construction, so `add`'s writes are invisible
-;; to `peek`, and to the enclosing scope's own later reads of `total`.
-;;
-;; The fix below does not touch the capture-passing machinery at all —
-;; captures already pass whatever VALUE an identifier currently holds, and
-;; an object reference is already correctly shared by every closure (and
-;; the enclosing scope) that holds it. Instead, a `:let`-declared local
-;; that is (a) reassigned anywhere reachable from its scope (directly, or
-;; inside a nested closure) and (b) referenced inside at least one nested
-;; closure, is rewritten so the VALUE it holds is a tiny synthetic boxed
-;; object (Closure_Mut_Box[T], one `value: T` field) instead of the bare
-;; scalar/value — every bare read of that name becomes a `.value` field
-;; read, every `:=` write becomes a `.value :=` field write, and the
-;; closure's existing by-reference capture semantics do the rest.
-(def ^:private closure-mut-box-class-name "Closure_Mut_Box")
-
-(def ^:private closure-mut-box-class-def
-  "The Closure_Mut_Box[T] class-def, parsed once from real Nex source (not
-   hand-built AST) so its shape always matches whatever the parser/walker
-   currently produce for an ordinary generic class."
-  (delay
-    (first (:classes (parser/ast
-                      (str "class " closure-mut-box-class-name "[T]\n"
-                           "create\n"
-                           "  make(v: T) do value := v end\n"
-                           "feature\n"
-                           "  value: T\n"
-                           "  set(v: T) do value := v end\n"
-                           "end"))))))
-
-(defn- box-target-names
-  "Every name a bare `:=` reassigns anywhere reachable in STMTS (including
-   inside a nested closure's own body) — a candidate for boxing must be
-   reassigned somewhere, or there is nothing for sibling closures (or the
-   enclosing scope) to ever see change."
-  [stmts]
-  (into #{}
-        (comp (filter #(= :assign (:type %))) (keep :target))
-        (aw/maps stmts)))
-
-(defn- closure-own-text
-  "Everything FN-NODE's routine is written as: its body, its contract clauses
-   and its rescue arm."
-  [fn-node]
-  (keep fn-node [:require :body :ensure :rescue]))
-
-(defn- names-touched-inside-closures
-  "Every name read (`:identifier`) or written (`:assign` target) inside any
-   `:anonymous-function` OR `:spawn` body reachable in STMTS — a boxing
-   candidate must actually be visible to some closure, or boxing it only
-   adds overhead to ordinary same-scope mutation (a loop counter, an
-   accumulator no closure ever touches) that never needed sharing.
-
-   `:spawn` is included alongside `:anonymous-function` for the same
-   reason: nex.lower/rewrite-expression-for-closures' own `:spawn` case
-   wraps a spawn body into a synthetic anonymous-function LATER, during
-   the ordinary closure-capture rewrite — a plain `:spawn` node here, at
-   this earlier detection pass, is not yet that shape, so without this it
-   was invisible to boxing entirely: `let total := 0 / spawn do total :=
-   total + 5 end / t.await / print(total)` silently kept reading the
-   pre-spawn value even after `.await` — which blocks until the task
-   finishes — guarantees the mutation already happened."
-  [stmts]
-  (into #{}
-        (comp (filter #(contains? #{:anonymous-function :spawn} (:type %)))
-              (mapcat (fn [fn-node]
-                        (into []
-                              (mapcat (fn [n]
-                                        (case (:type n)
-                                          :identifier [(:name n)]
-                                          :assign [(:target n)]
-                                          nil)))
-                              (aw/maps (closure-own-text fn-node))))))
-        (aw/maps stmts)))
-
 (defn- shadowed-anywhere-names
   "Every name declared more than once anywhere in STMTS — as a :let (at
    any depth: a top-level one, or one nested inside an if/loop/match/case/
@@ -4503,153 +4804,6 @@
        frequencies
        (keep (fn [[name n]] (when (> n 1) name)))
        set))
-
-(defn- direct-let-declarations
-  "Every `:let` this pass treats as \"directly\" in STMTS: a plain top-level
-   one, plus two deliberate, narrow exceptions to the \"not nested inside an
-   if/loop/etc.\" rule box-candidate-lets otherwise holds to:
-
-   1. A `from`-loop's own control variable, declared in a top-level `:loop`
-      node's `:init` rather than as an ordinary statement (`from let i := 0
-      until ... do ... end` parses `i`'s :let into the :loop node's :init,
-      not as a sibling statement; see nex.walker). That variable is exactly
-      as legitimate a boxing target as any other mutated-and-closed-over
-      :let — `from let i := 0 until i = n do spawn do result := i end ...
-      end` needs `i` boxed for the same reason a `let total := 0` does —
-      but it lives one field deeper, so box-candidate-lets' own plain
-      `filter` over STMTS never saw it without this. A loop nested inside
-      another loop/if/etc. is still out of scope, same as before: only a
-      :loop directly in STMTS is looked into.
-
-   2. A `:let` declared directly inside a bare `do ... end` used as a plain
-      statement (a `:scoped-block` node — see nex.walker/handle-scoped-
-      block) rather than at the true top level of STMTS. A scoped block
-      still opens its own nested scope (see docs/md/SYNTAX.md's \"Scoped
-      Blocks\" section — `do / let x := 99 -- shadows outer x / end`), but
-      that has no bearing on whether a name mutated inside it and read from
-      a sibling closure needs sharing: `do / let total := 0 / let add :=
-      fn(x) do total := total + x end / ... / end` needs `total` boxed for
-      the identical reason an unwrapped top-level `let total := 0` does.
-      Without this case, box-target-names/names-touched-inside-closures
-      (both full-tree walks, already scope-agnostic) correctly saw `total`
-      as reassigned-and-closed-over, but box-candidate-lets' own plain
-      `filter` never found the :let itself to box — the same shape of gap
-      as the :loop/:init case above, just for `do...end` instead. Recurses
-      into a scoped-block's own :body so a scoped-block nested inside
-      another scoped-block is handled too, to arbitrary depth; a
-      scoped-block nested inside a :loop's own :body, or inside an
-      if/case/match clause body, is still out of scope — see box-mutable-
-      closure-captures for the matching rewrite-side handling."
-  [stmts]
-  (mapcat (fn [s]
-            (cond
-              (and (map? s) (= :let (:type s))) [s]
-              (and (map? s) (= :loop (:type s))) (filter #(and (map? %) (= :let (:type %))) (:init s))
-              (and (map? s) (= :scoped-block (:type s))) (direct-let-declarations (:body s))
-              :else nil))
-          stmts))
-
-(defn- box-candidate-lets
-  "The {name -> let-stmt} map of every `:let` appearing directly (not
-   nested inside an if/loop/etc. — see direct-let-declarations for the one
-   exception) in STMTS whose name needs boxing per box-target-names/names-
-   touched-inside-closures, excluding any name shadowed anywhere in STMTS
-   (see shadowed-anywhere-names)."
-  [stmts]
-  (let [reassigned (box-target-names stmts)
-        touched-in-closure (names-touched-inside-closures stmts)
-        shadowed (shadowed-anywhere-names stmts)]
-    (into {}
-          (comp (filter #(and (contains? reassigned (:name %))
-                              (contains? touched-in-closure (:name %))
-                              (not (contains? shadowed (:name %)))))
-                (map (juxt :name identity)))
-          (direct-let-declarations stmts))))
-
-(defn anonymous-function-signature-type
-  "A Function(...) type read directly off an :anonymous-function EXPR's
-   own :params/:return-type — nil for any other node shape. Mirrors
-   nex.typechecker/anonymous-function-provisional-signature exactly, and
-   exists for the identical reason: EXPR's signature is always fully
-   determined by what's written on the literal itself, regardless of
-   what its body references — unlike infer-prepass-type (via
-   tc/infer-expression-type), which type-checks the WHOLE body in an
-   isolated, standalone env to infer a closure's type, and so throws
-   (silently, swallowed by its own try/catch, falling back to \"Any\")
-   the moment that body references a sibling closure the isolated check
-   knows nothing about — exactly the shape of a mutually- or forward-
-   referencing closure. Callers needing an untyped closure-let's type use
-   this FIRST, falling back to infer-prepass-type only when EXPR isn't a
-   closure literal at all."
-  [expr]
-  (when (and (map? expr) (= :anonymous-function (:type expr)))
-    {:base-type "Function"
-     :param-types (mapv (fn [p] {:name (:name p) :type (or (:type p) "Any")}) (:params expr))
-     :return-type (or (:return-type expr) "Any")}))
-
-(defn- box-let-type
-  "The Nex type to instantiate Closure_Mut_Box[T] at for a boxed :let —
-   its own declared :var-type when present, otherwise its
-   anonymous-function-signature-type (see there for why this can't go
-   through the ordinary infer-prepass-type path other boxed :lets use),
-   or inferred the ordinary way for any other kind of value. Falls back
-   to \"Any\" only when inference itself cannot determine one; T is
-   erased to Object on the JVM regardless, so \"Any\" here costs a
-   convert at an unusual, untyped-let use site, never a lowering
-   failure."
-  [ctx local-types let-stmt]
-  (let [value (:value let-stmt)]
-    (or (:var-type let-stmt)
-        (anonymous-function-signature-type value)
-        (infer-prepass-type ctx local-types value)
-        "Any")))
-
-(defn- box-read
-  "A bare read of a boxed name — `total` -> `total.value` — as the same
-   shape an ordinary bare field access already lowers through (see
-   rewrite-expression-for-closures' own `this`-field-read rewrite)."
-  [name]
-  {:type :call :target {:type :identifier :name name} :method "value"
-   :args [] :has-parens false})
-
-(defn- box-write
-  "A `:=` write to a boxed name — `total := v` -> `total.set(v)` — a
-   METHOD call, not a direct `.value := v` field write: Nex enforces that
-   a field is writable only from within its own declaring class (see
-   nex.lower/lower-member-assign-stmt's encapsulation check), and this
-   write can happen from code that is not Closure_Mut_Box itself and is
-   not always inside a closure body either — a forward-referenced
-   closure-let's box (see box-forward-referenced-closures) is filled in
-   by a plain top-level/function/method statement, nowhere near any
-   closure's own runtime-object bypass for that same check. A public
-   method has no such restriction, so routing every box write through one
-   (set(v), declared alongside the field) sidesteps it uniformly, for a
-   write from inside a closure body or from ordinary surrounding code
-   alike."
-  [name value]
-  {:type :call :target {:type :identifier :name name} :method "set" :args [value] :has-parens true})
-
-(defn- rewrite-boxed-references
-  "Rewrite every bare read/write of a name in BOXED-NAMES throughout STMTS
-   (including inside nested closures) into the field access box-read/
-   box-write build, then wrap each boxing :let's own initializer in a
-   Closure_Mut_Box construction. A single clojure.walk/postwalk handles
-   every :identifier/:assign occurrence regardless of which statement or
-   expression shape it sits inside — the same technique
-   nex.walker/resolve-qualified-function-calls uses for its own
-   whole-program, shape-agnostic rewrite."
-  [boxed-names stmts]
-  (walk/postwalk
-   (fn [n]
-     (cond
-       (and (map? n) (= :identifier (:type n)) (contains? boxed-names (:name n)))
-       (box-read (:name n))
-
-       (and (map? n) (= :assign (:type n)) (contains? boxed-names (:target n)))
-       (box-write (:target n) (:value n))
-
-       :else n))
-   stmts))
 
 ;; --- Mutually recursive closures ---
 ;;
@@ -4700,10 +4854,7 @@
    exist yet at its own construction time.
 
    Excludes any name shadowed elsewhere in STMTS (see shadowed-anywhere-
-   names — the same guard box-candidate-lets already applies to the
-   mutation-boxing case) for the identical reason: rewrite-forward-
-   references, like rewrite-boxed-references, is a single shape-agnostic
-   postwalk with no scope tracking of its own, so it cannot tell a
+   names): rewrite-forward-references is a single shape-agnostic postwalk with no scope tracking of its own, so it cannot tell a
    shadowing occurrence (a different closure's own same-named parameter,
    or an unrelated `let` reusing the name) from a genuine forward
    reference. Without this, a name doing double duty as both a mutual-
@@ -4798,114 +4949,27 @@
                           boxed)]
         (rewrite-forward-references boxed (vec (concat hoisted split-stmts)))))))
 
-(defn- box-mutable-closure-captures
-  "Entry point: given CTX (the same shape rewrite-callable-for-closures
-   builds) and LOCAL-TYPES (params already in scope), rewrite STMTS so
-   every :let a closure needs to share mutably with a sibling closure — or
-   with the enclosing scope's own later reads — is backed by a
-   Closure_Mut_Box instead of a bare value. Runs once per scope (top-level
-   statements, a function body, a method/constructor body) BEFORE the
-   ordinary closure-capture rewrite, which needs no changes of its own:
-   capturing a boxed name already captures the shared box object by
-   reference, exactly like capturing any other Nex object.
-
-   A :let declared directly inside a nested :scoped-block (a bare `do ...
-   end` used as a statement) is boxed too, to arbitrary scoped-block-inside-
-   scoped-block depth — see direct-let-declarations' own :scoped-block case
-   for why this is exactly as legitimate a target as a true top-level :let.
-   The box-wrapped :let stays INSIDE the scoped-block's own :body
-   (preserving its scope, per docs/md/SYNTAX.md's \"Scoped Blocks\" section)
-   rather than being hoisted anywhere, unlike the unrelated mutual-recursion
-   hoisting box-forward-referenced-closures does. A :scoped-block nested
-   inside a :loop's own :body (as opposed to a :loop's :init, already
-   handled below), or inside an if/case/match clause body, is deliberately
-   left out of scope, same as :loop's own :init special-case already was
-   before this — see direct-let-declarations for the full rationale."
-  ([ctx local-types stmts]
-   (box-mutable-closure-captures ctx local-types stmts (box-candidate-lets stmts)))
-  ([ctx local-types stmts candidates]
-   ;; CANDIDATES is (box-candidate-lets STMTS), for a caller that already
-   ;; has it: computing it walks the whole of STMTS three times.
-   (if (empty? candidates)
-     stmts
-     (let [boxed-names (set (keys candidates))
-           box-wrap (fn [s t]
-                      (assoc s
-                             :var-type {:base-type closure-mut-box-class-name :type-args [t]}
-                             :value {:type :create
-                                     :class-name closure-mut-box-class-name
-                                     :generic-args [t]
-                                     :constructor "make"
-                                     :args [(:value s)]}))
-           ;; One :let (top-level, nested one level into a top-level
-           ;; :loop's own :init, or nested into a :scoped-block's own
-           ;; :body — see direct-let-declarations) threaded through the
-           ;; same lt/acc update either kind gets when it is a plain
-           ;; statement: box-typed and recorded when it is a boxing
-           ;; candidate, otherwise just folded into lt so a LATER boxed
-           ;; let's initializer can still resolve its type.
-           thread-let (fn [[lt acc] s]
-                        (if (contains? candidates (:name s))
-                          (let [t (box-let-type ctx lt s)]
-                            [(assoc lt (:name s) t) (assoc acc (:name s) t)])
-                          [(assoc lt (:name s) (or (:var-type s) (infer-prepass-type ctx lt (:value s)))) acc]))
-           ;; Types are resolved against the ORIGINAL (pre-rewrite) lets,
-           ;; threading local-types forward exactly like the ordinary
-           ;; closure-rewrite :let case does, so a later boxed let's own
-           ;; initializer can still refer to an earlier one's declared
-           ;; type. A named (not anonymous) fn so the :scoped-block branch
-           ;; below can recurse into a nested scoped-block's own :body,
-           ;; keeping this in sync with direct-let-declarations' own
-           ;; recursive descent.
-           thread-stmts (fn thread-stmts [[lt acc] ss]
-                          (reduce (fn [[lt acc] s]
-                                    (cond
-                                      (and (map? s) (= :let (:type s)) (:name s))
-                                      (thread-let [lt acc] s)
-
-                                      (and (map? s) (= :loop (:type s)))
-                                      (reduce (fn [state init-let]
-                                                (if (and (map? init-let) (= :let (:type init-let)) (:name init-let))
-                                                  (thread-let state init-let)
-                                                  state))
-                                              [lt acc]
-                                              (:init s))
-
-                                      (and (map? s) (= :scoped-block (:type s)))
-                                      (thread-stmts [lt acc] (:body s))
-
-                                      :else [lt acc]))
-                                  [lt acc]
-                                  ss))
-           box-types (second (thread-stmts [local-types {}] stmts))
-           rewritten (rewrite-boxed-references boxed-names stmts)
-           ;; The actual :let -> Closure_Mut_Box rewrite, mirroring
-           ;; thread-stmts' own shape exactly (including its recursive
-           ;; :scoped-block case) so every candidate thread-stmts typed
-           ;; gets box-wrapped in place — one level (:init) into a :loop,
-           ;; or arbitrarily many levels (:body) into a :scoped-block —
-           ;; and nowhere else.
-           rewrite-stmts (fn rewrite-stmts [ss]
-                           (mapv (fn [s]
-                                   (cond
-                                     (and (map? s) (= :let (:type s)) (contains? boxed-names (:name s)))
-                                     (box-wrap s (get box-types (:name s)))
-
-                                     (and (map? s) (= :loop (:type s)))
-                                     (assoc s :init
-                                            (mapv (fn [init-let]
-                                                    (if (and (map? init-let) (= :let (:type init-let))
-                                                             (contains? boxed-names (:name init-let)))
-                                                      (box-wrap init-let (get box-types (:name init-let)))
-                                                      init-let))
-                                                  (:init s)))
-
-                                     (and (map? s) (= :scoped-block (:type s)))
-                                     (assoc s :body (rewrite-stmts (:body s)))
-
-                                     :else s))
-                                 ss))]
-       (rewrite-stmts rewritten)))))
+(defn- use-global-boxes
+  "ROUTINES, functions or classes, reading each top-level variable that
+   STATEMENTS, the rewritten top-level code, keeps in a box through the box.
+   In a class that has a feature of the variable's name, that is what the name
+   means."
+  [ctx statements routines]
+  (let [globals (keep (fn [{:keys [type name var-type]}]
+                        (when (and (= :let type)
+                                   (= closure-mut-box-class-name (:base-type var-type)))
+                          [name (first (:type-args var-type))]))
+                      statements)]
+    (mapv (fn [routine]
+            (reduce (fn [routine [name t]]
+                      (if (and (= :class (:type routine))
+                               (or (accessible-field-def ctx routine name)
+                                   (accessible-method-def ctx routine name 0)))
+                        routine
+                        (use-box ctx name name t routine)))
+                    routine
+                    globals))
+          routines)))
 
 (defn prepare-program-for-closures
   [program opts]
@@ -4922,20 +4986,21 @@
                                                (:classes program)
                                                (:classes opts)
                                                (keep :class-def visible-functions))
-        ctx {:classes visible-classes
+        any-boxed? (atom false)
+        ctx {;; with the box's, so that what is read from one can be typed
+             :classes (cond-> visible-classes
+                        (not-any? #(= closure-mut-box-class-name (:name %)) visible-classes)
+                        (concat [@closure-mut-box-class-def])
+                        true vec)
              :functions visible-functions
              :imports (:imports program)
-             :var-types (:var-types opts)}
-        any-boxed? (atom false)
+             :var-types (:var-types opts)
+             :any-boxed? any-boxed?}
         box (fn [local-types stmts]
-              (let [forward-boxed (forward-boxed-closure-names stmts)
-                    stmts (if (seq forward-boxed)
-                            (do (reset! any-boxed? true)
-                                (box-forward-referenced-closures ctx local-types stmts))
-                            stmts)
-                    candidates (box-candidate-lets stmts)]
-                (when (seq candidates) (reset! any-boxed? true))
-                (box-mutable-closure-captures ctx local-types stmts candidates)))
+              (if (seq (forward-boxed-closure-names stmts))
+                (do (reset! any-boxed? true)
+                    (box-forward-referenced-closures ctx local-types stmts))
+                stmts))
         boxed-functions (mapv (fn [f]
                                 (update f :body #(box (initial-var-types (:params f)) %)))
                               (:functions program))
@@ -4951,7 +5016,9 @@
         boxed-statements (box (:var-types opts) (:statements program))
         [rewritten-statements _ _]
         (rewrite-statements-for-closures
-         (assoc ctx :functions (vec (concat rewritten-functions (:functions opts))))
+         (assoc ctx
+                :functions (vec (concat rewritten-functions (:functions opts)))
+                :maybe-shared (maybe-shared-names boxed-statements))
          (:var-types opts)
          boxed-statements)
         boxed-classes (mapv (fn [class-def]
@@ -4976,9 +5043,9 @@
                             (:classes program))
         rewritten-classes (mapv #(rewrite-class-for-closures ctx %) boxed-classes)]
     (cond-> program
-      true (assoc :functions rewritten-functions
+      true (assoc :functions (use-global-boxes ctx rewritten-statements rewritten-functions)
                   :statements rewritten-statements
-                  :classes rewritten-classes)
+                  :classes (use-global-boxes ctx rewritten-statements rewritten-classes))
       @any-boxed? (update :classes #(conj % @closure-mut-box-class-def)))))
 
 (defn collect-anonymous-class-defs
@@ -8509,8 +8576,10 @@
       ;; A routine returns whatever `result` holds on exit: its explicit
       ;; `result :=` assignments, or the type's zero value (see
       ;; result-local-init-stmt). A trailing expression is not returned.
-      (let [[env-after-body raw-body-stmts] (lower-statements env-with-old body)
-            [env-after-rescue lowered-body] (lower-body-with-rescue env-with-old env-after-body raw-body-stmts (:rescue fn-def))
+      (let [[body-env box-stmts copy-back] (lower-boxed-params env-with-old fn-def)
+            [env-after-body raw-body-stmts] (lower-statements body-env body)
+            [env-after-rescue lowered-body] (lower-body-with-rescue body-env env-after-body raw-body-stmts (:rescue fn-def))
+            lowered-body (-> box-stmts (into lowered-body) (into copy-back))
             ;; Lowered after the body, so its slots must start past the body's.
             [require-env require-stmts] (contract-assertions-ir (scoped-env env-with-old env-after-rescue)
                                                                 :require effective-require)
@@ -8820,8 +8889,10 @@
         :core-body [(ir/pop-node (shim-parent-super-call-ir
                                   env-with-runtime class-def ctor-def compiled-classes
                                   class-name shim-parent))]})
-      (let [[env-after-body raw-body] (lower-statements env-with-old (vec (:body ctor-def)))
-            [env-after-rescue lowered-body] (lower-body-with-rescue env-with-old env-after-body raw-body (:rescue ctor-def))]
+      (let [[body-env box-stmts copy-back] (lower-boxed-params env-with-old ctor-def)
+            [env-after-body raw-body] (lower-statements body-env (vec (:body ctor-def)))
+            [env-after-rescue lowered-body] (lower-body-with-rescue body-env env-after-body raw-body (:rescue ctor-def))
+            lowered-body (-> box-stmts (into lowered-body) (into copy-back))]
         (constructor-fn-node
          {:unit-name unit-name :class-name class-name :ctor-def ctor-def :params params
           :compiled-classes compiled-classes

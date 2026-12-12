@@ -2,7 +2,7 @@
   "Type-checker tests for nil-check narrowing (`x /= nil`, the else of
    `x = nil`, `and` chains) staying sound: a narrowing ends when the variable
    may have become nil again. Covers reassignment (in the block, in a branch,
-   in a loop body), closures that write or read a narrowed local, shadowing,
+   in a loop body, in a block that is retried), closures that write or read a narrowed local, shadowing,
    and fields, which a nil check never narrows."
   (:require [clojure.test :refer [deftest is testing]]
             [nex.parser :as p]
@@ -117,6 +117,44 @@ end"))))
  if x /= nil then
   from until i > 1 do result := x.fetch x := maybe() i := i + 1 end
  end
+end"))))
+
+;; ---------------------------------------------------------------------------
+;; retry
+;; ---------------------------------------------------------------------------
+
+(defn- retried
+  "A nil check of d around a block with BODY and RESCUE."
+  [body rescue]
+  (str "if d /= nil then\n do\n" body "\n rescue\n" rescue "\n end\nend"))
+
+(deftest retried-block-reassigning-narrowed-local-rejected
+  (testing "`retry` runs the body again, after its own assignments"
+    (is (rejects-call-on-detachable? (retried "print(d.fetch)\nd := nil\nraise \"x\"" "retry"))))
+  (testing "and after the rescue's"
+    (is (rejects-call-on-detachable? (retried "print(d.fetch)\nraise \"x\"" "d := nil\nretry"))))
+  (testing "a conditional retry is still a retry"
+    (is (rejects-call-on-detachable? (retried "print(d.fetch)\nd := nil\nraise \"x\""
+                                              "if c then retry end"))))
+  (testing "in a block in the rescue's own body"
+    (is (rejects-call-on-detachable? (retried "print(d.fetch)\nd := nil\nraise \"x\""
+                                              "do\nretry\nrescue\nprint(1)\nend")))))
+
+(deftest block-not-retried-keeps-narrowing
+  (testing "without a retry the body runs once"
+    (is (accepts? (retried "print(d.fetch)\nd := nil" "print(\"failed\")"))))
+  (testing "a retry of a block nested in the rescue does not run this body again"
+    (is (accepts? (retried "print(d.fetch)\nd := nil"
+                           "do\nprint(1)\nrescue\nretry\nend"))))
+  (testing "nothing in the block assigns d"
+    (is (accepts? (retried "print(d.fetch)\nraise \"x\"" "retry"))))
+  (testing "a nil check in the body is made again each time"
+    (is (accepts? "do
+ if d /= nil then print(d.fetch) end
+ d := nil
+ raise \"x\"
+rescue
+ retry
 end"))))
 
 ;; ---------------------------------------------------------------------------

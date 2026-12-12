@@ -16,12 +16,13 @@
   (:import [clj_antlr ParseError]))
 
 (defn- type-check-ast!
-  [source-id ast max-errors]
+  [source-id ast {:keys [max-errors skip-contracts?]}]
   ;; The compiler's merge (which also re-runs the cross-file refinement
   ;; passes), so that what is checked here is exactly what is compiled.
   (let [module-ast (jvm-file/augment-ast-with-interns source-id ast)
         result (tc/type-check module-ast (cond-> {:strict-undefined-targets? true
-                                                  :reject-discarded-top-level? true}
+                                                  :reject-discarded-top-level? true
+                                                  :skip-contracts? skip-contracts?}
                                            max-errors (assoc :max-errors max-errors)))]
     (doseq [w (:warnings result)]
       (binding [*out* *err*]
@@ -278,6 +279,8 @@
    it, :module-ast the program with its interned files merged in, as the type
    checker saw it and the compiler compiles it}. Throws on a parse or type
    error. {:max-errors n} caps how many type errors are reported;
+   {:skip-contracts? bool} says it will run with contract checks off, so a
+   call that breaks a precondition is not a type error;
    {:extra-source text} adds TEXT, Nex declarations, after the file's own
    (nex.check.compiled's wrapper functions)."
   [file-path opts]
@@ -287,7 +290,7 @@
         ;; `console` and `program` (see nex.predeclared), declared before
         ;; the program's first statement.
         ast (predeclared/add (parser/ast source))
-        {:keys [module-ast lambda-types refinement-sites]} (type-check-ast! source-id ast (:max-errors opts))]
+        {:keys [module-ast lambda-types refinement-sites]} (type-check-ast! source-id ast opts)]
     ;; The interpreter loads interned files itself, so it gets the program's
     ;; own AST (with its lambdas' inferred types and refinement-site checks,
     ;; the latter found by value in the merged program the checker saw),
