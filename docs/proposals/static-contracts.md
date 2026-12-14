@@ -1,9 +1,10 @@
 # Proposal: Checking and proving contracts
 
-Status: **draft**. Step 1, the check on constant arguments, is implemented
-(`src/nex/static_contracts.clj`), and so is the range evaluator of step 2
-(`src/nex/ranges.clj`), though nothing uses it yet. This proposal covers the
-steps after step 1.
+Status: **draft**. Steps 1 and 2 are implemented: the check on constant
+arguments (`src/nex/static_contracts.clj`), and the check with ranges, which
+uses the range evaluator (`src/nex/ranges.clj`) and facts that the type
+checker holds (`src/nex/typechecker.clj`). This proposal covers the steps
+after them.
 
 ## Summary
 
@@ -781,8 +782,8 @@ Each step can be merged on its own.
       condition over ranges, says whether evaluating it might raise, and
       narrows ranges by a condition, following
       [Where facts come from](#where-facts-come-from). The tests compare it
-      with trying every value. Nothing uses it yet.
-   2. *Facts in the type checker.* Facts in the type environment, from
+      with trying every value.
+   2. *Facts in the type checker.* Done. Facts in the type environment, from
       `require` and `if`, for `Integer` and `Boolean`, removed by the rules in
       [When a fact stops holding](#when-a-fact-stops-holding), and used by the
       check on calls.

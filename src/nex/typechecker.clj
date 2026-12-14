@@ -10,6 +10,7 @@
             [nex.redeclare :as redeclare]
             [nex.contracts :as contracts]
             [nex.static-contracts :as static-contracts]
+            [nex.ranges :as ranges]
             [nex.types.bootstrap :as bootstrap]
             [nex.types.builtins :as bi]
             [nex.refinements :as refs]))
@@ -78,6 +79,13 @@
     ;; constant against. Lives on the root env (env-lookup-refinement).
     :refinements (atom {})
     :non-nil-vars (atom #{})
+    ;; Facts (nex.ranges): {name -> range} for the Integer and Boolean locals
+    ;; this scope knows more about than their type says, from an `if` or a
+    ;; `require` (learn-facts!). Looked up, kept and dropped as the nil checks
+    ;; in :non-nil-vars are. :unreachable is set on the scope of a branch no
+    ;; state can enter, such as `if n > 5` inside `if n < 0`.
+    :facts (atom {})
+    :unreachable (atom false)
     ;; Names bound in this env's :vars that are fields of the enclosing class
     ;; (see bind-visible-class-fields!). A field is never narrowed by a nil
     ;; check: any call may reset it, so env-var-non-nil? ignores its marks.
@@ -604,10 +612,13 @@
 
 (defn- check-exclusive-branches!
   "Run BRANCHES (thunks checking the alternatives of an if or match) so that a
-   nil-check mark one branch kills does not vanish for its siblings, then
-   keep, in ENV's chain, only the marks that every path leaves standing."
+   nil-check mark or a fact one branch kills does not vanish for its
+   siblings, then keep, in ENV's chain, only the marks and facts that every
+   path leaves standing. A branch only removes them from ENV's chain: what it
+   learns, it learns in a scope of its own."
   [env branches]
-  (let [atoms (->> env (iterate :parent) (take-while some?) (keep :non-nil-vars) vec)
+  (let [chain (->> env (iterate :parent) (take-while some?))
+        atoms (vec (concat (keep :non-nil-vars chain) (keep :facts chain)))
         before (mapv deref atoms)
         afters (mapv (fn [branch]
                        (dorun (map reset! atoms before))
@@ -615,7 +626,12 @@
                        (mapv deref atoms))
                      branches)]
     (dorun (map-indexed (fn [i a]
-                          (reset! a (reduce set/intersection (before i) (map #(% i) afters))))
+                          (let [b (before i)
+                                as (map #(% i) afters)]
+                            (reset! a (if (set? b)
+                                        (reduce set/intersection b as)
+                                        (into {} (filter (fn [[k v]] (every? #(= v (get % k ::absent)) as)))
+                                              b)))))
                         atoms))))
 
 (defn env-add-across-cursor
@@ -2599,19 +2615,41 @@
       (let [msg (static-contracts/refinement-message type-name refinement value)]
         (throw (ex-info msg {:error (type-error msg)}))))))
 
+(declare range-env)
+
+(defn- argument-ranges
+  "{parameter name -> {:range r :node argument}} for each of PARAMS, of type
+   Integer or Boolean, whose argument in ARGS has a known range in ENV. nil
+   when no state reaches ENV."
+  [env params args]
+  (when-let [known (range-env env (mapcat static-contracts/names-read args))]
+    (into {}
+          (keep (fn [[{:keys [name type]} arg]]
+                  (when-let [kind ({"Integer" :int "Boolean" :bool} type)]
+                    (let [v (:value (ranges/evaluate known arg))]
+                      (when (and (map? v) (= kind (:kind v)))
+                        [name {:range v :node arg}])))))
+          (map vector params args))))
+
 (defn- check-constant-arguments!
-  "Reject a call of CALLEE (named so in the message) whose constant ARGS can
-   never satisfy its precondition ASSERTIONS, written against PARAMS, or the
-   refinement type of one of PARAMS. Only a routine whose precondition is
+  "Reject a call of CALLEE (named so in the message) whose ARGS can never
+   satisfy its precondition ASSERTIONS, written against PARAMS, either as
+   constants or with the ranges the facts here give them, or whose constant
+   ARGS can never satisfy the refinement type of one of PARAMS. Only a routine whose precondition is
    exactly its own `require` may be checked this way: a free function or a
    constructor. A method's precondition depends on the object's class at
    run time, since an override may accept more. The precondition is not
    checked under `--skip-contracts` (*skip-contracts?*)."
   [env callee assertions params args]
-  (when-let [broken (when-not *skip-contracts?*
-                      (static-contracts/broken-precondition assertions params args))]
-    (let [msg (static-contracts/precondition-message callee broken)]
-      (throw (ex-info msg {:error (type-error msg)}))))
+  (when-not *skip-contracts?*
+    (when-let [broken (static-contracts/broken-precondition assertions params args)]
+      (let [msg (static-contracts/precondition-message callee broken)]
+        (throw (ex-info msg {:error (type-error msg)}))))
+    ;; Then with what is known of the arguments' ranges here.
+    (when-let [broken (static-contracts/range-broken-precondition
+                       assertions (argument-ranges env params args))]
+      (let [msg (static-contracts/range-precondition-message callee broken)]
+        (throw (ex-info msg {:error (type-error msg)})))))
   (doseq [[{:keys [type]} arg] (map vector params args)]
     (check-constant-refinement! env type arg)))
 
@@ -3174,10 +3212,93 @@
          (filter #(and (= :convert (:type %))
                        (not (contains? guards (:var-name %))))))))
 
+;; ---------------------------------------------------------------------------
+;; Facts: the range of values an Integer or Boolean local may have at a point
+;; of the program (nex.ranges, docs/proposals/static-contracts.md). They come
+;; from the condition of an `if`, `elseif` or `when`, the left side of an
+;; `and` or `implies`, and a routine's `require`. A fact stops holding when
+;; its variable is assigned, and is never used for a field, for a local a
+;; closure assigns, or inside a closure or `spawn` body: the rules are those
+;; of the nil checks above, and each is applied where theirs is.
+
+(defn- fact-kind
+  "The kind of range NAME can have facts of, as ENV sees it: :int for an
+   Integer local or parameter, :bool for a Boolean one, else nil."
+  [env name]
+  (when (and (string? name)
+             (not (field-var? env name))
+             (not (closure-assigned? env name)))
+    (let [t (env-lookup-var env name)]
+      (when (or (string? t) (map? t))
+        (case (expand-type-aliases env t)
+          "Integer" :int
+          "Boolean" :bool
+          nil)))))
+
+(defn- env-fact
+  "The range ENV knows NAME to be in, or nil when it knows nothing. A fact
+   counts up to the scope that binds NAME, as a nil-check mark does, and not
+   from outside a closure or spawn body."
+  [env name]
+  (loop [e env]
+    (when e
+      (let [facts (some-> (:facts e) deref)]
+        (cond
+          (contains? facts name) (get facts name)
+          (contains? @(:vars e) name) nil
+          (some? (some-> (:narrowing-barrier e) deref)) nil
+          :else (recur (:parent e)))))))
+
+(defn- env-unreachable?
+  "Whether ENV is in a branch no state can enter (learn-facts!)."
+  [env]
+  (loop [e env]
+    (cond
+      (nil? e) false
+      (some-> (:unreachable e) deref) true
+      (some? (some-> (:narrowing-barrier e) deref)) false
+      :else (recur (:parent e)))))
+
+(defn- env-kill-facts!
+  "Forget every fact about VAR-NAME, in ENV and every enclosing scope up to
+   the one binding it, as env-kill-non-nil! does for a nil check."
+  [env var-name]
+  (loop [e env]
+    (when e
+      (some-> (:facts e) (swap! dissoc var-name))
+      (when-not (contains? @(:vars e) var-name)
+        (recur (:parent e))))))
+
+(defn- range-env
+  "The ranges of NAMES in ENV, for nex.ranges: each one that can have facts,
+   with its fact or else every value of its type. A name that cannot is
+   left out, and so is unknown. nil when no state reaches ENV."
+  [env names]
+  (when-not (env-unreachable? env)
+    (into {}
+          (keep (fn [n]
+                  (when-let [kind (fact-kind env n)]
+                    [n (or (env-fact env n)
+                           (if (= kind :int) ranges/any-integer ranges/any-boolean))])))
+          names)))
+
+(defn- learn-facts!
+  "Record in ENV what is known where CONDITION gave POLARITY (true or false):
+   the range of each local it narrows, or that no state gets there."
+  [env condition polarity]
+  (when-let [known (range-env env (static-contracts/names-read condition))]
+    (if-let [narrowed (ranges/assume known condition polarity)]
+      (doseq [[n r] narrowed
+              :when (not= r (get known n))]
+        (swap! (:facts env) assoc n r))
+      (reset! (:unreachable env) true))))
+
 (defn- apply-condition-branch-refinement!
   [env condition branch]
   (doseq [{:keys [var-name target-type]} (nested-convert-nodes condition)]
     (env-add-var env var-name (detachable-version target-type)))
+  (when (#{:then :else} branch)
+    (learn-facts! env condition (= branch :then)))
   (case branch
     :then
     (do
@@ -6477,6 +6598,9 @@
     (when (and (detachable-type? (normalize-type var-type))
                (or (= val-type "Nil") (detachable-type? (normalize-type val-type))))
       (env-kill-non-nil! env target))
+    ;; Any assignment undoes what was known of the variable's range.
+    (when (string? target)
+      (env-kill-facts! env target))
     (when (= target "result")
       (maybe-update-spawn-result! env val-type))))
 
@@ -6701,9 +6825,10 @@
     ;; After NAME is bound, so the code after a rejected `let` still sees it.
     (when-not (#{"result" "Result"} name)
       (check-constant-refinement! env var-type value))
-    ;; A mark already in this env for NAME was about the variable this one
-    ;; shadows.
+    ;; A mark or a fact already in this env for NAME was about the variable
+    ;; this one shadows.
     (swap! (:non-nil-vars env) disj name)
+    (swap! (:facts env) dissoc name)
     (when (and synthetic
                (string? name)
                (str/starts-with? name "__across_c_")
@@ -6787,10 +6912,12 @@
   [env {:keys [init until variant invariant body] :as stmt}]
   (let [loop-env (make-type-env env)]
     (doseq [s init] (check-statement loop-env s))
-    ;; The body runs again after its own assignments, so a nil check from
-    ;; before the loop no longer holds for anything the body assigns.
+    ;; The body runs again after its own assignments, so a nil check or a
+    ;; fact from before the loop no longer holds for anything the body
+    ;; assigns.
     (doseq [n (:all (assigned-names-in body))]
-      (env-kill-non-nil! loop-env n))
+      (env-kill-non-nil! loop-env n)
+      (env-kill-facts! loop-env n))
     (when until
       (let [cond-type (check-expression loop-env until)]
         (when-not (or (= cond-type "Boolean") (= cond-type "Void"))
@@ -7276,16 +7403,19 @@
 
 (declare collect-illegal-retry)
 
-(defn- kill-retried-non-nil!
+(defn- kill-retried-narrowing!
   "Forget, before BODY is checked, that any name BODY or its RESCUE assigns is
-   non-nil, when RESCUE can `retry` BODY. BODY then runs again after those
-   assignments, as a loop's does (see check-loop), so a nil check from before
-   it no longer holds. A `retry` in a block nested in RESCUE that has a rescue
-   of its own retries that block instead."
+   non-nil, and every fact about it, when RESCUE can `retry` BODY. BODY then
+   runs again after those assignments, as a loop's does (see check-loop), so
+   a nil check or a fact from before it no longer holds: for a routine's own
+   body, not even one from its `require`, which is not checked again. A
+   `retry` in a block nested in RESCUE that has a rescue of its own retries
+   that block instead."
   [env body rescue]
   (when (seq (collect-illegal-retry rescue false))
     (doseq [n (:all (assigned-names-in [body rescue]))]
-      (env-kill-non-nil! env n))))
+      (env-kill-non-nil! env n)
+      (env-kill-facts! env n))))
 
 (defn check-statement
   "Check a statement"
@@ -7310,7 +7440,7 @@
           :loop (check-loop env stmt)
           :select (check-select env stmt)
           :scoped-block (do
-                          (kill-retried-non-nil! env (:body stmt) (:rescue stmt))
+                          (kill-retried-narrowing! env (:body stmt) (:rescue stmt))
                           (let [block-env (make-type-env env)]
                             (doseq [s (:body stmt)] (check-statement block-env s)))
                           (when-let [rescue (:rescue stmt)]
@@ -7984,6 +8114,14 @@
           (throw (ex-info (str "Precondition must be Boolean in " routine)
                           {:error (type-error
                                    (str "Precondition must be Boolean, got " cond-type))})))))
+    ;; The body starts with its precondition true, when that precondition
+    ;; is this `require` (::require-gives-facts?, from check-class-sections!).
+    (when (::require-gives-facts? method)
+      (doseq [assertion require
+              :when assertion]
+        (learn-facts! method-env (:condition assertion) true)))
+    (when rescue
+      (kill-retried-narrowing! method-env body rescue))
 
     ;; A deferred routine has no body: only its signature and the contract
     ;; its implementations inherit are checked.
@@ -8062,6 +8200,13 @@
             (throw (ex-info (str "Precondition must be Boolean in constructor " name)
                             {:error (type-error
                                      (str "Precondition must be Boolean, got " cond-type))}))))))
+    ;; A constructor checks its own `require` only, none inherited, so the
+    ;; body starts with it true.
+    (doseq [assertion require
+            :when assertion]
+      (learn-facts! ctor-env (:condition assertion) true))
+    (when rescue
+      (kill-retried-narrowing! ctor-env body rescue))
 
     ;; Check body
     (check-missing-call-parens! ctor-env body)
@@ -9092,6 +9237,38 @@
         (f)))
     (f)))
 
+(defn- ancestor-declares-routine?
+  "Whether a class among PARENTS or their ancestors declares a routine named
+   ROUTINE-NAME, with any number of parameters. A class that cannot be looked
+   up is taken to declare it."
+  [env parents routine-name]
+  (loop [queue (mapv :parent parents)
+         seen #{}]
+    (if (empty? queue)
+      false
+      (let [cn (first queue)
+            queue (subvec queue 1)]
+        (if (contains? seen cn)
+          (recur queue seen)
+          (let [class-def (when (string? cn) (env-lookup-class env cn))]
+            (cond
+              (nil? class-def) true
+              (some #(and (= :method (:type %)) (= routine-name (:name %)))
+                    (feature-members class-def)) true
+              :else (recur (into queue (map :parent (:parents class-def)))
+                           (conj seen cn)))))))))
+
+(defn- require-gives-facts?
+  "Whether routine MEMBER of a class with PARENTS starts its body with its
+   own `require` true. A free function's does. A method that redefines an
+   ancestor's may be entered when any ancestor's precondition holds, so its
+   own may be false there (docs/proposals/static-contracts.md). A closure's
+   is left out."
+  [env parents member]
+  (boolean (or (:function-name member)
+               (and (not (:closure? member))
+                    (not (ancestor-declares-routine? env parents (:name member)))))))
+
 (defn- check-class-sections!
   "Check each feature/constructor section: override conformance and bodies for
    methods, type annotations for non-constant fields, and every constructor."
@@ -9121,7 +9298,10 @@
                     (when-not (:function-name member)
                       (check-override-conformance class-env name parents member)
                       (check-override-contracts env name parents member))))
-                (check-method class-env name member))))
+                (check-method class-env name
+                              (cond-> member
+                                (require-gives-facts? env parents member)
+                                (assoc ::require-gives-facts? true))))))
           (= (:type member) :field)
           (when-not (:constant? member)
             (recovering
