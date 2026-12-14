@@ -3,8 +3,9 @@
 Status: **draft**. Steps 1 and 2 are implemented: the check on constant
 arguments (`src/nex/static_contracts.clj`), and the check with ranges, which
 uses the range evaluator (`src/nex/ranges.clj`) and facts that the type
-checker holds (`src/nex/typechecker.clj`). This proposal covers the steps
-after them.
+checker holds (`src/nex/typechecker.clj`). The first part of step 3 is too:
+`nex verify` for calls (`src/nex/verify.clj`), with the facts of step 2.
+This proposal covers the steps after them.
 
 ## Summary
 
@@ -788,8 +789,16 @@ Each step can be merged on its own.
       `require` and `if`, for `Integer` and `Boolean`, removed by the rules in
       [When a fact stops holding](#when-a-fact-stops-holding), and used by the
       check on calls.
-3. **`nex verify` for calls**, with the extra facts listed above. It is built
-   on obligations, with ranges as the only prover.
+3. **`nex verify` for calls.** In two parts:
+   1. *The command, its report and the obligations.* Done. The type checker
+      records each call of a routine with a precondition in the file, with
+      the ranges its facts give the arguments (`record-call-site!`). Each
+      clause becomes an obligation, proved by ranges, the only prover so far
+      (`src/nex/verify.clj`). Method calls are checked against the contract
+      of the declared class, or, for a redefinition with no `require`, the
+      one it inherits. Calls through `super` are not checked yet.
+   2. *The extra facts listed above.* Each turns some of the unknown calls
+      of the first part into proofs.
 4. **Strings in ranges:** constants first, then lengths and emptiness.
 5. **Z3 as the second prover**, for the same obligations, and the installers
    and `nex verify` getting Z3. This settles how Z3 is installed, run and

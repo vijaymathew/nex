@@ -1,0 +1,128 @@
+# Verifying Calls
+
+```text
+nex verify FILE [options]
+```
+
+**Experimental.** This is the first part of the work described in
+[Static contracts](../proposals/static-contracts.md). What it can prove will
+grow, and its report may change.
+
+Shows which calls in `FILE` meet their callee's precondition for every
+input, without running the program. Where [`nex check`](check.md) runs the
+code to look for a failing example, `nex verify` reads it and shows that
+there is none.
+
+```nex
+function percent(part, whole: Integer): Integer
+require
+  whole_positive: whole > 0
+do
+  result := part * 100 / whole
+end
+
+function pick(items: Array[Integer], i: Integer): Integer
+require
+  in_range: i < items.length
+do
+  result := items.get(i)
+end
+
+function report(items: Array[Integer], total, count, i: Integer)
+do
+  print(percent(total, count))
+  if count > 0 then
+    print(percent(total, count))
+  end
+  print(pick(items, i))
+end
+```
+
+```text
+$ nex verify report.nex
+report.nex: 3 calls with preconditions
+  proved   1
+  unknown  2
+
+  line 17   percent(total, count)  whole_positive: whole > 0
+            whole is count, which can be any Integer here
+
+  line 21   pick(items, i)         in_range: i < items.length
+            not a condition nex verify understands: `items.length`
+
+A proof assumes that the routine making the call was itself called with
+its precondition met. That is checked when the program runs, but not
+under --skip-contracts.
+```
+
+## What it proves
+
+Each call of a routine with a `require` is checked against it. A call is:
+
+- **proved** when every clause of the precondition holds for every value
+  its arguments may have there;
+- **failed** when one clause holds for none of them, so the call always
+  fails;
+- **unknown** otherwise. Each clause not proved is listed, with the reason.
+
+What is known of an argument comes from the code around the call, as for
+the compile-time check on calls: the routine's own `require`, and the
+conditions of `if`, `elseif` and `when`, and the left side of `and` and
+`implies`. So far only `Integer` and `Boolean` arguments are followed.
+
+In the example above, the second call to `percent` is proved, since
+`count` is 1 or more inside the `if`.
+
+A call no state can reach, such as one inside `if n > 10 and n < 5`, is
+proved, and `--all` shows it as never reached.
+
+## Why a call is unknown
+
+The reason says what to do next:
+
+- *whole is count, which can be any Integer here*: nothing here says enough
+  about the argument. A `require` or an `if` that does would prove the call.
+- *not a condition nex verify understands*: the precondition uses something
+  `nex verify` cannot follow yet, such as a feature call or a string. The
+  part it names is what it would need to learn.
+- *x is a Real, which nex verify does not follow yet*: the condition reads a
+  parameter whose type is not `Integer` or `Boolean`.
+
+## Method calls
+
+A method call is checked against the precondition of the class it is
+called through, its declared type. A redefinition with no `require` keeps
+the one it inherits, and that one is used. An override can only accept
+more, so a call that meets the declared class's precondition is safe for
+every descendant.
+
+For the same reason a method call is never reported as failed. When the
+declared class's precondition can never hold, the call is unknown: it
+works only if the object's class accepts more.
+
+## What is not verified
+
+- Calls in files that `FILE` interns. Verify those files on their own.
+- Calls through `super`, and calls of a function held in a variable.
+- A routine's body against its own postcondition. That is the next part of
+  the work.
+
+A call of a free function or a constructor that the compiler can already
+show always fails is a type error, so `FILE` does not type-check and is
+not verified.
+
+## Options
+
+| Option | Meaning |
+|---|---|
+| `--all` | List the proved calls too |
+| `--strict` | Exit with status 1 when a call is not proved |
+| `--help` | Show the options |
+
+`--classpath ENTRIES` works as for [`nex FILE`](run.md).
+
+## Exit status
+
+- 0: no call failed. Unknown calls do not count, unless `--strict` is given.
+- 1: a call failed, or, with `--strict`, a call is unknown.
+- 2: `FILE` could not be verified: a syntax or type error.

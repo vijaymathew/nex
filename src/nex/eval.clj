@@ -16,13 +16,14 @@
   (:import [clj_antlr ParseError]))
 
 (defn- type-check-ast!
-  [source-id ast {:keys [max-errors skip-contracts?]}]
+  [source-id ast {:keys [max-errors skip-contracts? call-sites?]}]
   ;; The compiler's merge (which also re-runs the cross-file refinement
   ;; passes), so that what is checked here is exactly what is compiled.
   (let [module-ast (jvm-file/augment-ast-with-interns source-id ast)
         result (tc/type-check module-ast (cond-> {:strict-undefined-targets? true
                                                   :reject-discarded-top-level? true
-                                                  :skip-contracts? skip-contracts?}
+                                                  :skip-contracts? skip-contracts?
+                                                  :call-sites? call-sites?}
                                            max-errors (assoc :max-errors max-errors)))]
     (doseq [w (:warnings result)]
       (binding [*out* *err*]
@@ -45,7 +46,8 @@
                                                    (:refinement-sites result))
                      (tc/apply-inferred-lambda-types (:lambda-types result)))
      :lambda-types (:lambda-types result)
-     :refinement-sites (:refinement-sites result)}))
+     :refinement-sites (:refinement-sites result)
+     :call-sites (:call-sites result)}))
 
 (defn- run-interpreted
   [source-id ast program-args skip-contracts?]
@@ -282,7 +284,8 @@
    {:skip-contracts? bool} says it will run with contract checks off, so a
    call that breaks a precondition is not a type error;
    {:extra-source text} adds TEXT, Nex declarations, after the file's own
-   (nex.check.compiled's wrapper functions)."
+   (nex.check.compiled's wrapper functions); {:call-sites? true} also gives
+   :call-sites, the calls `nex verify` checks (nex.typechecker/type-check)."
   [file-path opts]
   (let [source-id (.getCanonicalPath (io/file file-path))
         source (cond-> (slurp source-id)
@@ -290,7 +293,7 @@
         ;; `console` and `program` (see nex.predeclared), declared before
         ;; the program's first statement.
         ast (predeclared/add (parser/ast source))
-        {:keys [module-ast lambda-types refinement-sites]} (type-check-ast! source-id ast opts)]
+        {:keys [module-ast lambda-types refinement-sites call-sites]} (type-check-ast! source-id ast opts)]
     ;; The interpreter loads interned files itself, so it gets the program's
     ;; own AST (with its lambdas' inferred types and refinement-site checks,
     ;; the latter found by value in the merged program the checker saw),
@@ -301,7 +304,8 @@
               (with-generated-checks module-ast)
               (extend/rewrite-checked-sites nil refinement-sites)
               (tc/apply-inferred-lambda-types lambda-types))
-     :module-ast module-ast}))
+     :module-ast module-ast
+     :call-sites call-sites}))
 
 (defn eval-file
   "Parse and evaluate a Nex file. opts: {:interpret? bool} to force the

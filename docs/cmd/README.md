@@ -11,6 +11,7 @@ language's built-in classes and functions are in the
 - [The REPL](repl.md): `nex`, `nex repl`
 - [Compiling](compile.md): `nex compile jvm`
 - [Testing Against Contracts](check.md): `nex check`
+- [Verifying Calls](verify.md): `nex verify` (experimental)
 - [Formatting](format.md): `nex format`
 - [Generating Documentation](doc.md): `nex doc`
 - [Evaluating a Snippet](eval.md): `nex eval`
@@ -25,6 +26,7 @@ nex                                   Start the REPL
 nex FILE [options] [program-args]     Run a program
 nex compile jvm FILE [output-dir]     Compile a program to a JAR
 nex check FILE [options]              Test a file's classes against their contracts
+nex verify FILE [options]             Show which calls meet their preconditions
 nex format FILE|DIR                   Format source files in place
 nex doc FILE|DIR [output]             Generate Markdown documentation
 nex eval CODE                         Run a snippet of Nex code
