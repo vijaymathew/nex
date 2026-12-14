@@ -4,7 +4,8 @@ Status: **draft**. Steps 1 and 2 are implemented: the check on constant
 arguments (`src/nex/static_contracts.clj`), and the check with ranges, which
 uses the range evaluator (`src/nex/ranges.clj`) and facts that the type
 checker holds (`src/nex/typechecker.clj`). So is step 3: `nex verify` for
-calls (`src/nex/verify.clj`), with the extra facts proofs need. This
+calls (`src/nex/verify.clj`), with the extra facts proofs need, and the
+first part of step 4, value [known conditions](#known-conditions). This
 proposal covers the steps after them.
 
 ## Summary
@@ -961,7 +962,17 @@ Each step can be merged on its own.
 4. **[Known conditions](#known-conditions)**, for `nex verify` only. In three
    parts:
    1. *Value conditions*, with the analysis of which functions are pure.
-      Measure how many calls they prove.
+      Measure how many calls they prove. Done. The type checker notes, while
+      it checks each free function, what may make it answer differently
+      (`*purity*`), and keeps the known conditions of each scope beside its
+      facts; `nex verify` works out which functions are pure. Across
+      `examples/` and `lib/`, proved calls went from 157 to 333, of about
+      1,600. Of the clauses still unknown, 180 are value conditions that
+      nothing at the call shows, most of them in the spreadsheet example:
+      they would need a callee's `ensure` (`references(f.expr)` gives only
+      cell names) or an earlier clause of the same `ensure`. Only 8 are
+      stopped by a function that is not pure, 7 of them because it calls a
+      method of `Regex`, a class in `lib/text`.
    2. *State conditions*, with the analysis of which routines change
       nothing.
    3. *Errors.* Decide, from what the first two find in `examples/`, whether

@@ -15,7 +15,7 @@
   [code]
   (let [r (tc/type-check (p/ast code) {:call-sites? true})]
     (is (:success r) (str (mapv tc/format-type-error (:errors r))))
-    (verify/verify-call-sites (:call-sites r))))
+    (verify/verify-call-sites (:call-sites r) (:purity r))))
 
 (defn- results [code] (mapv :result (verified code)))
 
@@ -435,3 +435,288 @@ print(f())")))))
 print(percent(total, d))")]
       (is (empty? (:errors (tc/type-check (p/ast code)))))
       (is (= [:failed] (results code))))))
+
+;; ---------------------------------------------------------------------------
+;; Known conditions (step 4.1): a condition the code already checked proves a
+;; precondition that is the same condition.
+
+(def ^:private shout
+  "function is_word(s: String): Boolean
+  do
+    result := s.length > 0
+  end
+
+  function shout(s: String): String
+  require
+    word: is_word(s)
+  do
+    result := s.to_upper
+  end
+")
+
+(defn- with-shout
+  "CODE as the body of `speak(name: String, k: Integer)`, with shout."
+  [code]
+  (str shout "
+function speak(name: String, k: Integer)
+do
+" code "
+end
+"))
+
+(deftest a-known-condition-proves-a-call
+  (testing "an if"
+    (is (= [:proved] (results (with-shout "if is_word(name) then print(shout(name)) end")))))
+  (testing "one side of an and"
+    (is (= [:proved] (results (with-shout "if k > 0 and is_word(name) then print(shout(name)) end")))))
+  (testing "the else of its opposite"
+    (is (= [:proved] (results (with-shout "if not is_word(name) then print(0) else print(shout(name)) end")))))
+  (testing "the code after a guard"
+    (is (= [:proved] (results (with-shout "if not is_word(name) then raise \"no\" end\nprint(shout(name))")))))
+  (testing "a loop's until, after the loop"
+    (is (= [:proved] (results (with-shout "from until is_word(name) do name := name + \"a\" end\nprint(shout(name))")))))
+  (testing "in a loop, when the loop does not assign it"
+    (is (= [:proved] (results (with-shout "if is_word(name) then across [1, 2] as i do print(shout(name)) end end")))))
+  (testing "the caller's own require"
+    (is (= [:proved] (results (str shout "
+function relay(s: String): String
+require
+  word: is_word(s)
+do
+  result := shout(s)
+end
+")))))
+  (testing "a constant argument"
+    (is (= [:proved] (results (with-shout "let w := \"hi\"\nif is_word(\"hi\") then print(shout(\"hi\")) end")))))
+  (testing "in one branch, though another assigns a name it reads"
+    (is (= [:proved] (results (with-shout "if is_word(name) then\nif k > 0 then\nname := \"\"\nelse\nprint(shout(name))\nend\nend")))))
+  (testing "a comparison written the other way round"
+    (is (= [:proved] (results (str shout "
+function long(s: String)
+require
+  long_enough: s.length > 3
+do
+  print(s)
+end
+
+function speak(name: String)
+do
+  if 3 < name.length then long(name) end
+end
+")))))
+  (testing "a method call, read in the caller's terms"
+    (is (= [:proved] (results (str shout "
+class Box
+  feature
+    put(s: String)
+      require
+        word: is_word(s)
+      do
+        print(s)
+      end
+end
+
+function speak(name: String, b: Box)
+do
+  if is_word(name) then b.put(name) end
+end
+"))))))
+
+(deftest a-known-condition-stops-holding
+  (testing "where a name it reads is assigned"
+    (is (= [:unknown] (results (with-shout "if is_word(name) then\nname := name + \"!\"\nprint(shout(name))\nend")))))
+  (testing "in a loop that assigns a name it reads"
+    (is (= [:unknown] (results (with-shout "if is_word(name) then\nfrom let i := 0 until i > 2 do\nprint(shout(name))\nname := \"\"\ni := i + 1\nend\nend")))))
+  (testing "after an if, unless every branch keeps it"
+    (is (= [:unknown] (results (with-shout "if is_word(name) then\nname := \"x\"\nend\nprint(shout(name))")))))
+  (testing "on retry, when the rescue assigns a name it reads"
+    (is (= [:unknown] (results (str shout "
+function speak(name: String)
+do
+  if is_word(name) then name := \"x\" end
+  print(shout(name))
+rescue
+  name := \"\"
+  retry
+end
+")))))
+  (testing "inside a closure"
+    (is (= [:unknown] (results (with-shout "if is_word(name) then\nlet f := fn (): String do result := shout(name) end\nprint(f())\nend")))))
+  (testing "for a name a closure assigns"
+    (is (= [:unknown] (results (with-shout "if is_word(name) then\nlet g := fn () do name := \"\" end\ng()\nprint(shout(name))\nend")))))
+  (testing "for a name bound anew"
+    (is (= [:unknown] (results (with-shout "if is_word(name) then\nlet name := \"\"\nprint(shout(name))\nend")))))
+  (testing "for a name bound anew in a nested scope"
+    (is (= [:unknown] (results (with-shout "if is_word(name) then\nif k > 0 then\nlet name := \"\"\nprint(shout(name))\nend\nend")))))
+  (testing "for a name a closure written earlier assigns"
+    (is (= [:unknown] (results (with-shout "let g := fn () do name := \"\" end\nif is_word(name) then\ng()\nprint(shout(name))\nend")))))
+  (testing "only one side of an or"
+    (is (= [:unknown] (results (with-shout "if is_word(name) or k > 0 then print(shout(name)) end"))))))
+
+(deftest only-value-conditions-are-known
+  (testing "a field"
+    (is (= [:unknown] (results (str shout "
+class Holder
+  create
+    make(n: String) do name := n end
+  feature
+    name: String
+    speak
+      do
+        if is_word(name) then print(shout(name)) end
+      end
+end
+")))))
+  (testing "a method of the callee's own class of the same name"
+    (is (= [:unknown] (results (str shout "
+class Box
+  feature
+    is_word(s: String): Boolean do result := s = \"box\" end
+    put(s: String)
+      require
+        word: is_word(s)
+      do
+        print(s)
+      end
+end
+
+function speak(name: String, b: Box)
+do
+  if is_word(name) then b.put(name) end
+end
+")))))
+  (testing "a method of the caller's own class of the same name"
+    (is (= [:unknown] (results (str shout "
+class Speaker
+  feature
+    is_word(s: String): Boolean do result := true end
+    speak(name: String)
+      do
+        if is_word(name) then print(shout(name)) end
+      end
+end
+"))))))
+
+(defn- impure-reason
+  "The reason the one call of CODE is not proved."
+  [code]
+  (let [[c] (verified code)]
+    (is (= :unknown (:result c)))
+    (verify/reason-text (first (:clauses c)))))
+
+(defn- checked-with
+  "`shout` and `speak`, with IS-WORD as the body of is_word, and PRELUDE
+   before them."
+  [prelude is-word]
+  (str prelude "
+function is_word(s: String): Boolean
+do
+" is-word "
+end
+
+function shout(s: String): String
+require
+  word: is_word(s)
+do
+  result := s.to_upper
+end
+
+function speak(name: String)
+do
+  if is_word(name) then print(shout(name)) end
+end
+"))
+
+(deftest a-function-that-may-answer-differently-proves-nothing
+  (testing "it reads a top-level variable"
+    (is (re-find #"is_word may not give the same answer twice: it reads the top-level variable limit"
+                 (impure-reason (checked-with "let limit := 3" "result := s.length < limit")))))
+  (testing "it calls a function that does"
+    (is (re-find #"it calls too_long, which reads the top-level variable limit"
+                 (impure-reason (checked-with "let limit := 3
+function too_long(s: String): Boolean do result := s.length >= limit end"
+                                              "result := not too_long(s)")))))
+  (testing "it calls a function value"
+    (is (re-find #"calls the function value"
+                 (impure-reason (checked-with "" "let f := fn (t: String): Boolean do result := t.length > 0 end\nresult := f(s)")))))
+  (testing "it makes an object of a class"
+    (is (re-find #"it creates a Checker"
+                 (impure-reason (checked-with "class Checker
+  feature
+    ok(t: String): Boolean do result := true end
+end" "let c: Checker := create Checker\nresult := s.length > 0")))))
+  (testing "it calls a routine of a class"
+    (is (re-find #"calls check, which calls ok on a Checker"
+                 (impure-reason (checked-with "class Checker
+  feature
+    ok(t: String): Boolean do result := true end
+end
+function check(c: Checker, t: String): Boolean do result := c.ok(t) end
+function make_checker(): Checker do result := create Checker end"
+                                              "result := s.length > 0 and check(make_checker(), s)")))))
+  (testing "it reaches outside the program"
+    (is (re-find #"calls random_real"
+                 (impure-reason (checked-with "" "result := random_real() < 0.5")))))
+  (testing "it calls a feature that extends a built-in type"
+    (is (re-find #"calls is_short, which extends String"
+                 (impure-reason (checked-with "let limit := 3
+
+extend String
+  feature
+    is_short: Boolean
+      do
+        result := this.length < limit
+      end
+end" "result := s.is_short")))))
+  (testing "it calls Java"
+    (is (re-find #"uses with"
+                 (impure-reason (checked-with "" "with \"java\" do\nlet n := 1\nend\nresult := s.length > 0")))))
+  (testing "it starts a task"
+    (is (re-find #"uses spawn"
+                 (impure-reason (checked-with "" "spawn do print(1) end\nresult := s.length > 0")))))
+  (testing "it uses spawn"
+    (is (re-find #"uses spawn"
+                 (impure-reason (checked-with "" "let t := spawn do result := 1 end\nresult := s.length > 0"))))))
+
+(deftest a-pure-function-may-use-what-it-makes
+  (is (= [:proved]
+         (results (checked-with "function count_a(s: String): Integer
+do
+  let seen: Array[Char] := []
+  across s.chars as c do
+    if c = #a then seen.add(c) end
+  end
+  result := seen.length
+end"
+                                "result := count_a(s) > 0 and s.to_upper.length > 0")))))
+
+(deftest a-known-condition-that-is-false
+  (testing "a function call fails"
+    (is (= [:failed] (results (with-shout "if not is_word(name) then print(shout(name)) end"))))
+    (is (= ["it can never hold: is_word(name) was checked and is false here"]
+           (reasons (with-shout "if not is_word(name) then print(shout(name)) end")))))
+  (testing "a method call is only unknown"
+    (is (= ["it never holds here (is_word(name) was checked and is false), so the call works only if the object's class accepts more"]
+           (reasons (str shout "
+class Box
+  feature
+    put(s: String)
+      require
+        word: is_word(s)
+      do
+        print(s)
+      end
+end
+
+function speak(name: String, b: Box)
+do
+  if not is_word(name) then b.put(name) end
+end
+")))))
+  (testing "nothing fails by a function that is not pure"
+    (is (= [:unknown] (results (str/replace (checked-with "let limit := 3" "result := s.length < limit")
+                                            "if is_word(name)" "if not is_word(name)"))))))
+
+(deftest the-reason-names-the-condition-not-shown
+  (is (= ["nothing here shows that is_word(name) holds; an `if` or a `require` that checks it would prove the call"]
+         (reasons (with-shout "print(shout(name))")))))

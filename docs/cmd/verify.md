@@ -77,11 +77,21 @@ What is known of an argument comes from the code around the call:
 - the value a `let` or an assignment gave a variable: after `let size :=
   10`, `size` is 10.
 
-All but the last are also what the compiler uses to reject a call that can
-never meet its precondition. A `let`'s value is not, so that a program can
-still put a bad value in a variable to show a precondition failing when it
-runs. `nex verify` reports such a call as failed. So far only `Integer` and
-`Boolean` values are followed.
+A condition the code has already checked is known too, when it reads only
+numbers, characters, Booleans and strings, through operators and pure
+functions: inside `if is_cell_name(name) then`, a call that requires
+`is_cell_name(name)` is proved. It stops being known where a variable it
+reads is assigned. A function is pure when it reads no top-level variable,
+calls no routine of a class, no feature added by `extend` and no function
+value it was given, does not
+start tasks or call Java, and calls only pure functions, so that it gives
+the same answer each time for the same values.
+
+The compiler uses the same facts to reject a call that can never meet its
+precondition, except for the last item, a `let`'s value, and for checked
+conditions. A `let`'s value is left out so that a program can still put a
+bad value in a variable to show a precondition failing when it runs. `nex verify` reports such a call as failed. So far the values of
+variables are followed only for `Integer` and `Boolean`.
 
 In the example above, the second call to `percent` is proved, since
 `count` is 1 or more inside the `if`.
@@ -100,6 +110,12 @@ The reason says what to do next:
   part it names is what it would need to learn.
 - *x is a Real, which nex verify does not follow yet*: the condition reads a
   parameter whose type is not `Integer` or `Boolean`.
+- *nothing here shows that is_cell_name(name) holds*: the condition is one
+  the code could check first. An `if` or a `require` that checks it would
+  prove the call.
+- *is_small may not give the same answer twice*: the code checked the
+  condition, but a function it calls is not pure, and the reason says why,
+  for example that it reads the top-level variable `limit`.
 
 ## Method calls
 

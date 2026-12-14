@@ -282,6 +282,34 @@
     (result (reduce join :none (map :value rs))
             (or (:raises? c) (some :raises? rs)))))
 
+(defn condition-key
+  "NODE as a key for *known*: without where it was written, a bare name
+   always as an identifier, and `a > b` as `b < a`, `not (a = b)` as
+   `a /= b`. Two conditions with one key are the same."
+  [node]
+  (cond
+    (map? node)
+    (let [n (into {} (remove (fn [[k _]] (or (= "dbg" (namespace k))
+                                              (#{:value-str :text :has-parens} k))))
+                  node)
+          n (update-vals n condition-key)]
+      (cond
+        (some? (bound-name node)) {:type :identifier :name (bound-name node)}
+        (and (= :binary (:type n)) (#{">" ">="} (:operator n)))
+        (assoc n :operator ({">" "<" ">=" "<="} (:operator n)) :left (:right n) :right (:left n))
+        (and (= :unary (:type n)) (= "not" (:operator n))
+             (= :binary (:type (:expr n))) (#{"=" "/="} (:operator (:expr n))))
+        (update (:expr n) :operator {"=" "/=" "/=" "="})
+        :else n))
+    (sequential? node) (mapv condition-key node)
+    :else node))
+
+(def ^:dynamic *known*
+  "nil, or {condition-key true-or-false}: conditions known to have that
+   value where the evaluation happens (docs/proposals/static-contracts.md,
+   Known conditions). evaluate gives such a condition its value."
+  nil)
+
 (defn evaluate
   "What NODE may evaluate to in ENV: {:value v :raises? r} (see above). In a
    nil ENV, which no state reaches, nothing is evaluated."
@@ -289,6 +317,8 @@
   (cond
     (nil? env) (result :none false)
     (not (map? node)) unknown
+    (and *known* (contains? *known* (condition-key node)))
+    (result (boolean-values [(get *known* (condition-key node))]) false)
     :else
     (case (:type node)
       :integer (let [v (:value node)]
