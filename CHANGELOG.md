@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **More broken calls are caught at compile time.** The check on a call that
+  can never meet its precondition now also uses what the code around it
+  guarantees, not only constants. Inside a routine that requires
+  `count <= 0`, or in the branch of `if count <= 0`, a call `percent(total,
+  count)` against `require whole_positive: whole > 0` reports `This call to
+  percent can never meet its precondition 'whole_positive' (whole > 0),
+  since whole is count, which is 0 or less here.` What is known comes from a
+  routine's `require` and from the conditions of `if`, `elseif` and `when`,
+  and the left side of `and` and `implies`, for `Integer` and `Boolean`
+  parameters and locals. It stops holding where the variable is assigned,
+  in a loop or a block that can be retried that assigns it, and inside a
+  closure or `spawn` body. It is never used for a field, or for a variable a
+  closure assigns. A method's `require` is used only when the method
+  redefines none of an ancestor's, since an override may be entered when an
+  ancestor's precondition holds. A `let`'s value is not used, so
+  `let d := 0` followed by `percent(10, d)` still runs and fails there. As
+  before, only calls of free functions and constructors are checked, and
+  nothing is rejected under `--skip-contracts`.
+
 - **A variable shared with a closure is shared wherever it is declared.** When
   a closure or a `spawn` body used a variable that was also assigned, the
   compiled backend shared it only if it was a `let` directly in a routine or a

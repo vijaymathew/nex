@@ -227,3 +227,134 @@ print(half(0))")
       (is (not (:success (tc/type-check (p/ast (str quantity code))
                                         {:skip-contracts? true})))
           code))))
+
+;; ---------------------------------------------------------------------------
+;; Step 2: arguments whose range the facts here give (nex.ranges)
+;;
+;; Most of these show that a program that works is NOT rejected: a fact used
+;; after it stopped holding would reject one.
+
+(def ^:private percent
+  "function percent(part, whole: Integer): Integer
+  require
+    whole_positive: whole > 0
+  do
+    result := part * 100 / whole
+  end
+")
+
+(defn- rejected?
+  "Whether CODE, after `percent`, is rejected, and for a precondition."
+  [code]
+  (let [errors (type-check-errors (str percent code))]
+    (and (seq errors) (every? #(str/includes? % "can never meet its precondition") errors))))
+(defn- accepted? [code] (type-checks? (str percent code)))
+
+(deftest a-require-gives-facts
+  (is (= ["This call to percent can never meet its precondition `whole_positive` (whole > 0), since whole is count, which is 0 or less here. The call would always fail."]
+         (type-check-errors (str percent "function report(total, count: Integer)
+  require
+    empty: count <= 0
+  do
+    print(percent(total, count))
+  end"))))
+  (testing "an argument may be an expression"
+    (is (some #(str/includes? % "since whole is count - 1, which is -1 or less here")
+              (type-check-errors (str percent "function f(count: Integer) require none: count <= 0 do print(percent(1, count - 1)) end")))))
+  (testing "a constructor's"
+    (is (rejected? "class S create make(n: Integer) require neg: n < 0 do print(percent(1, n)) end end")))
+  (testing "a method's that redefines nothing"
+    (is (rejected? "class A feature f(n: Integer) require neg: n < 0 do print(percent(1, n)) end end")))
+  (testing "a fact survives an `if` that does not assign the variable"
+    (is (rejected? "function f(n: Integer) require neg: n <= 0 do if n = -1 then print(1) end print(percent(1, n)) end"))))
+
+(deftest a-redefined-method-gives-no-facts
+  (testing "B.f is reached with n = 20 by (create B).f(20), since A.f accepts it"
+    (is (accepted? "class A feature f(n: Integer) require big: n > 10 do print(n) end end
+class B inherit A feature f(n: Integer) require negative: n < 0 do print(percent(1, n)) end end"))))
+
+(deftest a-condition-gives-facts
+  (testing "then"
+    (is (rejected? "function f(n: Integer) do if n < 1 then print(percent(1, n)) end end")))
+  (testing "else"
+    (is (rejected? "function f(n: Integer) do if n > 0 then print(1) else print(percent(1, n)) end end")))
+  (testing "elseif knows the earlier conditions were false"
+    (is (rejected? "function f(n: Integer) do if n > 0 then print(1) elseif n > -5 then print(percent(1, n)) end end"))
+    (is (rejected? "function f(n: Integer) do if n > 0 then print(1) elseif n > -5 then print(2) else print(percent(1, n)) end end")))
+  (testing "when"
+    (is (rejected? "function f(n: Integer): Integer do result := when n < 0 then percent(1, n) else 0 end end"))
+    (is (accepted? "function f(n: Integer): Integer do result := when n > 0 then percent(1, n) else 0 end end")))
+  (testing "the right side of `and` and `implies`"
+    (is (rejected? "function f(n: Integer): Boolean do result := n < 0 and percent(1, n) > 2 end"))
+    (is (rejected? "function f(n: Integer): Boolean do result := n < 0 implies percent(1, n) > 2 end")))
+  (testing "`not`, and `or` when false"
+    (is (rejected? "function f(n: Integer) do if not (n > 0) then print(percent(1, n)) end end"))
+    (is (rejected? "function f(n, m: Integer) do if n > 0 or m > 0 then print(1) else print(percent(1, n)) end end")))
+  (testing "a Boolean"
+    (is (seq (type-check-errors "function f(on: Boolean) require must: on do end
+function g(b: Boolean) do if not b then f(b) end end"))))
+  (testing "a comparison of two variables"
+    (is (rejected? "function f(n, m: Integer) require neg: m < 0 do if n <= m then print(percent(1, n)) end end")))
+  (testing "a condition that says nothing about the argument"
+    (is (accepted? "function f(n: Integer) do if n > -5 then print(percent(1, n)) end end"))
+    (is (accepted? "function f(n: Integer) do if n = 0 then print(1) else print(percent(1, n)) end end"))))
+
+(deftest a-fact-stops-holding
+  (testing "1. after an assignment"
+    (is (accepted? "function f(n: Integer) require neg: n <= 0 do n := 5 print(percent(1, n)) end"))
+    (testing "in a branch, for the code after the `if`"
+      (is (accepted? "function f(n: Integer) require neg: n <= 0 do if n = -1 then n := 4 end print(percent(1, n)) end"))
+      (is (accepted? "function f(n: Integer) do if n <= 0 then if n = -1 then n := 4 end print(percent(1, n)) end end"))))
+  (testing "2. in a loop that assigns it"
+    (is (accepted? "function f(n: Integer) require neg: n <= 0 do from until n > 3 do print(percent(1, n)) n := n + 1 end end"))
+    (is (accepted? "function f(n: Integer) do if n <= 0 then from let i := 0 until i > 3 do print(percent(1, n)) n := 1 i := i + 1 end end end")))
+  (testing "3. with `retry`, even a fact from `require`"
+    (is (accepted? "function f(n: Integer): Integer
+  require negative: n <= 0
+  do
+    result := percent(1, n)
+  rescue
+    n := 7
+    retry
+  end"))
+    (is (accepted? "function f(n: Integer) do if n <= 0 then do print(percent(1, n)) rescue n := 7 retry end end end")))
+  (testing "4. for a variable a closure assigns: any call may run it"
+    (is (accepted? "function f(n: Integer) require neg: n <= 0 do let h := fn () do n := 5 end h() print(percent(1, n)) end"))
+    (is (accepted? "function f(n: Integer) do let h := fn () do n := 5 end if n <= 0 then h() print(percent(1, n)) end end")))
+  (testing "4. and inside a closure or spawn body, which may run later"
+    (is (accepted? "function f(n: Integer) require neg: n <= 0 do let h := fn () do print(percent(1, n)) end h() end")))
+  (testing "5. for a new variable of the same name"
+    (is (accepted? "function f(n: Integer) do if n <= 0 then let n := 5 print(percent(1, n)) end end"))
+    (is (accepted? "function f(n: Integer) do if n <= 0 then do let n := 5 print(percent(1, n)) end end end")))
+  (testing "6. never for a field"
+    (is (accepted? "class C feature n: Integer
+  g do if n <= 0 then print(percent(1, n)) end end
+end"))))
+
+(deftest let-values-are-not-used
+  (is (accepted? "let d := 0\nprint(percent(10, d))"))
+  (is (accepted? "function f() do let d := -3 print(percent(1, d)) end")))
+
+(deftest unreachable-code-gives-no-errors
+  (is (accepted? "function f(n: Integer) do if n < 0 then if n > 5 then print(percent(1, n)) end end end"))
+  (testing "but a constant is checked there as everywhere"
+    (is (rejected? "function f(n: Integer) do if n < 0 then if n > 5 then print(percent(1, 0)) end end end"))))
+
+(deftest a-method-call-is-not-rejected
+  (testing "an override may accept more than the declared class"
+    (is (accepted? "class C feature f(x: Integer) require pos: x > 0 do end end
+function g(c: C, n: Integer) require neg: n < 0 do c.f(n) end"))))
+
+(deftest range-messages
+  (testing "a constant, and a variable of the parameter's own name"
+    (is (= ["This call to f can never meet its precondition `ordered` (a < b), since a is 0 and b is 0 or less here. The call would always fail."]
+           (type-check-errors "function f(a, b: Integer) require ordered: a < b do end
+function g(b: Integer) require neg: b <= 0 do f(0, b) end"))))
+  (testing "a range with two ends"
+    (is (some #(str/includes? % "since whole is n, which is from -5 to -1 here")
+              (type-check-errors (str percent "function f(n: Integer) do if n < 0 and n >= -5 then print(percent(1, n)) end end"))))))
+
+(deftest skip-contracts-turns-range-errors-off
+  (let [code (str percent "function f(n: Integer) require neg: n <= 0 do print(percent(1, n)) end")]
+    (is (not (:success (tc/type-check (p/ast code)))))
+    (is (:success (tc/type-check (p/ast code) {:skip-contracts? true})))))

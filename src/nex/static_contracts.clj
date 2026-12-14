@@ -1,6 +1,9 @@
 (ns nex.static-contracts
-  "Contracts checked at compile time, step 1: a call whose arguments are
-   constants, checked against the callee's precondition.
+  "Contracts checked at compile time (docs/proposals/static-contracts.md).
+
+   Step 1: a call whose arguments are constants, checked against the
+   callee's precondition. Step 2, below: a call whose arguments have a range
+   the type checker knows from the facts it holds (nex.ranges).
 
    The callee's `require` is read in the caller's terms by putting each
    argument in place of its parameter (`b /= 0` called as `safe_div(10, 0)`
@@ -18,7 +21,7 @@
    divisor) is unknown rather than false."
   (:require [clojure.string :as str]
             [nex.fmt :as fmt]
-            [nex.ranges :refer [bound-name]]))
+            [nex.ranges :as ranges :refer [bound-name]]))
 
 (def ^:private substitutable-types
   "The parameter types whose arguments the evaluator can hold. A parameter of
@@ -112,7 +115,7 @@
                     (when (some? v) [name v])))))
         (map vector params args)))
 
-(defn- names-read
+(defn names-read
   "The bare names NODE reads, in the order they first appear."
   [node]
   (distinct
@@ -170,6 +173,64 @@
     (str "This call to " callee " can never meet its precondition `" label "`"
          (when text (str " (" text ")"))
          (with-values condition bindings)
+         ". The call would always fail.")))
+
+;; ---------------------------------------------------------------------------
+;; Step 2: arguments with a range (nex.ranges)
+;;
+;; An argument need not be a constant: `percent(total, count)` where `count`
+;; is known to be 0 or less can never meet `whole > 0`. The type checker
+;; works out the range of each argument from the facts it holds; the
+;; precondition is then evaluated with each parameter given its argument's
+;; range.
+
+(defn range-broken-precondition
+  "The first of ASSERTIONS that is false for every value ARGUMENTS may have,
+   as {:label :condition :arguments}, or nil when none is. ARGUMENTS maps a
+   parameter's name to {:range r :node argument}, for each parameter whose
+   argument has a known range."
+  [assertions arguments]
+  (when (seq arguments)
+    (let [env (update-vals arguments :range)]
+      (some (fn [{:keys [condition] :as assertion}]
+              (when (= :false (ranges/answer env condition))
+                (assoc assertion :arguments arguments)))
+            assertions))))
+
+(defn- describe-range
+  [{:keys [kind lo hi values]}]
+  (case kind
+    :int (cond
+           (= lo hi) (str lo)
+           (and (= lo Long/MIN_VALUE) (= hi Long/MAX_VALUE)) "any Integer"
+           (= lo Long/MIN_VALUE) (str hi " or less")
+           (= hi Long/MAX_VALUE) (str lo " or more")
+           :else (str "from " lo " to " hi))
+    :bool (if (= 1 (count values)) (str (first values)) "true or false")))
+
+(defn- describe-argument
+  "`whole is count, which is 0 or less here`, for parameter NAME given
+   argument NODE with range RANGE."
+  [name {:keys [range node]}]
+  (let [text (source node)
+        values (describe-range range)]
+    (cond
+      ;; A constant: its value says it all.
+      (empty? (names-read node)) (str name " is " values)
+      ;; The caller's variable has the parameter's own name.
+      (or (nil? text) (= text name)) (str name " is " values " here")
+      :else (str name " is " text ", which is " values " here"))))
+
+(defn range-precondition-message
+  "The error for CALLEE called so that its precondition BROKEN
+   (range-broken-precondition) can never hold."
+  [callee {:keys [label condition arguments]}]
+  (let [text (source condition)
+        read (filter #(contains? arguments %) (names-read condition))]
+    (str "This call to " callee " can never meet its precondition `" label "`"
+         (when text (str " (" text ")"))
+         (when (seq read)
+           (str ", since " (str/join " and " (map #(describe-argument % (get arguments %)) read))))
          ". The call would always fail.")))
 
 (defn broken-refinement?
