@@ -41,6 +41,18 @@
    its constants are still checked."
   false)
 
+(def ^:dynamic *call-sites*
+  "nil, or, while `nex verify` type-checks a program (type-check's
+   :call-sites? option), an atom of a vector holding each call of a routine
+   with a precondition in the entry file, as record-call-site! describes it.
+   nex.verify turns them into obligations."
+  nil)
+
+(def ^:dynamic *call-node*
+  "While *call-sites* is on, the innermost call or `create` being checked, so
+   that a call site knows where it is."
+  nil)
+
 (defn make-type-env
   "Create a new type environment"
   ([] (make-type-env nil))
@@ -2626,30 +2638,66 @@
 
 (declare range-env)
 
-(defn- argument-ranges
-  "{parameter name -> {:range r :node argument}} for each of PARAMS, of type
-   Integer or Boolean, whose argument in ARGS has a known range in ENV. nil
-   when no state reaches ENV."
+(defn- call-arguments
+  "{parameter name -> {:range r :node argument :known? k}} for each of
+   PARAMS of type Integer or Boolean, with ARGS its arguments. R is the
+   range ENV's facts give the argument, when K, or else every value of the
+   type. nil when no state reaches ENV."
   [env params args]
   (when-let [known (range-env env (mapcat static-contracts/names-read args))]
     (into {}
           (keep (fn [[{:keys [name type]} arg]]
                   (when-let [kind ({"Integer" :int "Boolean" :bool} type)]
-                    (let [v (:value (ranges/evaluate known arg))]
-                      (when (and (map? v) (= kind (:kind v)))
-                        [name {:range v :node arg}])))))
+                    (let [v (:value (ranges/evaluate known arg))
+                          known? (and (map? v) (= kind (:kind v)))]
+                      [name {:range (cond known? v
+                                          (= kind :int) ranges/any-integer
+                                          :else ranges/any-boolean)
+                             :node arg
+                             :known? known?}]))))
           (map vector params args))))
 
+(defn- argument-ranges
+  "{parameter name -> {:range r :node argument}} for each of PARAMS, of type
+   Integer or Boolean, whose argument in ARGS has a known range in ENV. nil
+   when no state reaches ENV."
+  [env params args]
+  (some->> (call-arguments env params args)
+           (into {} (keep (fn [[n a]] (when (:known? a) [n (dissoc a :known?)]))))))
+
+(defn- record-call-site!
+  "For `nex verify` (*call-sites*), record a call in the entry file of
+   CALLEE, a :function, :constructor or :method (KIND), whose precondition
+   is ASSERTIONS, written against PARAMS, with ARGS: where it is, and what
+   the facts here say of each argument (call-arguments). :reached? is false
+   where no state gets."
+  [env callee kind assertions params args]
+  (when (and *call-sites* (nil? *checking-source-file*) (seq assertions))
+    (let [arguments (call-arguments env params args)]
+      (swap! *call-sites* conj
+             {:callee callee
+              :kind kind
+              :assertions assertions
+              :params params
+              :node *call-node*
+              :line (:dbg/line *call-node*)
+              :column (:dbg/col *call-node*)
+              :reached? (some? arguments)
+              :arguments (or arguments {})}))))
+
 (defn- check-constant-arguments!
-  "Reject a call of CALLEE (named so in the message) whose ARGS can never
-   satisfy its precondition ASSERTIONS, written against PARAMS, either as
-   constants or with the ranges the facts here give them, or whose constant
-   ARGS can never satisfy the refinement type of one of PARAMS. Only a routine whose precondition is
-   exactly its own `require` may be checked this way: a free function or a
-   constructor. A method's precondition depends on the object's class at
+  "Reject a call of CALLEE (named so in the message), a :function or
+   :constructor (KIND), whose ARGS can never satisfy its precondition
+   ASSERTIONS, written against PARAMS, either as constants or with the
+   ranges the facts here give them, or whose constant ARGS can never satisfy
+   the refinement type of one of PARAMS. Only a routine whose precondition
+   is exactly its own `require` may be checked this way: a free function or
+   a constructor. A method's precondition depends on the object's class at
    run time, since an override may accept more. The precondition is not
-   checked under `--skip-contracts` (*skip-contracts?*)."
-  [env callee assertions params args]
+   checked under `--skip-contracts` (*skip-contracts?*). The call is also
+   recorded for `nex verify` (record-call-site!)."
+  [env callee kind assertions params args]
+  (record-call-site! env callee kind assertions params args)
   (when-not *skip-contracts?*
     (when-let [broken (static-contracts/broken-precondition assertions params args)]
       (let [msg (static-contracts/precondition-message callee broken)]
@@ -2661,6 +2709,53 @@
         (throw (ex-info msg {:error (type-error msg)})))))
   (doseq [[{:keys [type]} arg] (map vector params args)]
     (check-constant-refinement! env type arg)))
+
+(defn- own-routine
+  "The routine NAME with ARITY parameters that class CLASS-NAME itself
+   declares, or nil."
+  [env class-name name arity]
+  (when-let [class-def (when (string? class-name) (env-lookup-class env class-name))]
+    (some #(when (and (= :method (:type %))
+                      (= name (:name %))
+                      (= arity (count (or (:params %) []))))
+             %)
+          (feature-members class-def))))
+
+(defn- method-call-contract
+  "{:assertions :params}: a precondition that, when it holds, admits a call
+   of routine NAME with ARITY parameters, found in class DECLARING, whatever
+   class the object has. That is the routine's own `require`, or, for a
+   redefinition with none, which keeps what it inherits, the nearest
+   ancestor's, renamed to its parameters. An override can only accept more
+   (the preconditions are OR-ed), so either is enough. nil when there is
+   none to meet."
+  [env declaring name arity]
+  (when-let [own (own-routine env declaring name arity)]
+    (if (seq (:require own))
+      {:assertions (:require own) :params (:params own)}
+      (loop [queue (mapv :parent (:parents (env-lookup-class env declaring)))
+             seen #{}]
+        (when-let [cn (first queue)]
+          (let [queue (subvec queue 1)
+                inherited (when-not (contains? seen cn) (own-routine env cn name arity))]
+            (cond
+              (contains? seen cn) (recur queue seen)
+              (seq (:require inherited))
+              {:assertions (contracts/rename-params (:require inherited) (:params inherited) (:params own))
+               :params (:params own)}
+              :else (recur (into queue (map :parent (:parents (when (string? cn) (env-lookup-class env cn)))))
+                           (conj seen cn)))))))))
+
+(defn- record-method-call-site!
+  "For `nex verify`, record a call with ARGS of the routine METHOD-SIG
+   describes (as lookup-class-method finds it). A method call is never
+   rejected for its precondition, since an override may accept more, but it
+   can be proved to meet the declared class's."
+  [env method-sig method args]
+  (when *call-sites*
+    (when-let [declaring (:declaring-class method-sig)]
+      (when-let [{:keys [assertions params]} (method-call-contract env declaring method (count args))]
+        (record-call-site! env (str declaring "." method) :method assertions params args)))))
 
 (defn- check-call-signature
   [env method args method-sig type-map & {:keys [arg-types raw-type-map]}]
@@ -4270,6 +4365,7 @@
                                               env
                                               (normalize-type (expand-type-aliases-keeping-refinements env raw-target-type))
                                               {} method-sig))))]
+        (record-method-call-site! env method-sig method args)
         (record-stored-element-refinements! env base-type method args
                                             (or raw-target-type target-type)
                                             method-sig)
@@ -5185,7 +5281,7 @@
                                                (:function-name %))
                                       %)
                                    (feature-members class-def)))]
-        (check-constant-arguments! env (:function-name fn-member)
+        (check-constant-arguments! env (:function-name fn-member) :function
                                    (:require fn-member) (:params fn-member) args))
           ;; A Function value carrying an explicit signature knows its own return
           ;; type; prefer it over the generic callN result (which is Any). Still
@@ -5273,10 +5369,12 @@
       ;; already-correct shared helper; this now builds the same type-map
       ;; (self-type-with-own-generic-params, exactly as the explicit-target
       ;; path does) and delegates to it instead of re-checking by hand.
-      (check-call-signature env method args method-sig
-                            (build-member-generic-type-map
-                             env (self-type-with-own-generic-params env current-class)
-                             (:declaring-class method-sig)))
+      (let [t (check-call-signature env method args method-sig
+                                    (build-member-generic-type-map
+                                     env (self-type-with-own-generic-params env current-class)
+                                     (:declaring-class method-sig)))]
+        (record-method-call-site! env method-sig method args)
+        t)
       (if-let [global-type (and (not (anonymous-function-class-name? current-class))
                                 (expand-type-aliases env (env-lookup-global env method)))]
         (check-function-object-call env method args global-type)
@@ -5781,7 +5879,7 @@
             ;; A constructor checks its own `require` only, none inherited.
             (when-let [ctor-def (class-own-constructor env (or (:declaring-class ctor-sig) class-name)
                                                        ctor-name (count args))]
-              (check-constant-arguments! env (str class-name "." ctor-name)
+              (check-constant-arguments! env (str class-name "." ctor-name) :constructor
                                          (:require ctor-def) (:params ctor-def) args))))
         target-type))))
 
@@ -6222,7 +6320,9 @@
         (boolean? expr) "Boolean"
         (map? expr)
         (if-let [handler (get check-expression-dispatch (:type expr))]
-          (let [t (handler env expr)]
+          (let [t (if (and *call-sites* (#{:call :create} (:type expr)))
+                    (binding [*call-node* expr] (handler env expr))
+                    (handler env expr))]
             (when *expression-types* (record-expression-type! env expr t))
             t)
           "Any")
@@ -11183,18 +11283,23 @@
 
 (defn type-check
   "Type check Nex code (entry point).
-   opts may include :var-types - a map of {var-name => type} for pre-existing variables."
+   opts may include :var-types - a map of {var-name => type} for pre-existing
+   variables, and :call-sites? - whether to record, as :call-sites, each call
+   in the entry file of a routine with a precondition (for `nex verify`, see
+   record-call-site!)."
   ([ast] (type-check ast {}))
   ([ast opts]
    (binding [*inferred-lambda-types* (atom {})
              *extension-calls* (java.util.IdentityHashMap.)
              *refinement-sites* (when (some #(refs/element-refinement-checker? (:name %))
                                             (:functions ast))
-                                  (java.util.HashMap.))]
-     (assoc (check-program ast opts)
-            :lambda-types @*inferred-lambda-types*
-            :extension-calls *extension-calls*
-            :refinement-sites *refinement-sites*))))
+                                  (java.util.HashMap.))
+             *call-sites* (when (:call-sites? opts) (atom []))]
+     (cond-> (assoc (check-program ast opts)
+                    :lambda-types @*inferred-lambda-types*
+                    :extension-calls *extension-calls*
+                    :refinement-sites *refinement-sites*)
+       *call-sites* (assoc :call-sites @*call-sites*)))))
 
 (defn apply-inferred-lambda-types
   "AST with every `fn` literal named in LAMBDA-TYPES (type-check's

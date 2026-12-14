@@ -31,6 +31,9 @@ COMMANDS:
     check <file> [options]    Test a file's classes against their contracts,
                               calling their routines with generated
                               arguments (`nex check --help` for options)
+    verify <file> [options]   Show which calls meet their callee's
+                              precondition for every input, without running
+                              the program; experimental (`nex verify --help`)
     format <file|dir>         Format Nex source files
     doc <file|dir> [output]   Generate documentation from Nex files
     eval <code>               Evaluate a Nex code snippet
@@ -73,6 +76,7 @@ EXAMPLES:
                                               # Compile a release build with contracts off
     nex check stack.nex                      # Test stack.nex's classes against their contracts
     nex check stack.nex --seed 42            # Repeat a check run
+    nex verify stack.nex                     # Show which calls in stack.nex are proved safe
     nex format src/                          # Format all files in directory
     nex format MyClass.nex                   # Format single file
     nex doc MyClass.nex MyClass.md           # Generate documentation
@@ -218,6 +222,32 @@ For more information, visit: https://github.com/vijaymathew/nex"))
         (flush)
         (System/exit (if (pos? failures) 1 0))))))
 
+(defn- cmd-verify [args]
+  (let [args (take-classpath-options args)
+        verify (requiring-resolve 'nex.verify/verify-file)
+        parse-args (requiring-resolve 'nex.verify/parse-args)
+        exit-status (requiring-resolve 'nex.verify/exit-status)
+        usage @(requiring-resolve 'nex.verify/usage)]
+    (when (some #{"--help" "-h"} args)
+      (println usage)
+      (flush)
+      (System/exit 0))
+    (let [[path opts] (try (parse-args args)
+                           (catch clojure.lang.ExceptionInfo e
+                             (fail! (str "Error: " (ex-message e)) "" usage)))
+          file (user-file path)]
+      (when-not (.isFile file)
+        (fail! (str "Error: no such file: " path)))
+      ;; A file that does not parse or type-check cannot be verified.
+      (let [calls (try (verify (.getPath file) (assoc opts :display-path path))
+                       (catch Exception e
+                         (binding [*out* *err*]
+                           (println (str "Error: " (or (ex-message e) e))))
+                         (flush)
+                         (System/exit 2)))]
+        (flush)
+        (System/exit (exit-status calls (:strict? opts)))))))
+
 (defn- cmd-eval [[code]]
   (when (nil? code)
     (fail! "Error: eval requires a code argument"
@@ -250,6 +280,7 @@ For more information, visit: https://github.com/vijaymathew/nex"))
       (nil "repl") (run-main 'nex.repl [])
       "compile" (cmd-compile more)
       "check" (cmd-check more)
+      "verify" (cmd-verify more)
       "format" (cmd-format more)
       "doc" (cmd-doc more)
       "eval" (cmd-eval more)

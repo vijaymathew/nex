@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **`nex verify` shows which calls are proved safe (experimental).** It
+  reads a file without running it and reports, for each call of a routine
+  with a `require`, whether the precondition holds for every value the
+  arguments may have there: proved, unknown, or failed. For each clause not
+  proved it says why: an argument can be any value there (`whole is count,
+  which can be any Integer here`), or the condition uses something it cannot
+  follow yet (`items.length`, a `Real`). It knows what the compile-time check
+  on calls knows, from `require`, `if`, `when`, `and` and `implies`, for
+  `Integer` and `Boolean` arguments. A method call is checked against the
+  contract of the class it is called through; it can be proved but is never
+  reported as failed, since an override may accept more. `--all` lists the
+  proved calls too, and `--strict` makes an unknown call give exit status
+  1. See [docs/cmd/verify.md](docs/cmd/verify.md).
+
 - **Assigning to a parameter of a refinement type is checked.** A parameter
   typed as a refinement, such as `q: Quantity`, was checked as the routine
   started but not when the routine assigned it: in a function or a method,

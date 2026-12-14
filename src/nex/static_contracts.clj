@@ -197,7 +197,8 @@
                 (assoc assertion :arguments arguments)))
             assertions))))
 
-(defn- describe-range
+(defn describe-range
+  "Range R in words: `0 or less`, `from 1 to 9`, `any Integer`, `true`."
   [{:keys [kind lo hi values]}]
   (case kind
     :int (cond

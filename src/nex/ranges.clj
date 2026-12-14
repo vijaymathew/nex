@@ -396,3 +396,25 @@
         (= #{false} (:values value)) :false
         (and (= #{true} (:values value)) (not raises?)) :true
         :else :unknown))))
+
+(defn unsupported-part
+  "The first part of condition NODE that evaluate cannot follow, so that
+   nothing about it is known even when the names in NAMES are: a name not
+   in NAMES, a feature call, a literal or an operation it does not handle.
+   nil when there is none."
+  [names node]
+  (if-not (map? node)
+    node
+    (case (:type node)
+      (:integer :boolean :char) nil
+      (:identifier :call) (when-not (contains? names (bound-name node)) node)
+      :unary (if (#{"-" "not"} (:operator node))
+               (unsupported-part names (:expr node))
+               node)
+      :binary (if (or (comparisons (:operator node))
+                      (#{"+" "-" "*" "/" "%" "and" "or" "implies"} (:operator node)))
+                (or (unsupported-part names (:left node))
+                    (unsupported-part names (:right node)))
+                node)
+      :when (some #(unsupported-part names (% node)) [:condition :consequent :alternative])
+      node)))
