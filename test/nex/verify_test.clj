@@ -192,7 +192,7 @@ end
 function shrink(s: Shape) do s.scale(0) end
 "))]
       (is (= :unknown (:result call)))
-      (is (= "it never holds here, so the call works only if the object's class accepts more"
+      (is (= "it never holds here (k is 0), so the call works only if the object's class accepts more"
              (verify/reason-text (first (:clauses call))))))))
 
 (deftest a-call-checked-twice-counts-once
@@ -294,3 +294,144 @@ if count > 0 then print(percent(total, count)) end"))
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"No file" (verify/parse-args [])))
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Unknown option" (verify/parse-args ["a.nex" "--fast"])))
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"one file" (verify/parse-args ["a.nex" "b.nex"]))))
+
+;; ---------------------------------------------------------------------------
+;; Step 3b: the facts proofs need
+
+(def ^:private safe-div
+  "function safe_div(a, b: Integer): Integer
+  require
+    nonzero: b /= 0
+  do
+    result := a / b
+  end
+")
+
+(deftest an-excluded-value
+  (testing "`if b /= 0` proves `b /= 0`, though b may be negative or positive"
+    (is (= [:proved] (results (str safe-div "
+function f(a, b: Integer) do if b /= 0 then print(safe_div(a, b)) end end
+")))))
+  (testing "so does the else of `if b = 0`"
+    (is (= [:proved] (results (str safe-div "
+function f(a, b: Integer) do if b = 0 then print(0) else print(safe_div(a, b)) end end
+"))))))
+
+(deftest the-code-after-a-guard
+  (testing "a branch that raises"
+    (is (= [:proved] (results (with-percent "if count <= 0 then raise \"no items\" end
+print(percent(total, count))")))))
+  (testing "every branch but one raises"
+    (is (= [:proved] (results (with-percent "if count < 0 then
+  raise \"negative\"
+elseif count = 0 then
+  raise \"empty\"
+end
+print(percent(total, count))")))))
+  (testing "the way through is the else"
+    (is (= [:proved] (results (with-percent "if count <= 0 then
+  raise \"no items\"
+else
+  print(total)
+end
+print(percent(total, count))")))))
+  (testing "not when the way through assigns the variable"
+    (is (= [:unknown] (results (with-percent "if count <= 0 then
+  raise \"no items\"
+else
+  count := count - 5
+end
+print(percent(total, count))")))))
+  (testing "not when two branches complete"
+    (is (= [:unknown] (results (with-percent "if count <= 0 then
+  print(0)
+end
+print(percent(total, count))"))))))
+
+(deftest loop-conditions
+  (testing "the body runs only while `until` is false"
+    (is (= [:proved] (results (with-percent "from
+  let i := count
+until i <= 0 do
+  print(percent(total, i))
+  i := i - 1
+end")))))
+  (testing "after the loop, `until` is true"
+    (is (= [:proved] (results (with-percent "from
+until count > 10 do
+  count := count + 1
+end
+print(percent(total, count))")))))
+  (testing "the invariant is checked before `until` is"
+    (is (= [:unknown] (results (with-percent "from
+  let i := count
+invariant
+  ok: percent(total, i) >= 0
+until i <= 0 do
+  i := i - 1
+end")))))
+  (testing "`repeat`"
+    (is (= [:unknown] (results (with-percent "repeat 3 do print(percent(total, count)) end"))))))
+
+(def ^:private quantity
+  "declare type Quantity = Integer where n: n > 0
+")
+
+(deftest refinement-types
+  (testing "a parameter of a refinement type has the values it allows"
+    (is (= [:proved] (results (str quantity percent "
+function f(total: Integer, q: Quantity) do print(percent(total, q)) end
+")))))
+  (testing "a `let` of one"
+    (is (= [:proved] (results (str quantity percent "
+function f(total, n: Integer) do
+  let q: Quantity := n
+  print(percent(total, q))
+end
+")))))
+  (testing "the callee's parameter of one is followed"
+    (is (= ["count is q, which is 1 or more here"]
+           (reasons (str quantity "
+function per_item(total: Integer, count: Quantity): Integer
+require
+  small: count < 1000
+do
+  result := total / count
+end
+function f(total: Integer, q: Quantity) do print(per_item(total, q)) end
+")))))
+  (testing "but not `result`, which starts at 0"
+    (is (= [:unknown] (results (str quantity percent "
+function f(total: Integer): Quantity
+do
+  print(percent(total, result))
+  result := 1
+end
+"))))))
+
+(deftest let-values
+  (testing "a `let`'s value proves a call"
+    (is (= [:proved] (results (with-percent "let size := 10
+print(percent(total, size))")))))
+  (testing "and an assignment's, worked out from what was known before it"
+    (is (= [:proved :failed] (results (with-percent "let size := 10
+size := size - 5
+print(percent(total, size))
+size := size - 5
+print(percent(total, size))")))))
+  (testing "a value one branch assigns is still known in the others"
+    (is (= [:proved] (results (with-percent "let k := 5
+if total > 0 then k := 0 else print(percent(total, k)) end")))))
+  (testing "a value given in one branch is gone after it"
+    (is (= [:unknown] (results (with-percent "let k := 5
+if total > 0 then k := 0 - count end
+print(percent(total, k))")))))
+  (testing "nor is it known inside a closure"
+    (is (= [:unknown] (results (with-percent "let k := 5
+let f := fn (): Integer do result := percent(total, k) end
+print(f())")))))
+  (testing "never an error, so a program can still show a call failing"
+    (let [code (with-percent "let d := 0
+print(percent(total, d))")]
+      (is (empty? (:errors (tc/type-check (p/ast code)))))
+      (is (= [:failed] (results code))))))

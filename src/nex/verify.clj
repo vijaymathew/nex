@@ -144,16 +144,19 @@
   "Why RESULT, an obligation not proved, or proved without being reached,
    is so, in words."
   [{:keys [reason arguments condition params]}]
-  (case (:why reason)
-    :unreached "this call is never reached"
-    :never-holds "no value the arguments may have here meets it"
-    :only-an-override "it never holds here, so the call works only if the object's class accepts more"
-    :unsupported (describe-part (:part reason) params)
-    :too-wide (let [read (filter #(contains? arguments %) (sc/names-read condition))]
-                (if (seq read)
-                  (str/join "; " (map #(describe-argument % (get arguments %)) read))
-                  "the values here are not enough to decide it"))
-    nil))
+  (let [read (filter #(contains? arguments %) (sc/names-read condition))
+        values (str/join "; " (map #(describe-argument % (get arguments %)) read))]
+    (case (:why reason)
+      :unreached "this call is never reached"
+      :never-holds (if (seq read)
+                     (str "it can never hold: " values)
+                     "it can never hold")
+      :only-an-override (str "it never holds here"
+                             (when (seq read) (str " (" values ")"))
+                             ", so the call works only if the object's class accepts more")
+      :unsupported (describe-part (:part reason) params)
+      :too-wide (if (seq read) values "the values here are not enough to decide it")
+      nil)))
 
 (defn- plural [n word] (str n " " word (when (not= 1 n) "s")))
 

@@ -198,15 +198,18 @@
             assertions))))
 
 (defn describe-range
-  "Range R in words: `0 or less`, `from 1 to 9`, `any Integer`, `true`."
-  [{:keys [kind lo hi values]}]
+  "Range R in words: `0 or less`, `from 1 to 9`, `any Integer except 0`,
+   `true`."
+  [{:keys [kind lo hi values excluded]}]
   (case kind
-    :int (cond
-           (= lo hi) (str lo)
-           (and (= lo Long/MIN_VALUE) (= hi Long/MAX_VALUE)) "any Integer"
-           (= lo Long/MIN_VALUE) (str hi " or less")
-           (= hi Long/MAX_VALUE) (str lo " or more")
-           :else (str "from " lo " to " hi))
+    :int (str (cond
+                (= lo hi) (str lo)
+                (and (= lo Long/MIN_VALUE) (= hi Long/MAX_VALUE)) "any Integer"
+                (= lo Long/MIN_VALUE) (str hi " or less")
+                (= hi Long/MAX_VALUE) (str lo " or more")
+                :else (str "from " lo " to " hi))
+              (when (seq excluded)
+                (str " except " (str/join " and " (sort excluded)))))
     :bool (if (= 1 (count values)) (str (first values)) "true or false")))
 
 (defn- describe-argument

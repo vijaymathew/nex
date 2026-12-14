@@ -25,6 +25,11 @@
 ;; A range is never empty. An operation that would make one empty gives nil
 ;; instead, and an environment with an empty range is nil: no values reach
 ;; that point of the program.
+;;
+;; An Integer range may leave out a few values from its middle, its
+;; :excluded set, so that `b /= 0` can be known of a `b` that may be
+;; negative or positive. Arithmetic ignores them, which is never too
+;; narrow; comparisons, narrowing and the check for a zero divisor use them.
 
 (def ^:private MIN Long/MIN_VALUE)
 (def ^:private MAX Long/MAX_VALUE)
@@ -39,6 +44,34 @@
       {:kind :int :lo (long lo) :hi (long hi)})))
 
 (def any-integer (int-range MIN MAX))
+
+(def ^:private max-excluded
+  "The most values a range leaves out. Forgetting one only widens it."
+  8)
+
+(defn- with-excluded
+  "The Integers from LO to HI but those in EXCLUDED, or nil when there are
+   none. An excluded value at an end moves the end in; one outside the
+   range is dropped."
+  [lo hi excluded]
+  (let [excluded (set excluded)
+        lo (loop [lo (max lo MIN)] (if (and (contains? excluded lo) (< lo MAX)) (recur (inc' lo)) lo))
+        hi (loop [hi (min hi MAX)] (if (and (contains? excluded hi) (> hi MIN)) (recur (dec' hi)) hi))]
+    (when (and (<= lo hi) (not (and (= lo hi) (contains? excluded lo))))
+      (let [inside (into (sorted-set) (filter #(< lo % hi)) excluded)]
+        (cond-> {:kind :int :lo (long lo) :hi (long hi)}
+          (seq inside) (assoc :excluded (set (take max-excluded inside))))))))
+
+(defn in-range?
+  "Whether Integer V is one of the values of Integer range R."
+  [r v]
+  (and (<= (:lo r) v (:hi r))
+       (not (contains? (:excluded r) v))))
+
+(defn without
+  "Integer range R without V, or nil when nothing is left."
+  [r v]
+  (with-excluded (:lo r) (:hi r) (conj (or (:excluded r) #{}) v)))
 
 (defn boolean-values
   "A Boolean that is one of VALUES (true, false or both), or nil when VALUES
@@ -58,7 +91,8 @@
   "The values in both ranges A and B, or nil when there are none."
   [a b]
   (case (:kind a)
-    :int (int-range (max (:lo a) (:lo b)) (min (:hi a) (:hi b)))
+    :int (with-excluded (max (:lo a) (:lo b)) (min (:hi a) (:hi b))
+           (into (or (:excluded a) #{}) (:excluded b)))
     ;; Not `(filter (:values b) ...)`: the set returns false for false.
     :bool (boolean-values (filter #(contains? (:values b) %) (:values a)))
     :char (when (= a b) a)))
@@ -72,7 +106,10 @@
     (= :none b) a
     (or (= :unknown a) (= :unknown b) (not= (:kind a) (:kind b))) :unknown
     :else (case (:kind a)
-            :int (int-range (min (:lo a) (:lo b)) (max (:hi a) (:hi b)))
+            ;; A value stays out only when it is in neither.
+            :int (with-excluded (min (:lo a) (:lo b)) (max (:hi a) (:hi b))
+                   (remove #(or (in-range? a %) (in-range? b %))
+                           (concat (:excluded a) (:excluded b))))
             :bool (boolean-values (into (:values a) (:values b)))
             :char (if (= a b) a :unknown))))
 
@@ -114,11 +151,14 @@
     (result (or (int-range lo hi) :none) (or raises? overflows?))))
 
 (defn- divisor-parts
-  "The negative and the positive part of divisor range D, without 0."
-  [{:keys [lo hi]}]
-  (cond-> []
-    (neg? lo) (conj [lo (min hi -1)])
-    (pos? hi) (conj [(max lo 1) hi])))
+  "The negative and the positive part of divisor range D, without 0, each
+   with its end nearest 0 moved past the values D leaves out."
+  [{:keys [lo hi] :as d}]
+  (let [neg-hi (loop [v (min hi -1)] (if (and (>= v lo) (not (in-range? d v))) (recur (dec v)) v))
+        pos-lo (loop [v (max lo 1)] (if (and (<= v hi) (not (in-range? d v))) (recur (inc v)) v))]
+    (cond-> []
+      (<= lo neg-hi) (conj [lo neg-hi])
+      (<= pos-lo hi) (conj [pos-lo hi]))))
 
 (defn- divide
   "A / B, truncating toward zero. While the divisor keeps one sign, the
@@ -132,14 +172,14 @@
     (if (empty? quotients)
       (result :none true)
       (exact-range (apply min quotients) (apply max quotients)
-                   (<= (:lo b) 0 (:hi b))))))
+                   (in-range? b 0)))))
 
 (defn- remainder
   "A % B, with the sign of the dividend. MIN % -1 is 0, so only a zero
    divisor raises."
   [a b]
   (let [parts (divisor-parts b)
-        raises? (<= (:lo b) 0 (:hi b))]
+        raises? (in-range? b 0)]
     (cond
       (empty? parts) (result :none true)
       (and (singleton? a) (singleton? b))
@@ -177,6 +217,8 @@
       ">=" (compare-ints "<=" b a)
       "=" (cond (and (singleton? a) (= a b)) #{true}
                 (or (< (:hi a) (:lo b)) (< (:hi b) (:lo a))) #{false}
+                (and (singleton? b) (not (in-range? a (:lo b)))) #{false}
+                (and (singleton? a) (not (in-range? b (:lo a)))) #{false}
                 :else both)
       "/=" (set (map not (compare-ints "=" a b))))))
 
@@ -308,11 +350,7 @@
     ">" (int-range (inc' (:lo b)) MAX)
     ">=" (int-range (:lo b) MAX)
     "=" b
-    ;; A range cannot leave out a value from its middle, only from an end.
-    "/=" (cond (not (singleton? b)) x
-               (= (:lo b) (:lo x)) (int-range (inc' (:lo x)) MAX)
-               (= (:lo b) (:hi x)) (int-range MIN (dec' (:hi x)))
-               :else x)))
+    "/=" (if (singleton? b) (without x (:lo b)) x)))
 
 (defn- narrow-name
   "ENV knowing that `NODE OP other` holds, for an `other` whose values are

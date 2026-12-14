@@ -4,7 +4,8 @@
    ranges, with the interpreter's own operators. A range that is too wide is
    allowed; a range that misses a value, or a claim that nothing raises when
    something does, is a failure."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.set :as set]
+            [clojure.test :refer [deftest is testing]]
             [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
@@ -18,10 +19,10 @@
 ;; ---------------------------------------------------------------------------
 ;; Trying every value
 
-(defn- values-of [{:keys [kind lo hi values]}]
+(defn- values-of [{:keys [kind lo hi values excluded]}]
   (case kind
     ;; `-'`: boxed `-` negates its right side, and -MIN overflows.
-    :int (map #(+ lo %) (range (inc (-' hi lo))))
+    :int (remove #(contains? excluded %) (map #(+ lo %) (range (inc (-' hi lo)))))
     :bool (sort values)))
 
 (defn- states
@@ -56,7 +57,7 @@
 
 (defn- holds? [range v]
   (case (:kind range)
-    :int (and (integer? v) (<= (:lo range) v (:hi range)))
+    :int (and (integer? v) (r/in-range? range v))
     :bool (contains? (:values range) v)))
 
 (defn- evaluation-problem
@@ -98,11 +99,16 @@
 ;; Every operator, every pair of small ranges
 
 (def ^:private small-ranges
-  "Every range within -3..3, and short ranges at the limits of Integer."
+  "Every range within -3..3, short ranges at the limits of Integer, and
+   ranges that leave values out of their middle."
   (concat (for [lo (range -3 4) hi (range lo 4)] (r/int-range lo hi))
           [(r/int-range (- MAX 2) MAX) (r/int-range (- MAX 1) MAX) (r/int-range MAX MAX)
            (r/int-range MIN (+ MIN 2)) (r/int-range MIN (+ MIN 1)) (r/int-range MIN MIN)
-           (r/int-range (+ MIN 1) (+ MIN 1))]))
+           (r/int-range (+ MIN 1) (+ MIN 1))]
+          (for [[lo hi out] [[-3 3 [0]] [-1 1 [0]] [-3 3 [0 1]] [-3 3 [-1]] [-2 2 [-1 1]]
+                             [-3 -1 [-2]] [1 3 [2]] [MIN (+ MIN 2) [(+ MIN 1)]]
+                             [(- MAX 2) MAX [(- MAX 1)]]]]
+            (reduce r/without (r/int-range lo hi) out))))
 
 (def ^:private boolean-ranges
   [(r/boolean-values [true]) (r/boolean-values [false]) r/any-boolean])
@@ -153,7 +159,11 @@
                 node (binary op x y)
                 vs (set (map (comp second #(outcome % node)) (states env)))]]
     (testing "a comparison of two Integers gives exactly the answers reached"
-      (is (= vs (:values (:value (r/evaluate env node)))) (pr-str op a b)))
+      ;; or, when a range leaves out values, at least them: `x = y` for x in
+      ;; {-1, 1} and y in {-2, 0, 2} is never true, but the ranges overlap.
+      (if (or (:excluded a) (:excluded b))
+        (is (set/subset? vs (:values (:value (r/evaluate env node)))) (pr-str op a b))
+        (is (= vs (:values (:value (r/evaluate env node)))) (pr-str op a b))))
     (doseq [polarity [true false]]
       (is (nil? (assume-problem env node polarity)) (pr-str op a b polarity)))))
 
@@ -256,7 +266,7 @@
   (is (= (r/int-range 6 MAX) (get (r/assume {"n" any-int} (expr "n > 5") true) "n")))
   (is (= (r/int-range MIN 5) (get (r/assume {"n" any-int} (expr "n > 5") false) "n")))
   (is (= (r/int-range 5 5) (get (r/assume {"n" any-int} (expr "n = 5") true) "n")))
-  (is (= any-int (get (r/assume {"n" any-int} (expr "n = 5") false) "n")) "a range has no holes")
+  (is (= (r/without any-int 5) (get (r/assume {"n" any-int} (expr "n = 5") false) "n")))
   (is (= (r/int-range 6 MAX) (get (r/assume {"n" any-int} (expr "5 < n") true) "n")))
   (is (= (r/boolean-values [false]) (get (r/assume {"ready" r/any-boolean} (expr "ready") false) "ready")))
   (is (= (r/int-range MIN 5) (get (r/assume {"n" any-int} (expr "not (n > 5)") true) "n"))))
@@ -278,6 +288,29 @@
 (deftest an-end-of-a-range-can-be-excluded
   (is (= (r/int-range 1 10) (get (r/assume {"b" (r/int-range 0 10)} (expr "b /= 0") true) "b")))
   (is (= (r/int-range 0 9) (get (r/assume {"b" (r/int-range 0 10)} (expr "b /= 10") true) "b"))))
+
+(deftest a-value-can-be-left-out-of-the-middle
+  (let [b (get (r/assume {"b" any-int} (expr "b /= 0") true) "b")]
+    (is (= (r/without any-int 0) b))
+    (is (not (r/in-range? b 0)))
+    (testing "which proves `b /= 0`, and that dividing by b does not raise"
+      (is (= :true (r/answer {"b" b} (expr "b /= 0"))))
+      (is (= :false (r/answer {"b" b} (expr "b = 0"))))
+      (is (not (:raises? (r/evaluate {"a" (r/int-range 0 10) "b" b} (expr "a / b")))))
+      (is (:raises? (r/evaluate {"a" any-int "b" b} (expr "a / b"))) "MIN / -1")
+      (is (not (:raises? (r/evaluate {"a" any-int "b" (r/without b -1)} (expr "a / b"))))))
+    (testing "a value at an end moves the end"
+      (is (= (r/int-range 1 5) (r/without (r/int-range 0 5) 0)))
+      (is (= (r/int-range 2 5) (r/without (r/without (r/int-range 0 5) 1) 0))))
+    (testing "meet keeps what either leaves out; join what both do"
+      (is (= (r/without (r/without (r/int-range -5 5) 0) 1)
+             (r/meet (r/without (r/int-range -5 5) 0) (r/without (r/int-range -9 9) 1))))
+      (is (= (r/without (r/int-range -9 9) 0)
+             (r/join (r/without (r/int-range -5 5) 0) (r/without (r/int-range -9 9) 0))))
+      (is (= (r/int-range -9 9)
+             (r/join (r/without (r/int-range -5 5) 0) (r/without (r/int-range -9 9) 1)))))
+    (testing "nothing left"
+      (is (nil? (r/without (r/int-range 3 3) 3))))))
 
 (deftest a-guard-removes-a-possible-raise
   (let [env {"a" any-int "b" (r/int-range 0 10)}]
