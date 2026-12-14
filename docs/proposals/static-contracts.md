@@ -303,6 +303,138 @@ following. They are described under
   [Bugs found](#bugs-found-while-writing-this));
 - `let` values, as above.
 
+## Known conditions
+
+Ranges cover conditions on numbers. The largest group of preconditions
+that `nex verify` cannot prove today is of another kind: a condition the
+caller has already checked. In `examples/` and `lib/`, about 700 of the
+1,800 clauses not proved are a call of a Boolean query, such as
+`is_cell_name` (319), `contains_key` (78), `contains` (74) and `has_node`
+(64). Typically:
+
+```nex
+run_recorded(sheet: Sheet, line: String): String
+do
+  let cmd := parse_command(line)
+  let name := changed_cell(cmd)
+  if is_cell_name(name) then
+    remember(sheet, name)     -- requires is_cell_name(name)
+  end
+  result := run(sheet, cmd)
+end
+```
+
+A *known condition* is a Boolean expression that the checker knows to be
+true, or false, at a point of the program. It is learned in the places that
+facts are, and a precondition that matches it is proved. This is a step of
+its own, before strings (see [Plan](#plan)).
+
+### Where known conditions come from
+
+They come from the same places as facts: a routine's `require`, the
+condition of `if`, `elseif` and `when`, the left side of `and` and
+`implies`, a guard, and a loop's `until` condition. A condition is broken
+down as for facts:
+
+- `a and b` true gives `a` true and `b` true;
+- `a or b` false gives `a` false and `b` false;
+- `not c` gives `c` with the other value.
+
+The whole condition is also kept, so that `a or b`, once true, matches a
+precondition `a or b`.
+
+A known condition is a Boolean whose value is known, so the range evaluator
+can use it as one. In `i >= 0 and i < items.length`, the range of `i` can
+prove the first part and a known condition the second.
+
+### Matching a precondition
+
+The callee's precondition is read in the caller's terms, as it already is
+for ranges: each argument takes the place of its parameter, and for a
+method call, the target takes the place of the callee's `this`. A method
+requiring `has_key(k)`, called as `w.add(key)`, needs `w.has_key(key)`. The
+result is compared with the known conditions, ignoring where each was
+written. A few forms that mean the same are made equal first: `a < b` and
+`b > a`, `not (a = b)` and `a /= b`.
+
+Only an argument that is a constant or a name can take the place of its
+parameter. An argument is evaluated once, before the precondition is. Put
+in its place, `next_name()` would be called a second time, and could give a
+different answer.
+
+Nothing is inferred from what a condition means. `is_cell_name(s)` does not
+tell the checker that `s.length >= 2`, though the function's body makes it
+so. That is what postconditions, and the Z3 stages, are for.
+
+### When a known condition stops holding
+
+This is what makes known conditions safe, and it depends on what the
+condition reads. There are two kinds.
+
+A **value condition** reads only constants and locals and parameters of
+type `Integer`, `Real`, `Boolean`, `Char` or `String`, through operators and
+calls of *pure* functions. Values of these types never change, so a value
+condition stops holding only where a variable it reads does: the six rules
+in [When a fact stops holding](#when-a-fact-stops-holding) apply unchanged.
+`is_cell_name(name)` is one.
+
+A function is pure when its body, and every routine it calls, does none of
+these:
+
+- read a top-level variable or a field. A free function can read a
+  top-level `let`, and the program may assign that between two calls;
+- change anything (see below);
+- reach outside the program, as `nex check` decides it for each routine
+  (`nex.check.model/effects`): files, the network, the clock, random
+  numbers, tasks, host code;
+- call a function value it was given. Closures written in its own body are
+  part of its body.
+
+Purity is worked out from the program's text, by name and transitively, as
+`nex check` works out effects.
+
+A **state condition** is any other: a query of an object
+(`g.has_node(source)`, `items.length > i`), a query of the current object
+in its own class (`has_node(n)`), or one that reads a field or a top-level
+variable. Besides the six rules, a state condition stops holding wherever
+something might change, which is at:
+
+- an assignment to a field or a top-level variable;
+- a call of a routine that may change something. A routine changes nothing
+  when its body, and every routine it calls, assigns no field and no
+  top-level variable, and calls no command of a built-in class (`add`,
+  `put`, `remove`). It may create objects, if their constructors change
+  nothing but the new object. Built-in queries (`length`, `contains`,
+  `get`, `is_empty`) change nothing;
+- a call of a function value;
+- the evaluation of the arguments of the call being checked, when it may
+  change something.
+
+This is coarse: a state condition is dropped even when what changed was
+another object. It needs no reasoning about which objects may be the same,
+which is left to [stage C](#stage-c-objects). Its summary of what a routine
+may change is the one stage C starts from (see
+[Keeping C and D possible](#keeping-c-and-d-possible)): nothing, or
+anything.
+
+**Tasks.** Another task may change an object at any time. A program that
+starts tasks (`spawn`) keeps no state conditions at all. Value conditions
+are not affected.
+
+### Proofs only, at first
+
+A known condition false where a call needs it true makes the call always
+fail: `if not is_cell_name(s) then remember(sheet, s) end`. That could be a
+compile error, as for ranges. At first, known conditions are used only by
+`nex verify`, which never rejects a program. Whether they become errors is
+decided once they have run over `examples/` and the rules for when they
+stop holding have been tested in use.
+
+How many of the 700 clauses become proved is not known yet. It depends on
+how many of the calls are guarded by the very condition the callee
+requires, and on how often something that may change state comes between.
+The first part measures it.
+
 ## Proving routines
 
 Checking a call asks "is this precondition met?". Proving a routine asks more:
@@ -782,8 +914,9 @@ everyone's.
 
 Two things stand out:
 
-- **Strings come next.** Comparisons with a `String` constant are the largest
-  group a simple extension could cover. Lengths follow closely, though that row
+- **Strings come next**, after [known conditions](#known-conditions), which
+  cover many of the feature and function calls. Comparisons with a `String`
+  constant are the largest group a simple extension could cover. Lengths follow closely, though that row
   counts arrays and other collections as well as strings.
 - **Few conditions compare two variables.** Ranges cannot express
   `low <= high`. Few preconditions need a solver for that reason. Postconditions
@@ -825,18 +958,27 @@ Each step can be merged on its own.
       facts that only `nex verify` reads. Across `examples/` and `lib/`,
       they prove 11 more calls, of about 1,600. Most of the rest need
       strings, or conditions already checked by an `if` (`is_cell_name(s)`).
-4. **Strings in ranges:** constants first, then lengths and emptiness.
-5. **Z3 as the second prover**, for the same obligations, and the installers
+4. **[Known conditions](#known-conditions)**, for `nex verify` only. In three
+   parts:
+   1. *Value conditions*, with the analysis of which functions are pure.
+      Measure how many calls they prove.
+   2. *State conditions*, with the analysis of which routines change
+      nothing.
+   3. *Errors.* Decide, from what the first two find in `examples/`, whether
+      a call that a known condition shows always fails becomes a compile
+      error.
+5. **Strings in ranges:** constants first, then lengths and emptiness.
+6. **Z3 as the second prover**, for the same obligations, and the installers
    and `nex verify` getting Z3. This settles how Z3 is installed, run and
    reported before there is much for it to prove.
-6. **Stage A without loops:** postconditions, overflow, division and calls.
-7. **Stage A with loops:** invariants, variants, the report for loops without an
+7. **Stage A without loops:** postconditions, overflow, division and calls.
+8. **Stage A with loops:** invariants, variants, the report for loops without an
    invariant, and `invariant` in `repeat` and `across`.
-8. **Failing inputs:** run what Z3 suggests, with the machinery of `nex check`.
-9. **Stage B:** strings, then array indexes, then `all` and `any` with pure
-   functions, then `across ... after`.
+9. **Failing inputs:** run what Z3 suggests, with the machinery of `nex check`.
+10. **Stage B:** strings, then array indexes, then `all` and `any` with pure
+    functions, then `across ... after`.
 
-After step 9, look at what is still unknown in real programs before designing
+After step 10, look at what is still unknown in real programs before designing
 stage C.
 
 Expect step 2 to find few errors by itself, since code that *always* fails is
@@ -860,6 +1002,14 @@ rare. Its main value is the base it gives step 3.
 - **`across ... after`:** every kind of collection, a `Cursor`, and a class with
   a cursor of its own, on both backends.
 - **Inheritance:** a redefined method gives no facts from its `require`.
+- **Known conditions:** for each place a known condition stops holding, a
+  program where something comes between the check and the call, and the
+  call is *not* proved: an assignment to a variable it reads, to a field
+  and to a top-level variable; a call of a routine that changes something,
+  directly and through another routine; a call of a function value; an
+  argument that changes something; and a program that starts a task. For
+  purity, a function that reads a top-level variable, one that reads a
+  field, and one that calls a function value it was given are not pure.
 - **Installing Z3:** both installers and the first run of `nex verify`, on each
   system Z3 is built for. Also a download that does not match its checksum, a
   system with no built Z3, `NEX_Z3`, and a different version on the `PATH`.
@@ -899,6 +1049,9 @@ rare. Its main value is the base it gives step 3.
    that Nex holds. Users are told how to install Z3 only on systems with no
    built Z3. See [Installing Z3](#installing-z3).
 8. **`across ... after seen` names the elements visited so far**, for any cursor.
+9. **Known conditions are used only by `nex verify` at first.** They prove
+   calls, but do not reject programs until they have been tested in use.
+   See [Proofs only, at first](#proofs-only-at-first).
 
 ## Bugs found while writing this
 
