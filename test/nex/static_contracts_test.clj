@@ -175,6 +175,12 @@ c.f(0)"))))
   (testing "`result` is checked as the routine returns, so it may hold anything until then"
     (is (type-checks? (str quantity "function f(): Quantity do result := 0 result := 1 end")))))
 
+(deftest refinement-parameter-assignment
+  (testing "a parameter typed as a refinement is checked when assigned, as a let is"
+    (is (= ["-5 is not a Quantity: a Quantity n must satisfy `n > 0`."]
+           (type-check-errors (str quantity "function g(q: Quantity) do q := -5 end")))))
+  (is (type-checks? (str quantity "function g(q: Quantity) do q := 5 end"))))
+
 (deftest refinement-parameter
   (is (= ["0 is not a Quantity: a Quantity n must satisfy `n > 0`."]
          (type-check-errors (str quantity "function g(q: Quantity) do end\ng(0)"))))

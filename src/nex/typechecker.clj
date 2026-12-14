@@ -163,6 +163,15 @@
   (when (string? type-name)
     (some-> (:refinements (env-root env)) deref (get type-name))))
 
+(defn- names-refinement?
+  "Whether TYPE-EXPR is a refinement alias, detachable or not
+   (env-lookup-refinement): `Quantity` or `?Quantity`, not `Array[Quantity]`."
+  [env type-expr]
+  (let [type-name (cond
+                    (string? type-expr) type-expr
+                    (and (map? type-expr) (empty? (:type-args type-expr))) (:base-type type-expr))]
+    (some? (env-lookup-refinement env type-name))))
+
 (defn env-lookup-global
   "Look up a top-level global's type. Globals live on the root env and are
    readable from anywhere in the static world (function and class bodies)."
@@ -8096,10 +8105,16 @@
     ;; declared with an alias type (e.g. `f: Transformer`) resolves its methods.
     ;; Refinements in their type arguments stay named (`xs: Array[Quantity]`),
     ;; so storing into one, or `result := raw`, is still recognised as
-    ;; narrowing into them (record-refinement-site!).
-    (doseq [param params]
+    ;; narrowing into them (record-refinement-site!). A parameter typed as a
+    ;; refinement itself (`q: Quantity`) keeps it, as a `let` or a
+    ;; constructor's parameter does, so that `q := q - 5` is checked as
+    ;; narrowing into it (check-assignment).
+    (doseq [param params
+            :let [declared (or (:type param) "Any")]]
       (env-add-var method-env (:name param)
-                   (expand-type-aliases-keeping-refinements env (or (:type param) "Any"))))
+                   (if (names-refinement? env declared)
+                     declared
+                     (expand-type-aliases-keeping-refinements env declared))))
 
     ;; Add Result variable for return type
     (when return-type

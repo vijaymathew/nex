@@ -365,6 +365,28 @@ function make_raw(): Array[Integer] do result := [1, 0] end
              ["Pair" "let bp: Box[Pair[String]] := create Box[Pair[String]].make([\"a\"])"]]]
       (is (violates-on-both? rname (str gap-prelude body)) body))))
 
+;; A parameter typed as a refinement is checked as the routine starts, and
+;; again whenever it is assigned, as a `let` of that type is. Its type used to
+;; be expanded to the base as the routine was checked, so `q := q - 5` was
+;; not seen as narrowing into `Q` and `take(3)` printed -2.
+(deftest assigning-to-a-refinement-parameter-is-checked
+  (testing "a value that does not satisfy it raises"
+    (doseq [body ["function take(q: Q) do q := q - 5 print(q) end\ntake(3)"
+                  "function take(q: ?Q) do q := 0 - 1 end\ntake(nil)"
+                  "class K feature f(q: Q) do q := 0 - q end end\nlet k := create K\nk.f(3)"
+                  "class K create make(q: Q) do q := q - 5 end end\nlet k := create K.make(3)"
+                  "let f := fn (q: Q) do q := q - 5 end\nf(3)"]]
+      (is (violates-on-both? "Q" (str element-prelude body)) body)))
+  (testing "a value that satisfies it passes, and nil passes a detachable one"
+    (is (= ["8" "true" "2"]
+           (both (str element-prelude
+                      "function take(q: Q): Q do q := q + 5 result := q end
+print(take(3))
+function opt(q: ?Q) do q := nil print(q = nil) end
+opt(4)
+let f := fn (q: Q) do q := q + 1 print(q) end
+f(1)"))))))
+
 (deftest refinement-gaps-valid-values-pass
   (testing "valid values pass every one of those sites, and nil passes a detachable one"
     (is (= ["2" "false" "2" "[1, 2]" "{\"b\": 2}" "[nil, 1, nil, 3]" "4"]

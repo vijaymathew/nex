@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Assigning to a parameter of a refinement type is checked.** A parameter
+  typed as a refinement, such as `q: Quantity`, was checked as the routine
+  started but not when the routine assigned it: in a function or a method,
+  `q := q - 5` with `q` at 3 went on with -2. It is now checked like an
+  assignment to a `let` of that type: a constant that can never satisfy the
+  refinement is a type error, and any other value is checked at run time and
+  raises `Refinement Quantity violated`. A constructor's parameter was
+  already checked.
+
 - **More broken calls are caught at compile time.** The check on a call that
   can never meet its precondition now also uses what the code around it
   guarantees, not only constants. Inside a routine that requires
