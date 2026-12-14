@@ -38,7 +38,8 @@ point in the program. The work comes in three parts:
 3. **Prove that routines keep their promises**: that a routine which is called
    correctly meets its `ensure`, for every input. `nex verify` does this with
    the Z3 solver, in the way the Dafny language does. See
-   [Proving routines](#proving-routines).
+   [Proving routines](#proving-routines), and [What it is for](#what-it-is-for)
+   for the uses that motivate it.
 
 ## Background
 
@@ -276,6 +277,84 @@ which A and B must leave room for.
 | **C** | objects | class invariants, what a call leaves unchanged |
 | **D** | help for hard proofs | facts the solver cannot find by itself |
 
+### What it is for
+
+These uses follow from what Nex already is: a language in which contracts are
+written everywhere, a tool for teaching, and the language of *Tight Core, Open
+Edge*. They are listed in order of how well they fit.
+
+**1. Teaching the difference between a test and a proof.** Today a student's
+contracts are checked only on the inputs the student runs, so a wrong invariant
+can pass every test. `nex verify` reports a loop with no invariant and advises
+adding one. When an invariant is too weak, it shows a state that the invariant
+allows and that the program never reaches. The classic exercises are within
+stages A and B: `quotient`, `gcd`, binary search, the largest element,
+insertion sort.
+
+Binary search makes the point best. `mid := (low + high) / 2` overflows when
+`low + high` is larger than the largest `Integer`. The same bug was in the
+Java library's own `binarySearch` for about nine years. A student's tests will
+almost never reach it. Z3 finds it at once, with an input that fails.
+
+**2. Proving the tight core.** The README of `examples/tight_core_open_edge`
+describes "a constrained core the compiler proves correct". Today that is true
+of types only. `nex verify` makes it true of behaviour as well. A core of pure
+functions over values, such as `Quantity`, `Money`, `sum_of` and the order
+state machine, is what stages A and B handle. The shell, with its input,
+output, payments and mail, is what `nex verify` reports as not covered, and
+the design keeps it thin. Nex can then say: write a pure core with contracts
+and it is proved; keep effects at the edge, where they are checked at run time.
+
+**3. Contracts already written give more.** `examples/` and `lib/` already have
+803 preconditions (see [Which types to add next](#which-types-to-add-next)),
+and postconditions and invariants besides. Most tools for proving programs
+first ask their users to write specifications. Nex users have them already, so
+`nex verify` finds problems with nothing added:
+
+- calls that cannot be shown to meet a precondition;
+- mistakes in contracts themselves: a postcondition that can overflow, as in
+  `quotient`, or an invariant that no constructor can establish;
+- overflow, division by zero and indexes out of bounds in code it proves.
+
+**4. Checking code written by an AI agent.** A person writes the contract, an
+agent writes the body, and `nex verify` checks one against the other. This is
+better than relying on tests:
+
+- a contract is short enough for a person to review, and generated code often
+  is not;
+- a failed obligation comes with an input that breaks the code, which an agent
+  can act on;
+- a proved routine cannot have been fitted to the tests.
+
+Contracts are already the usual way of stating intent in Nex, so it suits this
+better than most languages. Of these uses, it is the one most likely to matter
+beyond teaching.
+
+**5. Finding inputs that random testing misses.** `nex check` chooses inputs at
+random, and seldom chooses values such as `(MAX, MAX - 1)`. Z3 works such
+values out instead of searching for them. [Results](#results) already joins the
+two: Z3 suggests an input, and the machinery of `nex check` confirms it. This
+strengthens `nex check` even for people who never read a proof.
+
+**6. Libraries proved once for every caller.** A routine in `lib/` whose
+`ensure` is proved gives facts to every program that calls it (see
+[Calls](#calls)). `lib/math` and `lib/text` are the natural places to start.
+
+**7. Later: removing run-time checks.** This is a [non-goal](#non-goals) for
+now, but it is the payoff for programs in production. A precondition proved at
+every call needs no check at run time, so contracts would cost less where speed
+matters.
+
+**Where it will help little.** Most code in `examples/` is methods that change
+fields, input and output, graphics, HTTP and concurrency. Until stage C, most
+of it will be unknown. So the claim is not that Nex proves programs. It is
+that Nex proves algorithms and cores, and says exactly where the proof stops.
+
+Uses 1 and 2 should lead, since they match what Nex already says about itself,
+and use 4 is the reason the work matters beyond teaching. Each has a first
+example: binary search, `order_core.nex`, and an agent that runs `nex verify` on
+the code it has written.
+
 ### How a proof works
 
 ```nex
@@ -319,6 +398,9 @@ A loop may run any number of times, so it cannot be followed step by step. Its
 Other obligations come from the code itself: the precondition of each call, each
 `assert`, each value given a refinement type, each division, and each arithmetic
 operation that might overflow.
+
+[The obligations for `quotient`](#appendix-the-obligations-for-quotient) shows
+them written out as Z3 reads them.
 
 **Contracts have obligations too.** The postcondition above might have been
 written `a < (result + 1) * b`. That reads better, but `(result + 1) * b` can
@@ -405,7 +487,7 @@ parameters and locals, with `if`, loops, `assert`, calls and recursion.
   imitating 64-bit arithmetic, and it is how overflow is found.
 - **Division.** `/` and `%` round toward zero in Nex, but not in Z3's language.
   The translation must allow for this, or proofs about negative numbers will be
-  wrong.
+  wrong. The [appendix](#division) gives a translation.
 - **Multiplying two variables** makes a problem that no solver can always
   decide. Some of these will be unknown.
 - **`Real`** is unknown at first. Z3 can reason about floating-point numbers,
@@ -595,12 +677,46 @@ Only `nex verify` uses Z3. Compiling and running programs never does. Nex runs
 it as a separate program and sends it text in SMT-LIB, the standard language for
 solvers, so another solver could be used instead.
 
-- **Users install Z3 themselves.** If it is missing, `nex verify` says how to
-  install it on the user's system, and stops.
-- **Results must be repeatable.** Different versions can prove different things,
-  so Nex should state the version it is tested with, warn about others, and fix
-  the random seed. The limit on each proof should be Z3's count of its own work
-  rather than time, so that a slow machine gives the same answer as a fast one.
+Z3 understands strings and arrays directly, and objects can be described in
+terms of what it does understand. See
+[Other types in Z3](#appendix-other-types-in-z3).
+
+- **Nex installs Z3.** Users need not know about it. See
+  [Installing Z3](#installing-z3).
+- **Results must be repeatable.** Different versions can prove different things.
+  Because Nex installs one version of Z3, every user gets the same answers, and
+  moving to a new version is a change to Nex that its tests check. Nex also
+  fixes the random seed. The limit on each proof should be Z3's count of its own
+  work rather than time, so that a slow machine gives the same answer as a fast
+  one.
+
+#### Installing Z3
+
+Z3 is under the MIT license, so Nex may give it out with its own files,
+together with that license. Z3's releases have programs built for Linux, macOS
+and Windows, on x64 and arm64.
+
+- **The installer gets it.** `install.sh` and `install.ps1` download one chosen
+  release of Z3 for the user's system and put it with `nex.jar`. They check it
+  against a checksum written into the installer, as they already check Nex's
+  own release against `SHA256SUMS`. An option skips it.
+- **Otherwise `nex verify` gets it, the first time it runs.** It downloads the
+  same release, checks it against a checksum built into Nex, and keeps it in
+  the user's Nex folder. People who never run `nex verify` do not download it.
+- **A checksum never comes from where Z3 is downloaded.** If it did, whoever
+  changed the download could change the checksum too.
+- **Nex looks for Z3 in this order:** a path the user gives, in `NEX_Z3`; the
+  copy Nex installed; `z3` on the `PATH`. A version other than Nex's own gets a
+  warning that its answers may differ.
+- **Some systems have no built Z3**, such as Linux with musl (Alpine), or with
+  an older glibc than Z3 was built for. There, `nex verify` says how to install
+  Z3 on that system, and stops.
+
+Nex does not load Z3 into its own process, though Maven packages exist that
+would allow it, such as `tools.aqua:z3-turnkey`. Those would make every Nex
+download larger, and would lose what a separate program gives: a crash in Z3
+cannot stop Nex, a proof that runs too long can be stopped by ending the
+process, and another solver can be used by naming another program.
 
 ## Which types to add next
 
@@ -651,8 +767,9 @@ Each step can be merged on its own.
 3. **`nex verify` for calls**, with the extra facts listed above. It is built
    on obligations, with ranges as the only prover.
 4. **Strings in ranges:** constants first, then lengths and emptiness.
-5. **Z3 as the second prover**, for the same obligations. This settles how Z3 is
-   run and reported before there is much for it to prove.
+5. **Z3 as the second prover**, for the same obligations, and the installers
+   and `nex verify` getting Z3. This settles how Z3 is installed, run and
+   reported before there is much for it to prove.
 6. **Stage A without loops:** postconditions, overflow, division and calls.
 7. **Stage A with loops:** invariants, variants, the report for loops without an
    invariant, and `invariant` in `repeat` and `across`.
@@ -684,6 +801,9 @@ rare. Its main value is the base it gives step 3.
 - **`across ... after`:** every kind of collection, a `Cursor`, and a class with
   a cursor of its own, on both backends.
 - **Inheritance:** a redefined method gives no facts from its `require`.
+- **Installing Z3:** both installers and the first run of `nex verify`, on each
+  system Z3 is built for. Also a download that does not match its checksum, a
+  system with no built Z3, `NEX_Z3`, and a different version on the `PATH`.
 - **Existing programs:** the full test suite and every file in `examples/`
   still pass. A new rejection there is either a real mistake or a bug in this
   check.
@@ -710,13 +830,15 @@ rare. Its main value is the base it gives step 3.
    option, since its purpose is to reason about contracts.
 3. **Stages A and B come first.** The design must leave room for C and D (see
    [Keeping C and D possible](#keeping-c-and-d-possible)).
-4. **`nex verify` depends on Z3.**
+4. **`nex verify` depends on Z3**, which it runs as a separate program.
 5. **A loop with no invariant is reported**, with the advice to add one.
 6. **An unknown result does not make `nex verify` fail.** It exits with 0, or
    with 1 under `--strict`, for use in CI. A *failed* obligation is different: it
    comes with an input that breaks the program, and always exits with 1.
-7. **Users install Z3 themselves.** When it is missing, `nex verify` prints how
-   to install it on the user's system.
+7. **Nex installs Z3.** The installer downloads one chosen version, or
+   `nex verify` does the first time it runs, and checks it against a checksum
+   that Nex holds. Users are told how to install Z3 only on systems with no
+   built Z3. See [Installing Z3](#installing-z3).
 8. **`across ... after seen` names the elements visited so far**, for any cursor.
 
 ## Bugs found while writing this
@@ -744,3 +866,258 @@ None of these come from the contract check.
 
    take(3)
    ```
+
+## Appendix: the obligations for `quotient`
+
+This shows how `nex verify` would turn `quotient` (from
+[How a proof works](#how-a-proof-works)) into SMT-LIB for Z3. The results given
+are the ones expected; these have not yet been run through Z3.
+
+### The form of an obligation
+
+Each obligation is a list of facts, given with `assert`, followed by the
+*opposite* of the goal. Z3 is asked whether any values make all of them true:
+
+- `unsat`: no values break the goal, so it is proved.
+- `sat`: Z3 has found values that break it. `(get-model)` returns them, and
+  `nex verify` runs the routine with them to see whether it really fails.
+
+Z3's integers have no limit, so every Nex `Integer` gets a fact that it fits in
+64 bits, and every operation gets an obligation that its result does too. All
+the obligations below begin with:
+
+```smt2
+(set-logic ALL)
+(define-fun MIN () Int (- 9223372036854775808))
+(define-fun MAX () Int 9223372036854775807)
+(define-fun int64 ((x Int)) Bool (and (<= MIN x) (<= x MAX)))
+```
+
+### The loop
+
+**1. The invariant holds when the loop starts.** The code so far runs straight
+through, so every variable has a known value: `result` is 0, its default, and
+`left` is `a`. Each assignment gives a new name.
+
+```smt2
+(push)
+(declare-const a Int)
+(declare-const b Int)
+(assert (int64 a))
+(assert (int64 b))
+(assert (>= a 0))                          ; require not_negative
+(assert (> b 0))                           ; require positive
+
+(define-fun result0 () Int 0)              ; result's default
+(define-fun left0   () Int a)              ; let left := a
+
+(assert (not (and (= a (+ (* result0 b) left0))   ; split
+                  (>= left0 0))))                 ; enough
+(check-sat)                                ; unsat: proved
+(pop)
+```
+
+**2. One run of the body keeps the invariant.** The loop may already have run
+any number of times, so `result` and `left` are *new, unknown* values. All that
+is known about them is the invariant, and that the `until` condition is false.
+The body is then followed once.
+
+```smt2
+(push)
+(declare-const a Int)
+(declare-const b Int)
+(declare-const result Int)                 ; values at the start of some run
+(declare-const left Int)
+(assert (and (int64 a) (int64 b) (int64 result) (int64 left)))
+(assert (>= a 0))
+(assert (> b 0))
+(assert (= a (+ (* result b) left)))       ; invariant split
+(assert (>= left 0))                       ; invariant enough
+(assert (not (< left b)))                  ; until is false, so the body runs
+
+(define-fun result1 () Int (+ result 1))   ; result := result + 1
+(define-fun left1   () Int (- left b))     ; left := left - b
+
+(assert (not (and (= a (+ (* result1 b) left1))
+                  (>= left1 0))))
+(check-sat)                                ; unsat: proved
+(pop)
+```
+
+`split` holds because `(result + 1) * b + (left - b)` equals `result * b + left`.
+`enough` holds because `left >= b`.
+
+**3. The variant decreases.** The facts are those of 2. Only the goal changes:
+
+```smt2
+(assert (not (and (>= left 0)              ; the variant is not negative
+                  (< left1 left))))        ; and gets smaller
+```
+
+**4. The postcondition holds when the loop ends.** The values are again unknown,
+and the `until` condition is now true:
+
+```smt2
+; the declarations, Integer limits, require and invariant of 2, then:
+(assert (< left b))                        ; the loop has ended
+(assert (not (and (<= (* result b) a)
+                  (< (- a (* result b)) b))))   ; ensure close
+(check-sat)                                ; unsat: proved
+```
+
+### Overflow
+
+Each operation, in the body or in a contract, gets a goal `(int64 ...)`, with
+the facts known where it is evaluated:
+
+| Operation | Facts | Goal |
+|---|---|---|
+| `result + 1` in the body | those of 2 | `(int64 (+ result 1))` |
+| `left - b` in the body | those of 2 | `(int64 (- left b))` |
+| `result * b` in `split`, at the start and after each run | those of 1 and 2 | `(int64 (* result b))` |
+| `result * b + left` in `split` | those of 1 and 2 | `(int64 (+ (* result b) left))` |
+| `result * b` and `a - result * b` in `close` | those of 4 | `(int64 ...)` |
+
+All are `unsat`, but some need the solver to reason about multiplication. For
+example, `result + 1` is safe only because `result * b = a - left <= MAX - b`
+and `b >= 1`.
+
+### A failure
+
+If the postcondition is written `a < (result + 1) * b`, its overflow obligation,
+with the facts of 4, is:
+
+```smt2
+(assert (not (int64 (* (+ result 1) b))))
+(check-sat)                                ; sat
+(get-model)
+; one possible answer: a = 9223372036854775807, b = 9223372036854775806,
+;                      result = 1, left = 1
+```
+
+Only `a` and `b` are parameters, so `nex verify` runs
+`quotient(9223372036854775807, 9223372036854775806)`. The overflow happens, so
+the obligation is reported as failed, as in the report under
+[Results](#results).
+
+Running the routine is what tells a failure from a weak invariant. Without
+`enough: left >= 0`, obligation 4 is `sat`, with a negative `left`. No real call
+reaches that state, so running `quotient` with the `a` and `b` of that answer
+succeeds, and the result is unknown, not failed.
+
+### Division
+
+`quotient` does not divide, but division is easy to translate wrongly. In
+SMT-LIB, `(div -7 2)` is `-4`, while in Nex `-7 / 2` is `-3`. Nex's `/` is
+translated with a function that rounds toward zero:
+
+```smt2
+(define-fun nex-div ((x Int) (y Int)) Int
+  (ite (= (>= x 0) (> y 0))
+       (div (abs x) (abs y))
+       (- (div (abs x) (abs y)))))
+```
+
+Each `/` also gets two obligations: `(not (= y 0))`, and
+`(int64 (nex-div x y))`, which fails for `MIN / -1`.
+
+## Appendix: other types in Z3
+
+Z3 reasons about strings and arrays directly. It has no objects, but they can
+be described with what it has, as Dafny does. The difficulty lies less in the
+types than in two other things: what a call may change, with two names for the
+same object, and statements about every element.
+
+### Strings
+
+Z3 has strings, with `str.len`, `str.at`, `str.++`, `str.contains`,
+`str.prefixof`, `str.indexof` and regular expressions. A Nex string never
+changes, so it can be a plain value:
+
+```smt2
+(declare-const title String)
+(assert (not (= title "")))                 ; require title /= ""
+(assert (not (> (str.len title) 0)))        ; goal: title.length > 0
+(check-sat)                                 ; unsat: proved
+```
+
+Z3 counts Unicode characters. If Nex's `length` counts something else for
+characters outside the basic set, such as UTF-16 units, the translation must
+allow for it (see [Stage B](#stage-b-strings-and-arrays)).
+
+### Arrays
+
+In Z3, `(Array Int Int)` is a map from every integer to an integer, read with
+`select` and written with `store`. A Nex array is such a map and a length:
+
+```smt2
+(declare-const xs (Array Int Int))
+(declare-const xs_len Int)
+(declare-const i Int)
+; xs.put(i, 5), then xs.get(i) = 5?
+(assert (and (<= 0 i) (< i xs_len)))        ; obligation from put
+(assert (not (= (select (store xs i 5) i) 5)))
+(check-sat)                                 ; unsat: proved
+```
+
+Two things make arrays harder than numbers:
+
+- **Statements about every element**, from `all`, `any` or an invariant such as
+  `none_above(seen, result)`, become `forall` in Z3. Z3 proves these by finding
+  terms to try them with, and it may not find the right ones. This is the main
+  reason stage B will leave more unknown than stage A.
+- **Two names for one array.** A Nex array is shared, not copied, so the model
+  above is too simple once an array has been passed on or stored. It is then
+  described as an object, as below.
+
+### Objects
+
+Z3 has no objects. The usual description, used by Dafny and Boogie, is:
+
+- An object is a value of a sort `Ref`, which says only which object it is.
+- Each field is a map from `Ref` to its value, the *heap* for that field.
+- Assigning a field gives a new map, as assigning a variable gives a new name
+  in [the loop obligations](#the-loop).
+
+This is enough to find the problem of two names for one account described in
+[Stage C](#stage-c-objects):
+
+```smt2
+(declare-sort Ref 0)
+(declare-const a Ref)
+(declare-const b Ref)
+(declare-const balance0 (Array Ref Int))    ; every object's balance, before
+
+; a.deposit(10): assume its ensure, and that it changes only a.balance
+(define-fun balance1 () (Array Ref Int)
+  (store balance0 a (+ (select balance0 a) 10)))
+
+; goal: b.balance is unchanged
+(assert (not (= (select balance1 b) (select balance0 b))))
+(check-sat)                                 ; sat
+(get-model)                                 ; a = b
+```
+
+Z3 finds that `a` and `b` may be the same account. A `require other /= this`
+gives `(assert (not (= a b)))`, and the goal is then proved.
+
+This also shows what `modifies` is for. Without it, a call must replace
+`balance0` with a `balance1` about which nothing is known, and no balance of
+any object survives the call.
+
+The rest of a class is described the same way:
+
+- **The type of an object at run time** is a function
+  `(declare-fun dtype (Ref) Type)`, so that `if x is B` can give facts.
+- **Class invariants** are formulas over the field maps.
+- **Generic classes** get a sort or a map for each type they are used with.
+- **`Set` and `Map`** become `(Array T Bool)` and `(Array K V)`, with a set of
+  the keys present.
+
+### What Z3 does poorly
+
+- **`Real`.** Z3 has floating-point numbers, but proofs with them are slow.
+- **Mixing strings and integers**, as in `to_string` or parsing, often makes
+  the solver give up.
+- **Functions held in variables.** A function whose body is unknown can be
+  described, but then nothing is known about its results.
