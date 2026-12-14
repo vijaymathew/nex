@@ -1,7 +1,9 @@
 # Proposal: Checking and proving contracts
 
 Status: **draft**. Step 1, the check on constant arguments, is implemented
-(`src/nex/static_contracts.clj`). This proposal covers the steps after it.
+(`src/nex/static_contracts.clj`), and so is the range evaluator of step 2
+(`src/nex/ranges.clj`), though nothing uses it yet. This proposal covers the
+steps after step 1.
 
 ## Summary
 
@@ -103,6 +105,18 @@ A condition is broken down like this:
 | anything else | nothing | nothing |
 
 When a variable has several facts, its range is where they overlap.
+
+The evaluator (`src/nex/ranges.clj`) learns a little more than the table, in
+ways that are still never too narrow:
+
+- The other side of a comparison may be any expression, including another
+  variable: `n < m` gives `n` a range below the largest value of `m`, and `m`
+  one above the smallest value of `n`.
+- `n /= 5` can remove 5 when it is an end of the range of `n`, so that
+  `b /= 0` with `b` from 0 to 10 gives 1 to 10.
+- `a and b` when false, and `a or b` and `a implies b` when true, give
+  whatever holds in either case. With `n` from 0 to 100, `n < 5 or n < 10`
+  gives 0 to 9.
 
 Part 1 tracks `Integer` and `Boolean` parameters and locals. Constants of the
 types step 1 handles (`Integer`, `Boolean`, `Char`) are checked as they are now.
@@ -762,8 +776,16 @@ Each step can be merged on its own.
 1. **Fix `retry` for nil checks.** Done. Rule 3 was also missing from the
    existing nil checks. `kill-retried-non-nil!` in `typechecker.clj` applies it,
    and facts should use the same function.
-2. **Ranges as errors.** Ranges in `static_contracts.clj`, facts in the type
-   environment, and facts from `require` and `if`, for `Integer` and `Boolean`.
+2. **Ranges as errors.** In two parts:
+   1. *The range evaluator.* Done, in `src/nex/ranges.clj`. It evaluates a
+      condition over ranges, says whether evaluating it might raise, and
+      narrows ranges by a condition, following
+      [Where facts come from](#where-facts-come-from). The tests compare it
+      with trying every value. Nothing uses it yet.
+   2. *Facts in the type checker.* Facts in the type environment, from
+      `require` and `if`, for `Integer` and `Boolean`, removed by the rules in
+      [When a fact stops holding](#when-a-fact-stops-holding), and used by the
+      check on calls.
 3. **`nex verify` for calls**, with the extra facts listed above. It is built
    on obligations, with ranges as the only prover.
 4. **Strings in ranges:** constants first, then lengths and emptiness.

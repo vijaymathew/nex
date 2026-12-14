@@ -1,0 +1,398 @@
+(ns nex.ranges
+  "Contracts checked at compile time, step 2: conditions evaluated over the
+   range of values each variable may have, rather than over constants
+   (docs/proposals/static-contracts.md).
+
+   An *environment* maps a variable's name to its range: an `Integer` is
+   every value from a lower to an upper bound, and a `Boolean` is true, false
+   or either. A name the environment does not hold is unknown.
+
+   `evaluate` gives an expression's possible values, and whether evaluating
+   it might raise (an overflow, a zero divisor). `assume` narrows an
+   environment to the values for which a condition is true, or false: the
+   facts an `if` or a `require` gives. `answer` says whether a condition is
+   true for every value, false for every value, or neither.
+
+   Every answer must hold for every value in the environment, so a range may
+   be too wide but never too narrow: too wide only misses an error, which the
+   run-time check still catches, but too narrow would reject a program that
+   works. The tests in nex.ranges-test compare each answer with trying every
+   value.")
+
+;; ---------------------------------------------------------------------------
+;; Ranges
+;;
+;; A range is never empty. An operation that would make one empty gives nil
+;; instead, and an environment with an empty range is nil: no values reach
+;; that point of the program.
+
+(def ^:private MIN Long/MIN_VALUE)
+(def ^:private MAX Long/MAX_VALUE)
+
+(defn int-range
+  "The Integers from LO to HI, or nil when there are none. Bounds outside
+   the Integer range are cut to it."
+  [lo hi]
+  (let [lo (max lo MIN)
+        hi (min hi MAX)]
+    (when (<= lo hi)
+      {:kind :int :lo (long lo) :hi (long hi)})))
+
+(def any-integer (int-range MIN MAX))
+
+(defn boolean-values
+  "A Boolean that is one of VALUES (true, false or both), or nil when VALUES
+   is empty."
+  [values]
+  (when (seq values)
+    {:kind :bool :values (set values)}))
+
+(def any-boolean (boolean-values [true false]))
+
+(defn- char-value [code-point]
+  {:kind :char :code-point (long code-point)})
+
+(defn- singleton? [{:keys [lo hi]}] (= lo hi))
+
+(defn meet
+  "The values in both ranges A and B, or nil when there are none."
+  [a b]
+  (case (:kind a)
+    :int (int-range (max (:lo a) (:lo b)) (min (:hi a) (:hi b)))
+    ;; Not `(filter (:values b) ...)`: the set returns false for false.
+    :bool (boolean-values (filter #(contains? (:values b) %) (:values a)))
+    :char (when (= a b) a)))
+
+(defn join
+  "A range that holds every value of A and every value of B. :none (no
+   value) and :unknown (any value) are accepted too."
+  [a b]
+  (cond
+    (= :none a) b
+    (= :none b) a
+    (or (= :unknown a) (= :unknown b) (not= (:kind a) (:kind b))) :unknown
+    :else (case (:kind a)
+            :int (int-range (min (:lo a) (:lo b)) (max (:hi a) (:hi b)))
+            :bool (boolean-values (into (:values a) (:values b)))
+            :char (if (= a b) a :unknown))))
+
+(defn join-envs
+  "An environment that holds every state of A and of B. Either may be nil."
+  [a b]
+  (cond
+    (nil? a) b
+    (nil? b) a
+    :else (merge-with join a b)))
+
+;; ---------------------------------------------------------------------------
+;; Evaluation
+;;
+;; A result is {:value v :raises? r}. V is a range, :none when no evaluation
+;; gives a value (each one raises), or :unknown when nothing is known. It
+;; holds every value an evaluation that does not raise may give. R is true
+;; when some evaluation might raise.
+
+(defn- result [value raises?] {:value value :raises? (boolean raises?)})
+
+(def ^:private unknown (result :unknown true))
+
+(defn bound-name
+  "The name NODE reads, when it is a bare name: an identifier, or the
+   paren-less, argument-less call a bare name can also parse as."
+  [node]
+  (case (:type node)
+    :identifier (:name node)
+    :call (when (and (nil? (:target node)) (not (:has-parens node)) (empty? (:args node)))
+            (:method node))
+    nil))
+
+(defn- exact-range
+  "The result of an Integer operation whose results, computed without
+   overflow, lie from LO to HI. Results outside the Integer range raise."
+  [lo hi raises?]
+  (let [overflows? (or (< lo MIN) (> hi MAX))]
+    (result (or (int-range lo hi) :none) (or raises? overflows?))))
+
+(defn- divisor-parts
+  "The negative and the positive part of divisor range D, without 0."
+  [{:keys [lo hi]}]
+  (cond-> []
+    (neg? lo) (conj [lo (min hi -1)])
+    (pos? hi) (conj [(max lo 1) hi])))
+
+(defn- divide
+  "A / B, truncating toward zero. While the divisor keeps one sign, the
+   quotient only grows or only shrinks with each operand, so its extremes
+   are at the corners."
+  [a b]
+  (let [quotients (for [[dlo dhi] (divisor-parts b)
+                        x [(:lo a) (:hi a)]
+                        d [dlo dhi]]
+                    (quot (bigint x) (bigint d)))]
+    (if (empty? quotients)
+      (result :none true)
+      (exact-range (apply min quotients) (apply max quotients)
+                   (<= (:lo b) 0 (:hi b))))))
+
+(defn- remainder
+  "A % B, with the sign of the dividend. MIN % -1 is 0, so only a zero
+   divisor raises."
+  [a b]
+  (let [parts (divisor-parts b)
+        raises? (<= (:lo b) 0 (:hi b))]
+    (cond
+      (empty? parts) (result :none true)
+      (and (singleton? a) (singleton? b))
+      (result (let [r (rem (bigint (:lo a)) (bigint (:lo b)))] (int-range r r)) false)
+      :else
+      (let [;; Each remainder is smaller than its divisor, and no larger than
+            ;; its dividend.
+            largest (dec (apply max (map (fn [[dlo dhi]] (max (abs (bigint dlo)) (abs (bigint dhi)))) parts)))
+            smallest (apply min (map (fn [[dlo dhi]] (if (neg? dlo) (- (bigint dhi)) dlo)) parts))]
+        (cond
+          ;; Every dividend is below every divisor: it is its own remainder.
+          (and (>= (:lo a) 0) (< (:hi a) smallest)) (result a raises?)
+          (and (<= (:hi a) 0) (< (- (bigint (:lo a))) smallest)) (result a raises?)
+          :else (result (int-range (if (neg? (:lo a)) (max (:lo a) (- largest)) 0)
+                                   (if (pos? (:hi a)) (min (:hi a) largest) 0))
+                        raises?))))))
+
+(defn- arithmetic [op a b]
+  (case op
+    "+" (exact-range (+' (:lo a) (:lo b)) (+' (:hi a) (:hi b)) false)
+    "-" (exact-range (-' (:lo a) (:hi b)) (-' (:hi a) (:lo b)) false)
+    "*" (let [ps (for [x [(:lo a) (:hi a)] y [(:lo b) (:hi b)]] (*' x y))]
+          (exact-range (apply min ps) (apply max ps) false))
+    "/" (divide a b)
+    "%" (remainder a b)))
+
+(defn- compare-ints
+  "The values A OP B may have, for Integer ranges A and B."
+  [op a b]
+  (let [both #{true false}]
+    (case op
+      "<" (cond (< (:hi a) (:lo b)) #{true} (>= (:lo a) (:hi b)) #{false} :else both)
+      "<=" (cond (<= (:hi a) (:lo b)) #{true} (> (:lo a) (:hi b)) #{false} :else both)
+      ">" (compare-ints "<" b a)
+      ">=" (compare-ints "<=" b a)
+      "=" (cond (and (singleton? a) (= a b)) #{true}
+                (or (< (:hi a) (:lo b)) (< (:hi b) (:lo a))) #{false}
+                :else both)
+      "/=" (set (map not (compare-ints "=" a b))))))
+
+(defn- compare-values
+  "The values A OP B may have, for ranges A and B, or nil when it is not
+   known."
+  [op a b]
+  (case [(:kind a) (:kind b)]
+    [:int :int] (compare-ints op a b)
+    ;; Few enough values to try them all.
+    [:bool :bool] (case op
+                    "=" (set (for [x (:values a) y (:values b)] (= x y)))
+                    "/=" (set (for [x (:values a) y (:values b)] (not= x y)))
+                    nil)
+    [:char :char] (case op
+                    "=" #{(= a b)}
+                    "/=" #{(not= a b)}
+                    nil)
+    nil))
+
+(def ^:private comparisons #{"=" "/=" "<" "<=" ">" ">="})
+
+(declare evaluate assume)
+
+(defn- as-boolean
+  "Result R of a condition, with any value that is not a Boolean range read
+   as an unknown Boolean."
+  [r]
+  (if (or (= :none (:value r)) (= :bool (:kind (:value r))))
+    r
+    (result any-boolean true)))
+
+(defn- may-be? [r v]
+  (contains? (:values (:value r)) v))
+
+(defn- logical
+  "`and`, `or` or `implies`. The right side runs only when the left does not
+   settle the answer, and it runs knowing the left's value."
+  [env op left right]
+  (let [l (as-boolean (evaluate env left))
+        ;; The left value with which the right side runs, and the answer when
+        ;; the left settles it.
+        [runs-right-when settled] (case op
+                                    "and" [true false]
+                                    "or" [false true]
+                                    "implies" [true true])
+        right-env (when (may-be? l runs-right-when) (assume env left runs-right-when))
+        r (when right-env (as-boolean (evaluate right-env right)))
+        settled-value (when (may-be? l (not runs-right-when)) (boolean-values [settled]))]
+    (result (reduce join :none (remove nil? [settled-value (:value r)]))
+            (or (:raises? l) (:raises? r)))))
+
+(defn- conditional
+  "`when c then a else b`. Each branch runs knowing the condition's value."
+  [env {:keys [condition consequent alternative]}]
+  (let [c (as-boolean (evaluate env condition))
+        branch (fn [v node]
+                 (when-let [e (and (may-be? c v) (assume env condition v))]
+                   (evaluate e node)))
+        rs (remove nil? [(branch true consequent) (branch false alternative)])]
+    (result (reduce join :none (map :value rs))
+            (or (:raises? c) (some :raises? rs)))))
+
+(defn evaluate
+  "What NODE may evaluate to in ENV: {:value v :raises? r} (see above). In a
+   nil ENV, which no state reaches, nothing is evaluated."
+  [env node]
+  (cond
+    (nil? env) (result :none false)
+    (not (map? node)) unknown
+    :else
+    (case (:type node)
+      :integer (let [v (:value node)]
+                 (if (and (integer? v) (<= MIN v MAX)) (result (int-range v v) false) unknown))
+      :boolean (let [v (:value node)]
+                 (if (boolean? v) (result (boolean-values [v]) false) unknown))
+      ;; `#a` parses to its code point.
+      :char (let [v (:value node)]
+              (if (integer? v) (result (char-value v) false) unknown))
+      (:identifier :call) (if-let [v (get env (bound-name node))]
+                            (result v false)
+                            unknown)
+      :unary (let [r (evaluate env (:expr node))
+                   v (:value r)]
+               (cond
+                 (= :none v) r
+                 (and (= "-" (:operator node)) (= :int (:kind v)))
+                 (exact-range (- (bigint (:hi v))) (- (bigint (:lo v))) (:raises? r))
+                 (= "not" (:operator node))
+                 (let [b (as-boolean r)]
+                   (if (= :none (:value b))
+                     b
+                     (result (boolean-values (map not (:values (:value b)))) (:raises? b))))
+                 :else unknown))
+      :binary (let [op (:operator node)]
+                (if (#{"and" "or" "implies"} op)
+                  (logical env op (:left node) (:right node))
+                  ;; Both sides run, the left first.
+                  (let [l (evaluate env (:left node))
+                        r (evaluate env (:right node))
+                        raises? (or (:raises? l) (:raises? r))
+                        lv (:value l)
+                        rv (:value r)]
+                    (cond
+                      (or (= :none lv) (= :none rv)) (result :none raises?)
+                      (comparisons op)
+                      (if-let [vs (compare-values op lv rv)]
+                        (result (boolean-values vs) raises?)
+                        (result any-boolean true))
+                      (and (#{"+" "-" "*" "/" "%"} op) (= :int (:kind lv) (:kind rv)))
+                      (let [a (arithmetic op lv rv)]
+                        (update a :raises? #(or % raises?)))
+                      :else unknown))))
+      :when (conditional env node)
+      unknown)))
+
+;; ---------------------------------------------------------------------------
+;; Facts
+
+(def ^:private negated {"<" ">=" "<=" ">" ">" "<=" ">=" "<" "=" "/=" "/=" "="})
+(def ^:private mirrored {"<" ">" "<=" ">=" ">" "<" ">=" "<=" "=" "=" "/=" "/="})
+
+(defn- int-constraint
+  "The Integers x for which `x OP y` can hold, for some y in range B."
+  [op x b]
+  (case op
+    "<" (int-range MIN (dec' (:hi b)))
+    "<=" (int-range MIN (:hi b))
+    ">" (int-range (inc' (:lo b)) MAX)
+    ">=" (int-range (:lo b) MAX)
+    "=" b
+    ;; A range cannot leave out a value from its middle, only from an end.
+    "/=" (cond (not (singleton? b)) x
+               (= (:lo b) (:lo x)) (int-range (inc' (:lo x)) MAX)
+               (= (:lo b) (:hi x)) (int-range MIN (dec' (:hi x)))
+               :else x)))
+
+(defn- narrow-name
+  "ENV knowing that `NODE OP other` holds, for an `other` whose values are
+   in range B: narrowed when NODE is a name ENV holds. nil when no value of
+   NODE can hold."
+  [env node op b]
+  (let [name (bound-name node)
+        x (get env name)]
+    (if (and x (map? b) (= (:kind x) (:kind b)))
+      (let [allowed (case (:kind x)
+                      :int (int-constraint op x b)
+                      :bool (case op
+                              "=" b
+                              "/=" (boolean-values (map not (:values b)))
+                              x)
+                      x)
+            narrowed (some->> allowed (meet x))]
+        (when narrowed (assoc env name narrowed)))
+      env)))
+
+(defn- narrow-comparison
+  [env op left right polarity]
+  (let [op (if polarity op (negated op))
+        env (narrow-name env left op (:value (evaluate env right)))]
+    (when env
+      (narrow-name env right (mirrored op) (:value (evaluate env left))))))
+
+(defn- narrow
+  "ENV knowing that NODE gives POLARITY, by the shape of NODE."
+  [env node polarity]
+  (case (:type node)
+    :unary (if (= "not" (:operator node))
+             (assume env (:expr node) (not polarity))
+             env)
+    :binary
+    (let [{:keys [operator left right]} node]
+      (case operator
+        "and" (if polarity
+                (-> env (assume left true) (assume right true))
+                (join-envs (assume env left false)
+                           (-> env (assume left true) (assume right false))))
+        "or" (if polarity
+               (join-envs (assume env left true)
+                          (-> env (assume left false) (assume right true)))
+               (-> env (assume left false) (assume right false)))
+        "implies" (if polarity
+                    (join-envs (assume env left false)
+                               (-> env (assume left true) (assume right true)))
+                    (-> env (assume left true) (assume right false)))
+        ("=" "/=" "<" "<=" ">" ">=") (narrow-comparison env operator left right polarity)
+        env))
+    :when (let [{:keys [condition consequent alternative]} node]
+            (join-envs (-> env (assume condition true) (assume consequent polarity))
+                       (-> env (assume condition false) (assume alternative polarity))))
+    (:identifier :call) (let [name (bound-name node)
+                              x (get env name)]
+                          (if (= :bool (:kind x))
+                            (when-let [narrowed (meet x (boolean-values [polarity]))]
+                              (assoc env name narrowed))
+                            env))
+    env))
+
+(defn assume
+  "ENV narrowed to the states in which condition NODE evaluates to POLARITY
+   (true or false) without raising, or nil when there are none. The result
+   may hold more than those states, never fewer."
+  [env node polarity]
+  (when (and env (may-be? (as-boolean (evaluate env node)) polarity))
+    (narrow env node polarity)))
+
+(defn answer
+  "Whether condition NODE holds in ENV: :false when no state in which it
+   gives a value gives true, :true when every state gives true without
+   raising, else :unknown. Also :unknown in a nil ENV, which no state
+   reaches, and when every evaluation raises."
+  [env node]
+  (if (nil? env)
+    :unknown
+    (let [{:keys [value raises?]} (as-boolean (evaluate env node))]
+      (cond
+        (= #{false} (:values value)) :false
+        (and (= #{true} (:values value)) (not raises?)) :true
+        :else :unknown))))
