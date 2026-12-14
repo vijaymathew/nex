@@ -39,29 +39,107 @@
              :when condition]
          (-> site
              (dissoc :assertions)
-             (assoc :label label :condition condition :clause i)))))
+             (assoc :label label :condition condition :clause i
+                    :in-caller-terms (get (:in-caller-terms site) i))))))
 
-(defn prove-by-ranges
+;; ---------------------------------------------------------------------------
+;; Purity
+;;
+;; The type checker notes, for each free function, what in its body may make
+;; it give a different answer for the same values, and which free functions
+;; it calls (nex.typechecker, *purity*). A function is pure when it has no
+;; such note and calls only pure functions.
+
+(defn impurity
+  "{function name reason} for each function of PURITY (the type checker's
+   notes) that is not pure: what its own body does, or `calls f, which ...`."
+  [purity]
+  (loop [why (into {} (keep (fn [[f {:keys [impure]}]] (when (seq impure) [f (first (sort impure))])))
+                   purity)]
+    (let [more (into {}
+                     (keep (fn [[f {:keys [calls]}]]
+                             (when-not (contains? why f)
+                               (when-let [g (first (filter #(or (contains? why %) (not (contains? purity %)))
+                                                           (sort calls)))]
+                                 [f (if (contains? purity g)
+                                      (str "calls " g ", which " (get why g))
+                                      (str "calls " g))]))))
+                     purity)]
+      (if (empty? more) why (recur (merge why more))))))
+
+(defn pure?
+  "Whether free function F is pure, given IMPURITY (impurity) and PURITY."
+  [purity impurity f]
+  (and (contains? purity f) (not (contains? impurity f))))
+
+;; ---------------------------------------------------------------------------
+;; Proving
+
+(defn- known-values
+  "{condition-key value} of the conditions in KNOWN whose functions are all
+   pure? (by PURE?)."
+  [known pure?]
+  (into {} (keep (fn [[k {:keys [value functions]}]]
+                   (when (every? pure? functions) [k value])))
+        known))
+
+(defn- answer-in-caller-terms
+  "What the obligation's clause, read in the caller's terms, gives with
+   the conditions known there whose functions pass PURE?."
+  [{:keys [in-caller-terms known]} pure?]
+  (if in-caller-terms
+    (binding [ranges/*known* (known-values known pure?)]
+      (ranges/answer (:ranges in-caller-terms) (:condition in-caller-terms)))
+    :unknown))
+
+(defn prove
   "OBLIGATION with its :result, and for one not proved its :reason: either
    {:why :unsupported :part node}, a part of the condition nex.ranges cannot
-   follow, or {:why :too-wide}, when the arguments' ranges are too wide to
-   decide it. A call no state reaches is proved, with {:why :unreached}. A
-   method call that can never meet the declared class's precondition is
-   unknown, {:why :only-an-override}: the object's class may accept more."
-  [{:keys [reached? arguments condition] :as obligation}]
-  (if-not reached?
-    (assoc obligation :result :proved :reason {:why :unreached})
-    (let [env (update-vals arguments :range)]
-      (case (ranges/answer env condition)
-        :true (assoc obligation :result :proved)
-        ;; A method's override may accept what the declared class does not.
-        :false (if (= :method (:kind obligation))
-                 (assoc obligation :result :unknown :reason {:why :only-an-override})
-                 (assoc obligation :result :failed :reason {:why :never-holds}))
-        (assoc obligation :result :unknown
-               :reason (if-let [part (ranges/unsupported-part (set (keys env)) condition)]
-                         {:why :unsupported :part part}
-                         {:why :too-wide}))))))
+   follow, {:why :too-wide}, when the arguments' ranges are too wide to
+   decide it, or {:why :impure :function f :because r}, when a known
+   condition would prove it but calls a function F that is not pure. A call
+   no state reaches is proved, with {:why :unreached}. A method call that
+   can never meet the declared class's precondition is unknown,
+   {:why :only-an-override}: the object's class may accept more.
+
+   The clause is tried in the callee's terms, with the ranges of the
+   arguments, and in the caller's, with the conditions known there.
+   PURITY is the type checker's notes on free functions."
+  ([obligation] (prove obligation {}))
+  ([{:keys [reached? arguments condition] :as obligation} purity]
+   (if-not reached?
+     (assoc obligation :result :proved :reason {:why :unreached})
+     (let [env (update-vals arguments :range)
+           impurity (impurity purity)
+           pure? (partial pure? purity impurity)
+           by-ranges (ranges/answer env condition)
+           by-known (answer-in-caller-terms obligation pure?)]
+       (cond
+         (or (= :true by-ranges) (= :true by-known))
+         (assoc obligation :result :proved)
+         ;; A method's override may accept what the declared class does not.
+         (or (= :false by-ranges) (= :false by-known))
+         (let [known (when-not (= :false by-ranges)
+                       {:known-false (:condition (:in-caller-terms obligation))})]
+           (if (= :method (:kind obligation))
+             (assoc obligation :result :unknown :reason (merge {:why :only-an-override} known))
+             (assoc obligation :result :failed :reason (merge {:why :never-holds} known))))
+         :else
+         (assoc obligation :result :unknown
+                :reason (let [functions (:functions (:in-caller-terms obligation))
+                              impure (first (sort (remove pure? functions)))]
+                          (cond
+                            impure
+                            {:why :impure :function impure :because (get impurity impure "is not known")
+                             :checked? (= :true (answer-in-caller-terms obligation (constantly true)))}
+                            ;; A value condition of pure functions that
+                            ;; nothing here shows.
+                            (seq functions)
+                            {:why :not-shown :condition (:condition (:in-caller-terms obligation))}
+                            :else
+                            (if-let [part (ranges/unsupported-part (set (keys env)) condition)]
+                              {:why :unsupported :part part}
+                              {:why :too-wide})))))))))
 
 (def ^:private severity {:proved 0 :unknown 1 :failed 2})
 
@@ -70,10 +148,11 @@
 (defn results
   "The proved OBLIGATIONS, one for each clause of each call. The type
    checker may check one call more than once (a `fn` literal's body, for
-   one): a clause is then only as good as its worst result."
-  [obligations]
+   one): a clause is then only as good as its worst result. PURITY is the
+   type checker's notes on free functions."
+  [obligations purity]
   (->> obligations
-       (map prove-by-ranges)
+       (map #(prove % purity))
        (group-by (juxt site-key :clause))
        vals
        (map #(apply max-key (comp severity :result) (reverse %)))
@@ -148,13 +227,25 @@
         values (str/join "; " (map #(describe-argument % (get arguments %)) read))]
     (case (:why reason)
       :unreached "this call is never reached"
-      :never-holds (if (seq read)
-                     (str "it can never hold: " values)
-                     "it can never hold")
+      :never-holds (cond
+                     (:known-false reason)
+                     (str "it can never hold: " (or (source (:known-false reason)) "it")
+                          " was checked and is false here")
+                     (seq read) (str "it can never hold: " values)
+                     :else "it can never hold")
       :only-an-override (str "it never holds here"
-                             (when (seq read) (str " (" values ")"))
+                             (cond
+                               (:known-false reason)
+                               (str " (" (or (source (:known-false reason)) "it")
+                                    " was checked and is false)")
+                               (seq read) (str " (" values ")"))
                              ", so the call works only if the object's class accepts more")
       :unsupported (describe-part (:part reason) params)
+      :impure (str (if (:checked? reason) "it was checked here, but " "")
+                   (:function reason) " may not give the same answer twice: it "
+                   (:because reason))
+      :not-shown (str "nothing here shows that " (or (source (:condition reason)) "it")
+                      " holds; an `if` or a `require` that checks it would prove the call")
       :too-wide (if (seq read) values "the values here are not enough to decide it")
       nil)))
 
@@ -204,17 +295,19 @@
 
 (defn verify-call-sites
   "The calls (calls) of CALL-SITES (nex.typechecker/record-call-site!),
-   each obligation proved."
-  [call-sites]
-  (calls (results (obligations call-sites))))
+   each obligation proved, with PURITY the type checker's notes on free
+   functions."
+  ([call-sites] (verify-call-sites call-sites {}))
+  ([call-sites purity]
+   (calls (results (obligations call-sites) (or purity {})))))
 
 (defn verify-file
   "Verify the calls in the Nex file at PATH, print the report, and return
    the calls (calls). Throws when the file does not parse or type-check.
    OPTS: :display-path, the name to show; :all?, list proved calls too."
   [path opts]
-  (let [{:keys [call-sites]} (nex-eval/prepare-file path {:call-sites? true})
-        calls (verify-call-sites call-sites)]
+  (let [{:keys [call-sites purity]} (nex-eval/prepare-file path {:call-sites? true})
+        calls (verify-call-sites call-sites purity)]
     (print-report (or (:display-path opts) path) calls (:all? opts))
     calls))
 

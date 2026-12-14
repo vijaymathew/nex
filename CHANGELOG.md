@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **`nex verify` knows the conditions the code has checked.** Inside `if
+  is_cell_name(name) then`, after a guard, or in a routine that requires it,
+  a call whose precondition is `is_cell_name(name)` is proved, and so is one
+  requiring `s.length > 3` inside `if 3 < s.length`. This covers conditions
+  that read only numbers, characters, Booleans and strings, through
+  operators, their methods, and functions that are pure: ones that read no
+  top-level variable, call no routine of a class, extension feature or
+  function value, and reach nothing outside the program. When a function is
+  not pure, the reason says what makes it so. A condition known to be false
+  makes a call of a function fail. A condition stops being known where a
+  variable it reads is assigned. Across the examples, the calls proved go
+  from 157 to 333. Compiling is unchanged.
+
 - **`nex verify` and the compile-time check on calls know more.** A value
   left out of the middle of a range is known: `if b /= 0 then` proves a call
   that requires `b /= 0`, and a call requiring `n = 0` inside `if n /= 0` is
