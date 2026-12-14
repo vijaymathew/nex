@@ -65,10 +65,23 @@ Each call of a routine with a `require` is checked against it. A call is:
   fails;
 - **unknown** otherwise. Each clause not proved is listed, with the reason.
 
-What is known of an argument comes from the code around the call, as for
-the compile-time check on calls: the routine's own `require`, and the
-conditions of `if`, `elseif` and `when`, and the left side of `and` and
-`implies`. So far only `Integer` and `Boolean` arguments are followed.
+What is known of an argument comes from the code around the call:
+
+- the routine's own `require`;
+- the conditions of `if`, `elseif` and `when`, and the left side of `and`
+  and `implies`: `if b /= 0 then` proves a call that requires `b /= 0`;
+- a guard: after `if n <= 0 then raise "..." end`, `n` is positive;
+- a loop: its body runs only while the `until` condition is false, and the
+  code after it knows the condition is true;
+- a refinement type: a `q: Quantity` (`Integer where n: n > 0`) is positive;
+- the value a `let` or an assignment gave a variable: after `let size :=
+  10`, `size` is 10.
+
+All but the last are also what the compiler uses to reject a call that can
+never meet its precondition. A `let`'s value is not, so that a program can
+still put a bad value in a variable to show a precondition failing when it
+runs. `nex verify` reports such a call as failed. So far only `Integer` and
+`Boolean` values are followed.
 
 In the example above, the second call to `percent` is proved, since
 `count` is 1 or more inside the `if`.

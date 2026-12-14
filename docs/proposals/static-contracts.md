@@ -3,9 +3,9 @@
 Status: **draft**. Steps 1 and 2 are implemented: the check on constant
 arguments (`src/nex/static_contracts.clj`), and the check with ranges, which
 uses the range evaluator (`src/nex/ranges.clj`) and facts that the type
-checker holds (`src/nex/typechecker.clj`). The first part of step 3 is too:
-`nex verify` for calls (`src/nex/verify.clj`), with the facts of step 2.
-This proposal covers the steps after them.
+checker holds (`src/nex/typechecker.clj`). So is step 3: `nex verify` for
+calls (`src/nex/verify.clj`), with the extra facts proofs need. This
+proposal covers the steps after them.
 
 ## Summary
 
@@ -97,8 +97,8 @@ A condition is broken down like this:
 | Condition | Known when it is true | Known when it is false |
 |---|---|---|
 | `n > 5`, `5 < n` | `n` is 6 or more | `n` is 5 or less |
-| `n = 5` | `n` is 5 | nothing |
-| `n /= 5` | nothing | `n` is 5 |
+| `n = 5` | `n` is 5 | `n` is not 5 |
+| `n /= 5` | `n` is not 5 | `n` is 5 |
 | `ready` (a `Boolean`) | `ready` is true | `ready` is false |
 | `not c` | what `c` gives when false | what `c` gives when true |
 | `a and b` | both | nothing |
@@ -114,7 +114,9 @@ ways that are still never too narrow:
 - The other side of a comparison may be any expression, including another
   variable: `n < m` gives `n` a range below the largest value of `m`, and `m`
   one above the smallest value of `n`.
-- `n /= 5` can remove 5 when it is an end of the range of `n`, so that
+- A range can leave out a few values from its middle, so `b /= 0` is known
+  even of a `b` that may be negative or positive, and `a / b` then cannot
+  divide by zero. When 0 is an end of the range, the end moves instead:
   `b /= 0` with `b` from 0 to 10 gives 1 to 10.
 - `a and b` when false, and `a or b` and `a implies b` when true, give
   whatever holds in either case. With `n` from 0 to 100, `n < 5 or n < 10`
@@ -122,6 +124,23 @@ ways that are still never too narrow:
 
 Part 1 tracks `Integer` and `Boolean` parameters and locals. Constants of the
 types step 1 handles (`Integer`, `Boolean`, `Char`) are checked as they are now.
+
+Step 3 adds more places facts come from. They are used for errors as well
+as proofs, except the last:
+
+- **After a guard.** When only one branch of an `if` can complete, as after
+  `if n <= 0 then raise "..." end`, the code after it knows what that
+  branch knew: here, that `n` is positive. What the branch assigns is
+  forgotten.
+- **Loops.** The body runs only while the `until` condition is false, and
+  the code after the loop knows it is true. The loop's invariant is checked
+  before the condition, so it does not know it is false.
+- **Refinement types.** A local or parameter of a refinement type, such as
+  `q: Quantity` for `Integer where n: n > 0`, has the values its predicate
+  allows when nothing more is known. Each value is checked as it enters the
+  variable. `result` is not: it starts at its type's default.
+- **`let` and assignment values**, for `nex verify` only: see
+  [below](#let-values-are-not-used-for-errors).
 
 ## When a fact stops holding
 
@@ -234,7 +253,9 @@ to write such a demonstration.
 
 `nex verify` can use `let` values, since it never rejects a program. That is
 where they help most: `let size := 10` followed by `create Stack.make(size)`
-can be proved.
+can be proved. It uses the value of an assignment the same way, worked out
+from what was known before it, so `size := size - 20` gives -10. Such a
+demonstration is then reported as failed, which is what it is.
 
 ## `nex verify`
 
@@ -267,7 +288,9 @@ to look for failures. `nex verify` only reads it. The two complement each
 other: `nex check` can find a failing example, and `nex verify` can show there
 is none.
 
-Proofs need more facts than errors do, so this part also adds:
+Proofs need more facts than errors do, so this part also adds the
+following. They are described under
+[Where facts come from](#where-facts-come-from).
 
 - excluded values, so that `if b /= 0 then` proves `b /= 0`, which a range
   cannot express;
@@ -789,7 +812,7 @@ Each step can be merged on its own.
       `require` and `if`, for `Integer` and `Boolean`, removed by the rules in
       [When a fact stops holding](#when-a-fact-stops-holding), and used by the
       check on calls.
-3. **`nex verify` for calls.** In two parts:
+3. **`nex verify` for calls.** Done, in two parts:
    1. *The command, its report and the obligations.* Done. The type checker
       records each call of a routine with a precondition in the file, with
       the ranges its facts give the arguments (`record-call-site!`). Each
@@ -797,8 +820,11 @@ Each step can be merged on its own.
       (`src/nex/verify.clj`). Method calls are checked against the contract
       of the declared class, or, for a redefinition with no `require`, the
       one it inherits. Calls through `super` are not checked yet.
-   2. *The extra facts listed above.* Each turns some of the unknown calls
-      of the first part into proofs.
+   2. *The extra facts listed above.* Done. Excluded values are kept in the
+      range (`:excluded`), and `let` and assignment values in a layer of
+      facts that only `nex verify` reads. Across `examples/` and `lib/`,
+      they prove 11 more calls, of about 1,600. Most of the rest need
+      strings, or conditions already checked by an `if` (`is_cell_name(s)`).
 4. **Strings in ranges:** constants first, then lengths and emptiness.
 5. **Z3 as the second prover**, for the same obligations, and the installers
    and `nex verify` getting Z3. This settles how Z3 is installed, run and

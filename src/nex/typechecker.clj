@@ -98,6 +98,12 @@
     ;; state can enter, such as `if n > 5` inside `if n < 0`.
     :facts (atom {})
     :unreachable (atom false)
+    ;; For `nex verify` only (*call-sites*): the range of the value a `let`
+    ;; or an assignment gave an Integer or Boolean local, kept and dropped
+    ;; as :facts are. Never used for an error, so that a program may still
+    ;; put a bad constant in a variable to show a contract failing at run
+    ;; time (docs/proposals/static-contracts.md).
+    :values (atom {})
     ;; Names bound in this env's :vars that are fields of the enclosing class
     ;; (see bind-visible-class-fields!). A field is never narrowed by a nil
     ;; check: any call may reset it, so env-var-non-nil? ignores its marks.
@@ -639,7 +645,7 @@
    learns, it learns in a scope of its own."
   [env branches]
   (let [chain (->> env (iterate :parent) (take-while some?))
-        atoms (vec (concat (keep :non-nil-vars chain) (keep :facts chain)))
+        atoms (vec (concat (keep :non-nil-vars chain) (keep :facts chain) (keep :values chain)))
         before (mapv deref atoms)
         afters (mapv (fn [branch]
                        (dorun (map reset! atoms before))
@@ -2636,18 +2642,19 @@
       (let [msg (static-contracts/refinement-message type-name refinement value)]
         (throw (ex-info msg {:error (type-error msg)}))))))
 
-(declare range-env)
+(declare range-env type-kind)
 
 (defn- call-arguments
   "{parameter name -> {:range r :node argument :known? k}} for each of
-   PARAMS of type Integer or Boolean, with ARGS its arguments. R is the
-   range ENV's facts give the argument, when K, or else every value of the
-   type. nil when no state reaches ENV."
-  [env params args]
-  (when-let [known (range-env env (mapcat static-contracts/names-read args))]
+   PARAMS of type Integer or Boolean, or an alias of one, with ARGS its
+   arguments. R is the
+   range ENV's facts give the argument (with PROOF?, its :values too), when
+   K, or else every value of the type. nil when no state reaches ENV."
+  [env params args proof?]
+  (when-let [known (range-env env (mapcat static-contracts/names-read args) proof?)]
     (into {}
           (keep (fn [[{:keys [name type]} arg]]
-                  (when-let [kind ({"Integer" :int "Boolean" :bool} type)]
+                  (when-let [kind (type-kind env type)]
                     (let [v (:value (ranges/evaluate known arg))
                           known? (and (map? v) (= kind (:kind v)))]
                       [name {:range (cond known? v
@@ -2662,7 +2669,7 @@
    Integer or Boolean, whose argument in ARGS has a known range in ENV. nil
    when no state reaches ENV."
   [env params args]
-  (some->> (call-arguments env params args)
+  (some->> (call-arguments env params args false)
            (into {} (keep (fn [[n a]] (when (:known? a) [n (dissoc a :known?)]))))))
 
 (defn- record-call-site!
@@ -2673,7 +2680,7 @@
    where no state gets."
   [env callee kind assertions params args]
   (when (and *call-sites* (nil? *checking-source-file*) (seq assertions))
-    (let [arguments (call-arguments env params args)]
+    (let [arguments (call-arguments env params args true)]
       (swap! *call-sites* conj
              {:callee callee
               :kind kind
@@ -3325,6 +3332,16 @@
 ;; closure assigns, or inside a closure or `spawn` body: the rules are those
 ;; of the nil checks above, and each is applied where theirs is.
 
+(defn- type-kind
+  "The kind of range a value of type T has: :int for an Integer, :bool for a
+   Boolean, through any alias or refinement, else nil."
+  [env t]
+  (when (or (string? t) (map? t))
+    (case (expand-type-aliases env t)
+      "Integer" :int
+      "Boolean" :bool
+      nil)))
+
 (defn- fact-kind
   "The kind of range NAME can have facts of, as ENV sees it: :int for an
    Integer local or parameter, :bool for a Boolean one, else nil."
@@ -3332,26 +3349,46 @@
   (when (and (string? name)
              (not (field-var? env name))
              (not (closure-assigned? env name)))
-    (let [t (env-lookup-var env name)]
-      (when (or (string? t) (map? t))
-        (case (expand-type-aliases env t)
-          "Integer" :int
-          "Boolean" :bool
-          nil)))))
+    (type-kind env (env-lookup-var env name))))
+
+(defn- refinement-range
+  "The values of refinement type TYPE-NAME (`Quantity`), of kind KIND: those
+   of its base type its predicate allows, as far as nex.ranges can tell.
+   nil when TYPE-NAME is no refinement."
+  [env type-name kind]
+  (when-let [{:keys [refinement base-type]} (env-lookup-refinement env type-name)]
+    (let [base (or (refinement-range env base-type kind)
+                   (if (= kind :int) ranges/any-integer ranges/any-boolean))
+          binder (:binder refinement)]
+      (or (some-> (ranges/assume {binder base} (:predicate refinement) true) (get binder))
+          base))))
+
+(defn- type-range
+  "The values NAME, of kind KIND, may have when nothing more is known of it:
+   every value of its type, or, for a refinement type, those it allows. A
+   value is checked against its refinement wherever it enters a variable
+   (a `let`, an assignment, a parameter, a `convert`), but `result` starts
+   as its type's default, which is not."
+  [env name kind]
+  (or (when-not (= "result" name)
+        (refinement-range env (env-lookup-var env name) kind))
+      (if (= kind :int) ranges/any-integer ranges/any-boolean)))
 
 (defn- env-fact
   "The range ENV knows NAME to be in, or nil when it knows nothing. A fact
    counts up to the scope that binds NAME, as a nil-check mark does, and not
-   from outside a closure or spawn body."
-  [env name]
-  (loop [e env]
-    (when e
-      (let [facts (some-> (:facts e) deref)]
-        (cond
-          (contains? facts name) (get facts name)
-          (contains? @(:vars e) name) nil
-          (some? (some-> (:narrowing-barrier e) deref)) nil
-          :else (recur (:parent e)))))))
+   from outside a closure or spawn body. LAYER is :facts, or :values for the
+   value a `let` or an assignment gave it."
+  ([env name] (env-fact env name :facts))
+  ([env name layer]
+   (loop [e env]
+     (when e
+       (let [facts (some-> (layer e) deref)]
+         (cond
+           (contains? facts name) (get facts name)
+           (contains? @(:vars e) name) nil
+           (some? (some-> (:narrowing-barrier e) deref)) nil
+           :else (recur (:parent e))))))))
 
 (defn- env-unreachable?
   "Whether ENV is in a branch no state can enter (learn-facts!)."
@@ -3370,21 +3407,39 @@
   (loop [e env]
     (when e
       (some-> (:facts e) (swap! dissoc var-name))
+      (some-> (:values e) (swap! dissoc var-name))
       (when-not (contains? @(:vars e) var-name)
         (recur (:parent e))))))
 
 (defn- range-env
   "The ranges of NAMES in ENV, for nex.ranges: each one that can have facts,
    with its fact or else every value of its type. A name that cannot is
-   left out, and so is unknown. nil when no state reaches ENV."
-  [env names]
-  (when-not (env-unreachable? env)
-    (into {}
-          (keep (fn [n]
-                  (when-let [kind (fact-kind env n)]
-                    [n (or (env-fact env n)
-                           (if (= kind :int) ranges/any-integer ranges/any-boolean))])))
-          names)))
+   left out, and so is unknown. nil when no state reaches ENV. With PROOF?,
+   for `nex verify`, also what the value a `let` or an assignment gave it
+   says (:values)."
+  ([env names] (range-env env names false))
+  ([env names proof?]
+   (when-not (env-unreachable? env)
+     (reduce (fn [acc n]
+               (if-let [kind (fact-kind env n)]
+                 (let [r (or (env-fact env n) (type-range env n kind))
+                       r (if-let [v (and proof? (env-fact env n :values))]
+                           (when (= (:kind v) (:kind r)) (ranges/meet r v))
+                           r)]
+                   ;; Facts that contradict each other: no state gets here.
+                   (if r (assoc acc n r) (reduced nil)))
+                 acc))
+             {}
+             names))))
+
+(defn- learn-value!
+  "For `nex verify` (*call-sites*), record in ENV the range of VALUE, given
+   to NAME by a `let` or an assignment, worked out in KNOWN (range-env)."
+  [env name value known]
+  (when (and *call-sites* known (fact-kind env name))
+    (let [v (:value (ranges/evaluate known value))]
+      (when (and (map? v) (= (fact-kind env name) (:kind v)))
+        (swap! (:values env) assoc name v)))))
 
 (defn- learn-facts!
   "Record in ENV what is known where CONDITION gave POLARITY (true or false):
@@ -6707,9 +6762,13 @@
     (when (and (detachable-type? (normalize-type var-type))
                (or (= val-type "Nil") (detachable-type? (normalize-type val-type))))
       (env-kill-non-nil! env target))
-    ;; Any assignment undoes what was known of the variable's range.
+    ;; Any assignment undoes what was known of the variable's range. For
+    ;; `nex verify`, the value assigned, worked out from what was known
+    ;; before it, takes its place.
     (when (string? target)
-      (env-kill-facts! env target))
+      (let [known (when *call-sites* (range-env env (static-contracts/names-read value) true))]
+        (env-kill-facts! env target)
+        (learn-value! env target value known)))
     (when (= target "result")
       (maybe-update-spawn-result! env val-type))))
 
@@ -6883,8 +6942,19 @@
        (or (assignment-raw-generic-hint env arg-type param-type arg)
            (conversion-hint arg-type param-type arg))))
 
+(declare check-let*)
+
 (defn check-let
   "Check a let statement"
+  [env {:keys [name var-type value synthetic] :as stmt}]
+  ;; For `nex verify`, what is known of VALUE, before NAME (which it may
+  ;; read, as the variable NAME shadows) is bound.
+  (let [known (when *call-sites* (range-env env (static-contracts/names-read value) true))
+        r (check-let* env stmt)]
+    (learn-value! env name value known)
+    r))
+
+(defn- check-let*
   [env {:keys [name var-type value synthetic] :as stmt}]
   ;; No two `let` declarations in the same block may bind the same identifier.
   ;; `:let-names` is per-env, so a nested block (its own env) may still shadow.
@@ -6938,6 +7008,7 @@
     ;; this one shadows.
     (swap! (:non-nil-vars env) disj name)
     (swap! (:facts env) dissoc name)
+    (swap! (:values env) dissoc name)
     (when (and synthetic
                (string? name)
                (str/starts-with? name "__across_c_")
@@ -6949,6 +7020,31 @@
       (env-add-across-cursor env name (cursor-item-type env (expand-type-aliases env (check-expression env (:target value))))))
     (when (= name "result")
       (maybe-update-spawn-result! env inferred-type))))
+
+(declare body-may-complete-normally?)
+
+(defn- learn-from-the-one-way-through!
+  "When only one branch of `if` statement STMT can complete normally, as
+   after `if n <= 0 then raise \"...\" end`, the code after it is reached
+   only through that branch: learn in ENV that the conditions before it were
+   false and its own true, then forget what the branch assigns."
+  [env {:keys [condition then elseif else]}]
+  (let [branches (concat [{:conditions [[condition true]] :body then}]
+                         (map-indexed (fn [i clause]
+                                        {:conditions (conj (mapv #(vector % false)
+                                                                 (cons condition (map :condition (take i elseif))))
+                                                           [(:condition clause) true])
+                                         :body (:then clause)})
+                                      elseif)
+                         [{:conditions (mapv #(vector % false) (cons condition (map :condition elseif)))
+                           :body (or else [])}])
+        through (filter #(body-may-complete-normally? (:body %)) branches)]
+    (when (= 1 (count through))
+      (let [{:keys [conditions body]} (first through)]
+        (doseq [[c polarity] conditions]
+          (learn-facts! env c polarity))
+        (doseq [n (:all (assigned-names-in body))]
+          (env-kill-facts! env n))))))
 
 (defn check-if
   "Check an if statement"
@@ -7000,7 +7096,8 @@
      (cond-> (into [then-branch] elseif-branches)
        else (conj (fn []
                     (doseq [stmt else]
-                      (check-statement final-else-env stmt))))))))
+                      (check-statement final-else-env stmt))))))
+    (learn-from-the-one-way-through! env stmt)))
 
 (defn check-loop
   "Check a `from ... until ... [invariant ...] [variant ...] do ... end`
@@ -7048,7 +7145,14 @@
                           {:error (type-error
                                    (str "Loop variant must be Integer, got "
                                         (display-type variant-type)))})))))
-    (doseq [stmt body] (check-statement loop-env stmt))))
+    ;; The body runs only once `until` is false, and the loop ends only once
+    ;; it is true. Anything the body assigns has lost its facts above, and
+    ;; the invariant is checked before `until` is.
+    (when until
+      (learn-facts! loop-env until false))
+    (doseq [stmt body] (check-statement loop-env stmt))
+    (when until
+      (learn-facts! env until true))))
 
 (defn- select-clause-op
   [expr]

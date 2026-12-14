@@ -364,3 +364,50 @@ function g(b: Integer) require neg: b <= 0 do f(0, b) end"))))
   (let [code (str percent "function f(n: Integer) require neg: n <= 0 do print(percent(1, n)) end")]
     (is (not (:success (tc/type-check (p/ast code)))))
     (is (:success (tc/type-check (p/ast code) {:skip-contracts? true})))))
+
+;; ---------------------------------------------------------------------------
+;; Step 3b's facts make errors too (all but a `let`'s value, which is only
+;; for `nex verify`)
+
+(deftest the-facts-of-step-3b-make-errors
+  (testing "the code after a guard"
+    (is (rejected? "function report(total, count: Integer)
+do
+  if count > 0 then raise \"has items\" end
+  print(percent(total, count))
+end
+")))
+  (testing "after a loop"
+    (is (rejected? "function report(total, count: Integer)
+do
+  from until count <= 0 do count := count - 1 end
+  print(percent(total, count))
+end
+")))
+  (testing "an excluded value"
+    (is (= ["This call to zero_only can never meet its precondition `zero` (n = 0), since n is any Integer except 0 here. The call would always fail."]
+           (type-check-errors "function zero_only(n: Integer): Integer
+require
+  zero: n = 0
+do
+  result := n
+end
+function f(n: Integer)
+do
+  if n /= 0 then print(zero_only(n)) end
+end
+"))))
+  (testing "a refinement type"
+    (is (rejected? "declare type Quantity = Integer where n: n > 0
+function nothing(n: Integer): Integer
+require
+  none: n <= 0
+do
+  result := n
+end
+function f(q: Quantity) do print(nothing(q)) end
+")))
+  (testing "but not a `let`'s value"
+    (is (accepted? "let d := 0
+print(percent(10, d))
+"))))

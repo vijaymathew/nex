@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **`nex verify` and the compile-time check on calls know more.** A value
+  left out of the middle of a range is known: `if b /= 0 then` proves a call
+  that requires `b /= 0`, and a call requiring `n = 0` inside `if n /= 0` is
+  rejected. After a guard such as `if n <= 0 then raise "..." end`, the code
+  knows `n` is positive. A loop's body knows its `until` condition is false,
+  and the code after the loop that it is true. A local or parameter of a
+  refinement type, such as `q: Quantity` for `Integer where n: n > 0`, has
+  the values its predicate allows; so does a parameter of the callee. For
+  `nex verify` only, a `let` or an assignment gives the variable its value,
+  so `let size := 10` proves `create Stack.make(size)`. That is never used
+  to reject a program, which may still put a bad value in a variable to show
+  a precondition failing at run time; `nex verify` reports such a call as
+  failed. No example or library file is newly rejected.
+
 - **`nex verify` shows which calls are proved safe (experimental).** It
   reads a file without running it and reports, for each call of a routine
   with a `require`, whether the precondition holds for every value the
