@@ -274,8 +274,9 @@ Proofs need more facts than errors do, so this part also adds:
   is positive;
 - loop conditions: the `until` condition is false in the body and true after
   the loop;
-- locals of a refinement type: a `Quantity` is always above 0. Parameters too,
-  once assigning to one is checked (see [Bugs found](#bugs-found-while-writing-this));
+- locals and parameters of a refinement type: a `Quantity` is always above 0.
+  Assigning to a parameter of one is now checked too (see
+  [Bugs found](#bugs-found-while-writing-this));
 - `let` values, as above.
 
 ## Proving routines
@@ -874,9 +875,10 @@ None of these come from the contract check.
 2. **A parameter assigned inside a closure did not compile, or kept its old
    value.** Fixed, along with the same fault for a `let` in a branch, a loop or
    a closure.
-3. **Assigning to a parameter of a refinement type is not checked.** Not fixed.
-   This prints -2, where the same assignment to a `let` variable is a refinement
-   violation:
+3. **Assigning to a parameter of a refinement type was not checked.** Fixed,
+   for functions and methods; a constructor's parameter was already checked.
+   This printed -2, where the same assignment to a `let` variable is a
+   refinement violation:
 
    ```nex
    declare type Quantity = Integer where n: n > 0
