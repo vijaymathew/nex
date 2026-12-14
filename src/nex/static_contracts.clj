@@ -17,7 +17,8 @@
    only, and an operation that would raise at runtime (an overflow, a zero
    divisor) is unknown rather than false."
   (:require [clojure.string :as str]
-            [nex.fmt :as fmt]))
+            [nex.fmt :as fmt]
+            [nex.ranges :refer [bound-name]]))
 
 (def ^:private substitutable-types
   "The parameter types whose arguments the evaluator can hold. A parameter of
@@ -47,16 +48,6 @@
   (or (integers? a b)
       (and (boolean? a) (boolean? b))
       (and (instance? Char a) (instance? Char b))))
-
-(defn- bound-name
-  "The name NODE reads, when it is a bare name: an identifier, or the
-   paren-less, argument-less call a bare name can also parse as."
-  [node]
-  (case (:type node)
-    :identifier (:name node)
-    :call (when (and (nil? (:target node)) (not (:has-parens node)) (empty? (:args node)))
-            (:method node))
-    nil))
 
 (declare evaluate)
 
