@@ -284,6 +284,43 @@ end
 
 An entry itself prints as `"name": "Alice"` (that is, `print(entry)`). For compatibility with earlier code, `entry.get(0)` and `entry.get(1)` still return the key and value, typed `Any`; prefer `key` and `value`.
 
+## Loop Invariants and Variants
+
+A loop's `invariant` is what holds before each pass and after it. A `from`
+loop may also have a `variant`: an `Integer` that is never negative where a
+pass starts and is smaller on each pass, so the loop ends.
+
+```nex
+from
+  let i := 0
+invariant
+  in_range: 0 <= i and i <= 10
+variant
+  10 - i
+until
+  i = 10
+do
+  i := i + 1
+end
+```
+
+`repeat` and `across` take an invariant, before `do`:
+
+```nex
+let total := 0
+across [3, 1, 4] as x
+invariant
+  not_negative: total >= 0
+do
+  total := total + x
+end
+```
+
+An `across` invariant cannot name the element (`x` here): it is checked
+before each pass, and `x` is bound in the body. Breaking an invariant
+raises `Loop_Invariant_Violation`, and breaking a variant
+`Variant_Violation`. [`nex verify`](../cmd/verify.md) proves them.
+
 
 ## Map, Filter, Fold
 

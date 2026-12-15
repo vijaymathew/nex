@@ -155,6 +155,29 @@
               "end")
             "\n"))))
 
+(ert-deftest nex-indent-repeat-and-across-invariant ()
+  "A `repeat' or `across' invariant is laid out as in `from': the clause
+word at the loop's level, its assertions one deeper, `do' back at the loop's."
+  (should (string=
+           (nex-test--reindent
+            "function f() do\nrepeat n\ninvariant\ncounted: i >= 0\ndo\ni := i + 1\nend\nacross xs as x\ninvariant\nnot_negative: total >= 0\ndo\ntotal := total + x\nend\nend")
+           (string-join
+            '("function f() do"
+              "  repeat n"
+              "  invariant"
+              "    counted: i >= 0"
+              "  do"
+              "    i := i + 1"
+              "  end"
+              "  across xs as x"
+              "  invariant"
+              "    not_negative: total >= 0"
+              "  do"
+              "    total := total + x"
+              "  end"
+              "end")
+            "\n"))))
+
 (ert-deftest nex-indent-from-loop-inline-until ()
   "Inline loop-header clauses ('variant expr', 'until cond') align with 'from'.
 The clause keywords and the loop 'do'/'end' all sit at the loop level even when

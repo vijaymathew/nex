@@ -100,3 +100,76 @@ end"]
 end"]
       (is (= ["5" "4" "3" "2" "1"]
              (execute-first-method-body code))))))
+
+;; ---------------------------------------------------------------------------
+;; `repeat` and `across` take an invariant too, checked as in `from`: before
+;; each pass, and after the body. On both backends.
+
+(defn- run-both
+  "What CODE prints, or the message it raises with, on each backend."
+  [code]
+  (let [f (java.io.File/createTempFile "loop-invariant" ".nex")]
+    (try
+      (spit f code)
+      (vec (for [interpret? [false true]]
+             (try
+               (with-out-str ((requiring-resolve 'nex.eval/eval-file) (.getPath f) {:interpret? interpret?}))
+               (catch Exception e (str "raised: " (ex-message e))))))
+      (finally (.delete f)))))
+
+(def ^:private sums
+  "function sum_to(n: Integer): Integer
+  do
+    let i := 0
+    repeat n
+    invariant
+      counted: result = i * (i + 1) / 2
+    do
+      i := i + 1
+      result := result + i
+    end
+  end
+
+function total(xs: Array[Integer]): Integer
+  do
+    across xs as x
+    invariant
+      not_negative: result >= 0
+    do
+      result := result + x
+    end
+  end
+")
+
+(deftest repeat-and-across-invariants
+  (testing "an invariant that holds"
+    (is (= ["10\n6\n" "10\n6\n"] (run-both (str sums "print(sum_to(4))\nprint(total([1, 2, 3]))\n")))))
+  (testing "one that is broken after a pass"
+    (is (every? #(re-find #"Loop invariant violation: not_negative" %)
+                (run-both (str sums "print(total([1, -5, 3]))\n")))))
+  (testing "one broken before the first pass"
+    (is (every? #(re-find #"Loop invariant violation: wrong" %)
+                (run-both "function f(n: Integer): Integer
+  do
+    repeat n
+    invariant
+      wrong: result = 1
+    do
+      result := 1
+    end
+  end
+print(f(3))
+"))))
+  (testing "an across invariant cannot name the element: it is bound in the body"
+    (is (every? #(re-find #"(?i)undefined.*\bx\b|\bx\b.*undefined" %)
+                (run-both "function f(xs: Array[Integer]): Integer
+  do
+    across xs as x
+    invariant
+      positive: x > 0
+    do
+      result := result + x
+    end
+  end
+print(f([1]))
+")))))

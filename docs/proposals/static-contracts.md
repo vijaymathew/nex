@@ -8,8 +8,9 @@ calls (`src/nex/verify.clj`), with the extra facts proofs need, and the
 first two parts of step 4, value and state [known
 conditions](#known-conditions), step 5, strings in ranges, the first part
 of step 6, Z3 as a second prover (`src/nex/smt.clj`, `src/nex/z3.clj`), and
-step 7, proving routines without loops (`src/nex/prove.clj`), and the
-installers and `nex verify` getting Z3 (`src/nex/z3_install.clj`). This
+step 7, proving routines without loops (`src/nex/prove.clj`), the
+installers and `nex verify` getting Z3 (`src/nex/z3_install.clj`), and
+step 8, loops. This
 proposal covers the steps after them.
 
 ## Summary
@@ -729,8 +730,8 @@ An `across` invariant often needs to mention the elements handled so far.
 ```text
 result := xs.get(0)
 across xs as x after seen
-  invariant
-    so_far: none_above(seen, result)
+invariant
+  so_far: none_above(seen, result)
 do
   if x > result then result := x end
 end
@@ -1106,7 +1107,37 @@ Each step can be merged on its own.
    against running the routine with the interpreter for every input in
    small ranges, over 120 routines made at random.
 8. **Stage A with loops:** invariants, variants, the report for loops without an
-   invariant, and `invariant` in `repeat` and `across`.
+   invariant, and `invariant` in `repeat` and `across`. *Done.* A loop is
+   followed through its invariant: it must hold after the `from` part, and
+   after a pass that starts in a state where each variable the body assigns
+   has a value nothing is known of but the invariant and that `until` is
+   false. The variant is asked to be non-negative where a pass starts, and
+   smaller only where another pass starts, as the program checks it. After
+   the loop, those variables are new values that only the invariant and
+   `until` say anything of. A loop without an invariant is followed as one
+   whose invariant is `true`, so the code in it is still checked, and it is
+   noted; so is a `from` loop without a variant. When an obligation that
+   depends on a loop's variables is not proved, the reason gives the state
+   a pass starts in, which Z3 finds the invariant allows: the invariant may
+   say too little. Each fresh `Integer` is now known to fit in 64 bits,
+   which step 7 left out. `repeat` and `across` take an invariant, written
+   before `do` and laid out as in `from`; an `across` invariant cannot name
+   the element.
+
+   Across `examples/` and `lib/`, obligations proved went from 182 to 262,
+   and statements not followed from 427 to 192 (`with` blocks, blocks with
+   a `rescue`, `match` and the like). Of 275 loops, 4 have an invariant.
+   117 obligations are not proved because they depend on a loop with none,
+   such as `i + 1` after `until i = n`, and their reason says to add one.
+   One invariant fails where its loop starts, a real mistake:
+   `count_down(from_n)` in `examples/emacs_demo.nex` has no precondition,
+   and `count_down(-1)` breaks `i >= 0`. The tests check each proof
+   against running random routines with loops, whose invariants and
+   variants are made at random.
+
+   *Open:* a `repeat`'s count of passes has no name, so its invariant
+   cannot relate a variable to it: `i <= n` cannot be proved of a counter
+   `i` the body raises once a pass. `from` can say it.
 9. **Failing inputs:** run what Z3 suggests, with the machinery of `nex check`.
 10. **Stage B:** strings, then array indexes, then `all` and `any` with pure
     functions, then `across ... after`.

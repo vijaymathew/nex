@@ -395,7 +395,7 @@
           proofs (vec (for [r routines
                             :when (prove/in-scope? r)
                             :let [p (prove/obligations r contracts)]
-                            :when (or (seq (:obligations p)) (seq (:unfollowed p)))]
+                            :when (or (seq (:obligations p)) (seq (:unfollowed p)) (seq (:loops p)))]
                         (assoc p :routine r)))
           asked (vec (for [[i p] (map-indexed vector proofs)
                            [j o] (map-indexed vector (:obligations p))]
@@ -544,45 +544,116 @@
 
 (defn- plural [n word] (str n " " word (when (not= 1 n) "s")))
 
+(defn- phase-text
+  "When an invariant's own operation is checked, from PHASE."
+  [phase]
+  (case phase
+    :invariant-entry ", when the loop starts"
+    :invariant-kept ", after each pass"
+    ""))
+
 (defn- obligation-text
   "What obligation O of a routine asks, in words."
-  [{:keys [kind node label]}]
+  [{:keys [kind node label phase]}]
   (let [text (or (source node) "...")]
     (case kind
       :ensure (if label (str label ": " text) (str "ensure " text))
       :assert (if label (str "assert " label ": " text) (str "assert " text))
-      :overflow (str "`" text "` fits in an Integer")
+      :invariant-entry (str (if label (str label ": ") "invariant ") text ", when the loop starts")
+      :invariant-kept (str (if label (str label ": ") "invariant ") text ", after each pass")
+      :variant-bound (str "variant `" text "` is not negative")
+      :variant-decreases (str "each pass makes variant `" text "` smaller")
+      :overflow (str "`" text "` fits in an Integer" (phase-text phase))
       :division (str "`" text "` divides by a number other than 0"
-                     (when (= "/" (:operator node)) ", and is not MIN / -1"))
+                     (when (= "/" (:operator node)) ", and is not MIN / -1")
+                     (phase-text phase))
       text)))
+
+(defn- line-of [node] (or (:dbg/line node) 0))
 
 (defn- origin-text
   "Where a value nothing is known of came from (nex.prove/fresh!), in
    words."
-  [{:keys [opaque unfollowed call]}]
+  [{:keys [opaque unfollowed call element] :as origin}]
   (cond
     call (str "what " call " returns, beyond what its postcondition says")
+    element (str "`" element "`, an element of what the loop goes over")
+    (:loop origin) (str "`" (:name origin) "` after some passes of the loop at line "
+                        (line-of (:loop origin)))
     unfollowed (str "what the " (if (= :loop (:type unfollowed)) "loop" "statement")
                     " at line " (or (:dbg/line unfollowed) 0) " does")
     :else (str "`" (or (source opaque) "...") "`")))
+
+(defn- loop-model-text
+  "The values Z3 found for a loop's variables, LOOP-VALUES (nex.prove), in
+   words: `; where a pass starts, i is 2 and result is 7`."
+  [model loop-values]
+  (str/join (for [[at label] [[:pass "where a pass starts"] [:after "after the loop"]]
+                  :let [vs (into {} (for [[sym {:keys [name] :as lv}] loop-values
+                                          :let [shown (if (= "__repeat_i__" name)
+                                                        "the count of passes"
+                                                        (when-not (str/starts-with? name "__") name))]
+                                          :when (and shown (= at (:at lv)) (contains? model sym))]
+                                      [shown (get model sym)]))]
+                  :when (seq vs)]
+              (str "; " label ", " (model-text vs)))))
 
 (defn- obligation-reason
   "Why obligation O of a routine is not proved, in words. When it depends
    on a value nothing is known of, that is the reason, not the values Z3
    found."
-  [{:keys [reason origins]}]
-  (let [depends (when (seq origins)
-                  (str "it depends on " (str/join " and " (map origin-text (take 2 origins)))
-                       (when (some #(or (:opaque %) (:unfollowed %)) (take 2 origins))
-                         ", which nex verify does not follow yet")))]
+  [{:keys [reason origins loop-values]}]
+  (let [;; A value a loop with an invariant leaves is what the invariant
+        ;; allows: Z3's values may be ones no pass reaches.
+        {loops true others false} (group-by #(boolean (and (:loop %) (:invariant? %))) origins)
+        no-invariant (first (filter :loop others))
+        depends (cond
+                  no-invariant
+                  (str "it depends on " (origin-text no-invariant)
+                       ", which has no invariant: add one that says what each pass keeps true")
+                  (seq others)
+                  (str "it depends on " (str/join " and " (map origin-text (take 2 others)))
+                       (when (some #(or (:opaque %) (:unfollowed %) (:element %)) (take 2 others))
+                         ", which nex verify does not follow yet")))
+        caution (when-let [l (first loops)]
+                  (str ", unless the invariant of the loop at line " (line-of (:loop l))
+                       " says too little"))]
     (case (:why reason)
       :z3 (or depends
-              (if (seq (:model reason))
-                (str "Z3 finds it fails when " (model-text (:model reason)))
-                "Z3 finds it may fail"))
+              (let [model (:model reason)
+                    params (apply dissoc model (keys loop-values))]
+                (str (if (seq model)
+                       (str "Z3 finds it fails when "
+                            (if (seq params) (model-text params) "")
+                            (cond-> (loop-model-text model loop-values)
+                              (empty? params) (subs 2)))
+                       "Z3 finds it may fail")
+                     caution)))
       :undecided (str "Z3 could not decide it within its limit"
                       (when depends (str "; " depends)))
       nil)))
+
+(defn- loop-kind
+  "What the loop NODE was written as: :from, :repeat or :across."
+  [{:keys [init]}]
+  (cond
+    (some #(= "__repeat_i__" (:name %)) init) :repeat
+    (some :synthetic init) :across
+    :else :from))
+
+(defn loop-notes
+  "The notes on the loops of a routine's proof P, in words: a loop with no
+   invariant, so nothing but its `until` is known after it of what it
+   assigns, and a `from` loop with no variant, so nothing shows it ends."
+  [p]
+  (vec (for [{:keys [node names invariant? variant?]} (:loops p)
+             note [(when (and (not invariant?) (seq names))
+                     (str "line " (line-of node) ": this loop has no invariant, so after it nothing is"
+                          " known of " (str/join ", " names) " but that `until` holds"))
+                   (when (and (not variant?) (= :from (loop-kind node)))
+                     (str "line " (line-of node) ": this loop has no variant, so nothing shows it ends"))]
+             :when note]
+         note)))
 
 (defn- unfollowed-text
   [{:keys [node forgotten]}]
@@ -611,16 +682,19 @@
     (when (pos? unfollowed)
       (println (str "  and " (plural unfollowed "statement") " not followed yet")))
     (doseq [{:keys [routine obligations] :as p} proofs
-            :let [shown-os (filter #(or all? (not= :proved (:result %))) obligations)]
-            :when (or (seq shown-os) (seq (:unfollowed p)))]
+            :let [shown-os (filter #(or all? (not= :proved (:result %))) obligations)
+                  notes (loop-notes p)]
+            :when (or (seq shown-os) (seq (:unfollowed p)) (seq notes))]
       (println)
       (println (str "  " (:name routine) (when (= :method (:kind routine)) (str " (" (:class routine) ")"))
                     ", line " (or (:line routine) 0)))
       (doseq [o shown-os]
-        (println (str "    line " (format "%-4d" (or (:dbg/line (:node o)) 0)) " " (obligation-text o)))
+        (println (str "    line " (format "%-4d" (or (:line o) (:dbg/line (:node o)) 0)) " " (obligation-text o)))
         (println (str "              " (or (obligation-reason o) "proved by Z3"))))
       (doseq [u (:unfollowed p)]
-        (println (str "    " (unfollowed-text u)))))))
+        (println (str "    " (unfollowed-text u))))
+      (doseq [n notes]
+        (println (str "    " n))))))
 
 (defn- z3-note
   "A line on Z3 for the report, or nil: Z3-STATUS is :off, :missing or
