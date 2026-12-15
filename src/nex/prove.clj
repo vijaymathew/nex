@@ -255,7 +255,7 @@
           ["substring" [:int :int]]
           (do (check! ctx mode guard (str "(and (<= 0 " a ") (<= " a " " b ") (<= " b " (str.len " t ")))")
                       {:kind :index :node node})
-              (value :str (str "(str.substr " t " " a " " b ")")))
+              (value :str (str "(str.substr " t " " a " (- " b " " a "))")))
           {:opaque node})))))
 
 (defn- binary

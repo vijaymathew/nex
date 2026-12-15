@@ -322,7 +322,23 @@ function f(text: String)
       print(initial(text))
     end
   end
-" path)))))
+" path))))
+      (testing "and Z3's values are shown whatever else the reason says"
+        (let [[c] (verified "
+function tail(name: String): String
+  require
+    has_dot: name.contains(\".\")
+  do
+    result := name
+  end
+
+function f(text: String)
+  do
+    print(tail(text))
+  end
+" path)]
+          (is (str/includes? (v/reason-text c) "nothing here shows"))
+          (is (str/includes? (v/reason-text c) "Z3 finds it fails when text is")))))
     (testing "division rounds toward zero"
       ;; -7 / 2 is -3 in Nex, -4 in SMT-LIB's own `div`.
       (is (= [:proved] (map :result (verified "
