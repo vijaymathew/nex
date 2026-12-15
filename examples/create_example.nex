@@ -125,7 +125,9 @@ function main() do
     console.print_line("  with_balance(-10) rejected by require non_negative")
   end
   do
-    let bad: Account := create Account.with_owner("", 100)
+    -- held in a variable, as above
+    let no_name := ""
+    let bad: Account := create Account.with_owner(no_name, 100)
     console.print_line("  with_owner(\"\", 100) succeeded -- unexpected! " + bad.to_text)
   rescue
     console.print_line("  with_owner(\"\", 100) rejected by require has_name")

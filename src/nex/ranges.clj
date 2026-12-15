@@ -4,8 +4,9 @@
    (docs/proposals/static-contracts.md).
 
    An *environment* maps a variable's name to its range: an `Integer` is
-   every value from a lower to an upper bound, and a `Boolean` is true, false
-   or either. A name the environment does not hold is unknown.
+   every value from a lower to an upper bound, a `Boolean` is true, false
+   or either, and a `String` is one of a few values, or any string whose
+   length is in a range. A name the environment does not hold is unknown.
 
    `evaluate` gives an expression's possible values, and whether evaluating
    it might raise (an overflow, a zero divisor). `assume` narrows an
@@ -17,7 +18,8 @@
    be too wide but never too narrow: too wide only misses an error, which the
    run-time check still catches, but too narrow would reject a program that
    works. The tests in nex.ranges-test compare each answer with trying every
-   value.")
+   value."
+  (:require [nex.types.runtime :as rt]))
 
 ;; ---------------------------------------------------------------------------
 ;; Ranges
@@ -82,10 +84,84 @@
 
 (def any-boolean (boolean-values [true false]))
 
+(defn any-of
+  "Every value of KIND (:int, :bool or :str)."
+  [kind]
+  (case kind
+    :int any-integer
+    :bool any-boolean
+    :str {:kind :str :length (int-range 0 MAX)}))
+
+(def any-string (any-of :str))
+
 (defn- char-value [code-point]
   {:kind :char :code-point (long code-point)})
 
 (defn- singleton? [{:keys [lo hi]}] (= lo hi))
+
+;; A String range is either one of a few :values, or every string whose
+;; length is in the Integer range :length but those in :excluded. Its
+;; :length always holds the length of each string it holds; "" is left out
+;; by leaving 0 out of it. Lengths are counted as Nex counts them, in
+;; characters.
+
+(def ^:private max-values
+  "The most strings a range lists. A longer list is widened to its lengths."
+  8)
+
+(defn string-length
+  "The length of string S, as Nex's `length` gives it."
+  [s]
+  (rt/str-length (rt/->nex-string s)))
+
+(defn- string-admits?
+  "Whether String range R holds string S."
+  [r s]
+  (if-let [vs (:values r)]
+    (contains? vs s)
+    (and (in-range? (:length r) (string-length s))
+         (not (contains? (:excluded r) s)))))
+
+(defn string-range
+  "Every string whose length is in Integer range LENGTH but those in
+   EXCLUDED, or nil when there is none."
+  [length excluded]
+  (when-let [length (and length (with-excluded (max 0 (:lo length)) (:hi length) (:excluded length)))]
+    (let [excluded (filter #(in-range? length (string-length %)) excluded)
+          ;; "" is the only string of length 0
+          length (if (some #{""} excluded) (without length 0) length)
+          excluded (remove #{""} excluded)]
+      (cond
+        (nil? length) nil
+        ;; "" is the only string of length 0
+        (= 0 (:lo length) (:hi length)) {:kind :str :values #{""} :length length}
+        :else (cond-> {:kind :str :length length}
+                (seq excluded) (assoc :excluded (set (take max-excluded (sort excluded)))))))))
+
+(defn string-values
+  "A String that is one of VALUES, or nil when VALUES is empty."
+  [values]
+  (when (seq values)
+    (let [vs (set values)
+          lengths (map string-length vs)
+          hull (int-range (apply min lengths) (apply max lengths))]
+      (if (> (count vs) max-values)
+        (string-range hull nil)
+        {:kind :str :values vs :length hull}))))
+
+(defn- string-with-length
+  "String range X with only the strings whose length is in LENGTH."
+  [x length]
+  (if-let [vs (:values x)]
+    (string-values (filter #(in-range? length (string-length %)) vs))
+    (string-range length (:excluded x))))
+
+(defn- string-without
+  "String range X without string S."
+  [x s]
+  (if-let [vs (:values x)]
+    (string-values (disj vs s))
+    (string-range (:length x) (conj (or (:excluded x) #{}) s))))
 
 (defn meet
   "The values in both ranges A and B, or nil when there are none."
@@ -95,7 +171,12 @@
            (into (or (:excluded a) #{}) (:excluded b)))
     ;; Not `(filter (:values b) ...)`: the set returns false for false.
     :bool (boolean-values (filter #(contains? (:values b) %) (:values a)))
-    :char (when (= a b) a)))
+    :char (when (= a b) a)
+    :str (cond
+           (:values a) (string-values (filter #(string-admits? b %) (:values a)))
+           (:values b) (string-values (filter #(string-admits? a %) (:values b)))
+           :else (when-let [length (meet (:length a) (:length b))]
+                   (string-range length (concat (:excluded a) (:excluded b)))))))
 
 (defn join
   "A range that holds every value of A and every value of B. :none (no
@@ -111,7 +192,12 @@
                    (remove #(or (in-range? a %) (in-range? b %))
                            (concat (:excluded a) (:excluded b))))
             :bool (boolean-values (into (:values a) (:values b)))
-            :char (if (= a b) a :unknown))))
+            :char (if (= a b) a :unknown)
+            :str (if (and (:values a) (:values b))
+                   (string-values (into (:values a) (:values b)))
+                   (string-range (join (:length a) (:length b))
+                                 (remove #(or (string-admits? a %) (string-admits? b %))
+                                         (concat (:excluded a) (:excluded b))))))))
 
 (defn join-envs
   "An environment that holds every state of A and of B. Either may be nil."
@@ -237,11 +323,40 @@
                     "=" #{(= a b)}
                     "/=" #{(not= a b)}
                     nil)
+    [:str :str] (case op
+                  "=" (cond
+                        (and (= 1 (count (:values a))) (= (:values a) (:values b))) #{true}
+                        (nil? (meet a b)) #{false}
+                        :else #{true false})
+                  "/=" (set (map not (compare-values "=" a b)))
+                  nil)
     nil))
 
 (def ^:private comparisons #{"=" "/=" "<" "<=" ">" ">="})
 
 (declare evaluate assume)
+
+(defn length-target
+  "The target of NODE when it is `t.length`: a node, a bare name made an
+   identifier."
+  [node]
+  (when (and (= :call (:type node)) (= "length" (:method node))
+             (empty? (:args node)) (some? (:target node)))
+    (let [t (:target node)]
+      (if (string? t) {:type :identifier :name t} t))))
+
+(defn- concatenation
+  "`A + B` where either is a String."
+  [a b]
+  (if (= :str (:kind a) (:kind b))
+    (if (and (:values a) (:values b) (<= (* (count (:values a)) (count (:values b))) max-values))
+      (string-values (for [x (:values a) y (:values b)] (str x y)))
+      (string-range (int-range (+' (:lo (:length a)) (:lo (:length b)))
+                               (+' (:hi (:length a)) (:hi (:length b))))
+                    nil))
+    ;; the other side is written as text, of some length
+    (let [known (if (= :str (:kind a)) a b)]
+      (string-range (int-range (:lo (:length known)) MAX) nil))))
 
 (defn- as-boolean
   "Result R of a condition, with any value that is not a Boolean range read
@@ -332,9 +447,18 @@
       ;; `#a` parses to its code point.
       :char (let [v (:value node)]
               (if (integer? v) (result (char-value v) false) unknown))
-      (:identifier :call) (if-let [v (get env (bound-name node))]
-                            (result v false)
-                            unknown)
+      :string (let [v (:value node)]
+                (if (string? v) (result (string-values [v]) false) unknown))
+      (:identifier :call) (if-let [t (length-target node)]
+                            (let [r (evaluate env t)
+                                  v (:value r)]
+                              (cond
+                                (= :none v) r
+                                (= :str (:kind v)) (result (:length v) (:raises? r))
+                                :else unknown))
+                            (if-let [v (get env (bound-name node))]
+                              (result v false)
+                              unknown))
       :unary (let [r (evaluate env (:expr node))
                    v (:value r)]
                (cond
@@ -365,6 +489,10 @@
                       (and (#{"+" "-" "*" "/" "%"} op) (= :int (:kind lv) (:kind rv)))
                       (let [a (arithmetic op lv rv)]
                         (update a :raises? #(or % raises?)))
+                      (and (= "+" op) (or (= :str (:kind lv)) (= :str (:kind rv))))
+                      ;; nil only for lengths past the limit, which no
+                      ;; string has
+                      (result (or (concatenation lv rv) any-string) raises?)
                       :else unknown))))
       :when (conditional env node)
       unknown)))
@@ -400,17 +528,42 @@
                               "=" b
                               "/=" (boolean-values (map not (:values b)))
                               x)
+                      :str (case op
+                             "=" b
+                             "/=" (if (= 1 (count (:values b)))
+                                    (string-without x (first (:values b)))
+                                    x)
+                             x)
                       x)
             narrowed (some->> allowed (meet x))]
         (when narrowed (assoc env name narrowed)))
       env)))
 
+(defn- narrow-length
+  "ENV knowing that `NODE OP other` holds, for an `other` whose values are
+   in range B: when NODE is `s.length`, for a name `s` ENV holds a String
+   range of, that range narrowed to those lengths. nil when no value can
+   hold."
+  [env node op b]
+  (let [name (some-> (length-target node) bound-name)
+        x (get env name)]
+    (if (and (= :str (:kind x)) (map? b) (= :int (:kind b)))
+      (when-let [narrowed (some->> (int-constraint op (:length x) b)
+                                   (meet (:length x))
+                                   (string-with-length x))]
+        (assoc env name narrowed))
+      env)))
+
 (defn- narrow-comparison
   [env op left right polarity]
   (let [op (if polarity op (negated op))
-        env (narrow-name env left op (:value (evaluate env right)))]
+        rv (:value (evaluate env right))
+        env (some-> env (narrow-name left op rv) (narrow-length left op rv))]
     (when env
-      (narrow-name env right (mirrored op) (:value (evaluate env left))))))
+      (let [lv (:value (evaluate env left))]
+        (some-> env
+                (narrow-name right (mirrored op) lv)
+                (narrow-length right (mirrored op) lv))))))
 
 (defn- narrow
   "ENV knowing that NODE gives POLARITY, by the shape of NODE."
@@ -478,8 +631,11 @@
   (if-not (map? node)
     node
     (case (:type node)
-      (:integer :boolean :char) nil
-      (:identifier :call) (when-not (contains? names (bound-name node)) node)
+      (:integer :boolean :char :string) nil
+      (:identifier :call) (if-let [t (length-target node)]
+                            ;; the whole `items.length` says more than `items`
+                            (when (unsupported-part names t) node)
+                            (when-not (contains? names (bound-name node)) node))
       :unary (if (#{"-" "not"} (:operator node))
                (unsupported-part names (:expr node))
                node)

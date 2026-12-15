@@ -997,3 +997,67 @@ do
   result := h.peek
 end"
                                              "if g.has_node(n) then\nprint(smallest())\nprint(g.degree(n))\nend")))))))
+
+;; ---------------------------------------------------------------------------
+;; Strings (step 5): a String's value, its length, and whether it is empty.
+
+(def ^:private abbreviate
+  "function abbreviate(s: String): String
+  require
+    long_enough: s.length > 2
+  do
+    result := s.substring(0, 3)
+  end
+
+function greet(name: String): String
+  require
+    named: name /= \"\"
+  do
+    result := \"Hello, \" + name
+  end
+")
+
+(deftest a-string-call-is-proved
+  (testing "by a length the caller checked"
+    (is (= [:proved] (results (str abbreviate "
+function f(t: String) do if t.length >= 3 then print(abbreviate(t)) end end
+")))))
+  (testing "by an emptiness the caller checked, either way"
+    (is (= [:proved :proved] (results (str abbreviate "
+function f(t: String) do
+  if t /= \"\" then print(greet(t)) end
+  if t.length > 0 then print(greet(t)) end
+end
+")))))
+  (testing "after a guard"
+    (is (= [:proved] (results (str abbreviate "
+function f(t: String) do
+  if t = \"\" then raise \"no name\" end
+  print(greet(t))
+end
+")))))
+  (testing "by a constant and a let"
+    (is (= [:proved :proved] (results (str abbreviate "
+function f()
+do
+  print(abbreviate(\"abcd\"))
+  let t := \"Ada\"
+  print(greet(t))
+end
+")))))
+  (testing "by a concatenation"
+    (is (= [:proved] (results (str abbreviate "
+function f(t: String) do print(abbreviate(t + \"!!!\")) end
+")))))
+  (testing "by a refinement type"
+    (is (= [:proved] (results (str abbreviate "
+declare type Name = String where n: n /= \"\"
+
+function f(n: Name) do print(greet(n)) end
+"))))))
+
+(deftest a-string-call-not-proved-says-why
+  (is (= ["s is t, which can be any String here"]
+         (reasons (str abbreviate "function f(t: String) do print(abbreviate(t)) end"))))
+  (is (= ["s is t, which is a String of 1 or more characters here"]
+         (reasons (str abbreviate "function f(t: String) do if t /= \"\" then print(abbreviate(t)) end end")))))

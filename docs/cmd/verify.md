@@ -77,6 +77,12 @@ What is known of an argument comes from the code around the call:
 - the value a `let` or an assignment gave a variable: after `let size :=
   10`, `size` is 10.
 
+The same holds for a `String`: what is known of one is its value, when it
+is one of a few, or else its length, and the values it cannot be. So
+inside `if name /= "" then`, a call requiring `name.length > 0` is proved,
+and so is one requiring `s.length >= 3` given `t + "!!!"`, whatever `t`
+is. Lengths are counted in characters, as `length` counts them.
+
 A condition the code has already checked is known too. Inside `if
 is_cell_name(name) then`, a call that requires `is_cell_name(name)` is
 proved, and inside `if g.has_node(n) then`, a call `g.degree(n)` whose
@@ -116,7 +122,7 @@ precondition, except for the last item, a `let`'s value, and for checked
 conditions. A `let`'s value is left out so that a program can still put a
 bad value in a variable to show a precondition failing when it runs.
 `nex verify` reports such a call as failed. So far the values of variables
-are followed only for `Integer` and `Boolean`.
+are followed only for `Integer`, `Boolean` and `String`.
 
 In the example above, the second call to `percent` is proved, since
 `count` is 1 or more inside the `if`.
@@ -131,10 +137,10 @@ The reason says what to do next:
 - *whole is count, which can be any Integer here*: nothing here says enough
   about the argument. A `require` or an `if` that does would prove the call.
 - *not a condition nex verify understands*: the precondition uses something
-  `nex verify` cannot follow yet, such as a feature call or a string. The
-  part it names is what it would need to learn.
+  `nex verify` cannot follow yet, such as a feature call other than a
+  string's `length`. The part it names is what it would need to learn.
 - *x is a Real, which nex verify does not follow yet*: the condition reads a
-  parameter whose type is not `Integer` or `Boolean`.
+  parameter whose type is not `Integer`, `Boolean` or `String`.
 - *nothing here shows that is_cell_name(name) holds*: the condition is one
   the code could check first. An `if` or a `require` that checks it would
   prove the call.

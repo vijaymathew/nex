@@ -1688,7 +1688,10 @@ end"))
      rescue
        raise \"invalid positive integer: \" + text
      end"))
-            empty-output (with-out-str (repl/eval-code ctx0 "parse_positive(\"\")"))
+            ;; held in a variable: written as a constant, the call would be
+            ;; rejected when it is compiled, so it would never get to run
+            _ (with-out-str (repl/eval-code ctx0 "let blank := \"\""))
+            empty-output (with-out-str (repl/eval-code ctx0 "parse_positive(blank)"))
             ok-output (with-out-str (repl/eval-code ctx0 "parse_positive(\"12\")"))
             negative-output (with-out-str (repl/eval-code ctx0 "parse_positive(\"-12\")"))]
         (is (str/includes? empty-output "Precondition violation: not_empty"))

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Preconditions on strings are checked.** A `String` local or parameter
+  is followed as an `Integer` is: its value when it is one of a few, or
+  else its length and the values it cannot be. So inside `if name /= ""
+  then`, `nex verify` proves a call requiring `name.length > 0`, and a call
+  `greet("")` whose function requires `name /= ""` is now a compile error,
+  since it can never succeed. To show such a failure at run time, put the
+  value in a variable first. Lengths are counted in characters, as
+  `length` counts them. Across the examples, the calls `nex verify` proves
+  go from 389 to 573.
+
 - **`nex verify` knows the conditions the code has checked on objects.**
   Inside `if g.has_node(n) then`, a call `g.degree(n)` whose method
   requires `has_node(n)` is proved; so is one requiring
