@@ -62,7 +62,9 @@ Each call of a routine with a `require` is checked against it. A call is:
 - **proved** when every clause of the precondition holds for every value
   its arguments may have there;
 - **failed** when one clause holds for none of them, so the call always
-  fails;
+  fails, or when Z3 finds values that break it and running the routine
+  the call is in with them breaks it at this call (see [Running what Z3
+  finds](#running-what-z3-finds));
 - **unknown** otherwise. Each clause not proved is listed, with the reason.
 
 What is known of an argument comes from the code around the call:
@@ -149,7 +151,9 @@ out of what Z3 is told.
 
 When Z3 finds values for which the call fails, the reason says so:
 *Z3 finds it fails when a is 5, b is 3*. Such values may be impossible in
-practice, when something that rules them out is not known at the call.
+practice, when something that rules them out is not known at the call. So
+`nex verify` runs the code with them before it calls anything failed: see
+[Running what Z3 finds](#running-what-z3-finds).
 
 `nex verify` looks for Z3 in this order: the path in the `NEX_Z3`
 variable; the copy Nex installs, in `~/.nex/z3/bin`; `z3` on the `PATH`.
@@ -275,11 +279,15 @@ gives the state a pass starts in, which the invariant allows but no real
 pass may reach:
 
 ```text
-    line 36   `x + y` fits in an Integer
-              Z3 finds it fails when a is 1, b is 1; where a pass starts,
-              x is 4611686018427387905, y is 4611686018427387903, unless
-              the invariant of the loop at line 30 says too little
+    line 19   rest: a - result * b >= 0
+              Z3 finds it fails when a is 1000, b is 1; after the loop,
+              result is 9223372036854775807, but quotient(1000, 1) does
+              not break it: the invariant of the loop at line 6 may say
+              too little
 ```
+
+Here the invariant lacks `left >= 0`, so after the loop it allows a
+`result` too large, which the run with those values does not reach.
 
 A loop without an invariant is checked as one whose invariant is `true`,
 and noted, with a `from` loop without a variant:
@@ -293,6 +301,51 @@ and noted, with a `from` loop without a variant:
 count of passes has no name, so its invariant cannot say how many passes
 have been made; the reason shows it as *the count of passes*. Use `from`
 when the invariant needs it.
+
+### Running what Z3 finds
+
+Values Z3 finds that break an obligation may be ones no real call
+reaches: an invariant, or a callee's postcondition, may say too little.
+So `nex verify` runs the routine with them, as [`nex check`](check.md)
+runs a call, on the interpreter. The obligation has **failed** only when
+the run breaks it at the very place it is about: that operation
+overflows, that clause does not hold, that loop's variant does not
+decrease. A call has failed when running the function it is in breaks
+its precondition at that call.
+
+```text
+report.nex: 1 call with preconditions
+  proved   0
+  failed   1
+
+  line 34   percent(done, total - done)  FAILED  whole_positive: whole > 0
+            whole is total - done, which is from -9223372036854775807 to
+            999 here; Z3 finds it fails when done is 0, total is 0, and
+            share(0, 0) breaks it
+
+report.nex: 3 routines, 19 obligations
+  proved   15
+  failed   2
+  unknown  2
+
+  quotient, line 1
+    line 20   FAILED  `(result + 1) * b` fits in an Integer
+              quotient(9223372036854775807, 1317624576693539401) breaks it
+```
+
+When the run does not break it, the obligation stays unknown, and the
+reason says what the run did: it *does not break it* (with a loop, a sign
+that the invariant says too little), it *stops first on another failure*,
+it *does not meet its own precondition* (one `nex verify` cannot read, so
+Z3 did not use it), or it *did not finish within 2 seconds*. Z3 is asked
+first for values between -1000 and 1000, so that loops end; only an
+overflow needs larger ones.
+
+Only a free function is run, and only one that cannot reach outside the
+program, as `nex check` decides it: one that uses `console`, files, the
+network, the clock or tasks is not, and neither is a method, which needs
+an object Z3's values do not give. The reason then says why it was not
+run. Nothing is run without Z3.
 
 ## Why a call is unknown
 
@@ -355,6 +408,7 @@ not verified.
 
 ## Exit status
 
-- 0: no call failed. Unknown calls do not count, unless `--strict` is given.
-- 1: a call failed, or, with `--strict`, a call is unknown.
+- 0: no call or obligation failed. Unknown ones do not count, unless
+  `--strict` is given.
+- 1: a call or an obligation failed, or, with `--strict`, one is unknown.
 - 2: `FILE` could not be verified: a syntax or type error.

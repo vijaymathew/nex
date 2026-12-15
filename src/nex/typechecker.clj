@@ -2946,6 +2946,9 @@
               :assertions assertions
               :params params
               :node *call-node*
+              ;; The routine the call is in ([:function name], [:method
+              ;; class name]), for nex verify to run it; nil at top level.
+              :caller *current-routine*
               :line (:dbg/line *call-node*)
               :column (:dbg/col *call-node*)
               :reached? (some? arguments)

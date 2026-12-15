@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **`nex verify` runs what Z3 finds.** When Z3 finds values that break an
+  obligation of a routine, or a call's precondition, the free function it
+  is in is run with them, as `nex check --interpret` runs a call; the
+  obligation is reported as failed only when the run breaks it at that
+  very place, with the call that shows it: `quotient(9223372036854775807,
+  1317624576693539401) breaks it`. Otherwise it stays unknown, and the
+  reason says what the run did, so a run that breaks nothing points at an
+  invariant that says too little. Functions that may reach outside the
+  program, and methods, are not run. `nex verify` exits with status 1 when
+  an obligation of a routine fails, as for a call.
 - **`repeat` and `across` take an invariant**, written before `do` as in
   `from`, and checked the same way: before each pass and after it.
 - **`nex verify` proves loops.** Each loop's invariant must hold when it
