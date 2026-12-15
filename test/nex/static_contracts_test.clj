@@ -137,8 +137,27 @@ end
 (deftest unsupported-parameter-types-are-not-checked
   (testing "a Real parameter"
     (is (type-checks? "function f(r: Real) require pos: r > 0.0 do end\nf(-1.0)")))
-  (testing "a String parameter"
-    (is (type-checks? "function f(s: String) require some: s.length > 0 do end\nf(\"\")"))))
+  (testing "a String's other features"
+    (is (type-checks? "function f(s: String) require upper: s = s.to_upper do end\nf(\"a\")"))))
+
+(deftest string-arguments
+  (testing "a constant"
+    (is (= ["This call to f can never meet its precondition `some` (s.length > 0), since s is \"\". The call would always fail."]
+           (type-check-errors "function f(s: String) require some: s.length > 0 do end\nf(\"\")")))
+    (is (seq (type-check-errors "function f(s: String) require named: s /= \"\" do end\nf(\"\")")))
+    (is (seq (type-check-errors "function f(s: String) require short: s.length <= 2 do end\nf(\"abc\")")))
+    (is (type-checks? "function f(s: String) require named: s /= \"\" do end\nf(\"a\")")))
+  (testing "a length in characters, as Nex counts them"
+    (is (type-checks? "function f(s: String) require one: s.length = 1 do end\nf(\"\\u{1F600}\")")))
+  (testing "two arguments"
+    (is (seq (type-check-errors "function f(a, b: String) require differ: a /= b do end\nf(\"x\", \"x\")")))
+    (is (type-checks? "function f(a, b: String) require differ: a /= b do end\nf(\"x\", \"y\")")))
+  (testing "the facts the caller has"
+    (is (= ["This call to f can never meet its precondition `named` (s /= \"\"), since s is t, which is \"\" here. The call would always fail."]
+           (type-check-errors "function f(s: String) require named: s /= \"\" do end
+function g(t: String) do if t.length = 0 then f(t) end end")))
+    (is (type-checks? "function f(s: String) require named: s /= \"\" do end
+function g(t: String) do if t /= \"\" then f(t) end end"))))
 
 (deftest constructor-precondition
   (is (= ["This call to Stack.make can never meet its precondition `positive` (capacity > 0), since capacity is 0. The call would always fail."]

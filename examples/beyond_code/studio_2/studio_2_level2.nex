@@ -116,7 +116,10 @@ function main() do
   assert good.link_type = "references"
   let self_link_blocked: Boolean := false
   do
-    let bad: Doc_Link := create Doc_Link.make("D1", "D1", "references")
+    -- held in a variable: written as constants, the call would be
+    -- rejected when the program is compiled, so it would never get to run.
+    let same_doc := "D1"
+    let bad: Doc_Link := create Doc_Link.make(same_doc, same_doc, "references")
     console.print_line("after:  BUG — built a self-link")
   rescue
     console.print_line("after:  blocked — " + exception + " (a document cannot link to itself)")

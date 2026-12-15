@@ -16,7 +16,7 @@ function boom(n: Integer): Integer
     result := n
   end
 print(\"hi\")
-print(boom(\"hi\".length - 2))
+print(boom(\"hi\".to_upper.length - 2))
 ")
 
 (defn- temp-script

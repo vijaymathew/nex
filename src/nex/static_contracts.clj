@@ -116,7 +116,8 @@
         (map vector params args)))
 
 (defn names-read
-  "The bare names NODE reads, in the order they first appear."
+  "The bare names NODE reads, in the order they first appear: a call's
+   target named bare, as `s` in `s.length`, too."
   [node]
   (distinct
    (letfn [(walk [n]
@@ -124,6 +125,8 @@
                (or (vector? n) (seq? n)) (mapcat walk n)
                (not (map? n)) nil
                :else (concat (when-let [b (bound-name n)] [b])
+                             (when (and (= :call (:type n)) (string? (:target n)))
+                               [(:target n)])
                              (mapcat walk (vals n)))))]
      (walk node))))
 
@@ -197,10 +200,31 @@
                 (assoc assertion :arguments arguments)))
             assertions))))
 
+(declare describe-range)
+
+(defn- describe-string-range
+  "String range R in words: `\"\"`, `\"a\" or \"b\"`, `any String`, `a
+   String of 1 or more characters`, `any String except \"x\"`."
+  [{:keys [values length excluded]}]
+  (if values
+    (str/join " or " (map pr-str (sort values)))
+    (let [{:keys [lo hi]} length
+          any-length? (and (= 0 lo) (= Long/MAX_VALUE hi) (empty? (:excluded length)))]
+      (str (if any-length?
+             "any String"
+             (str "a String of "
+                  (if (and (= 1 lo) (= Long/MAX_VALUE hi) (empty? (:excluded length)))
+                    "1 or more"
+                    (describe-range length))
+                  " characters"))
+           (when (seq excluded)
+             (str (if any-length? " except " ", except ")
+                  (str/join " and " (map pr-str (sort excluded)))))))))
+
 (defn describe-range
   "Range R in words: `0 or less`, `from 1 to 9`, `any Integer except 0`,
-   `true`."
-  [{:keys [kind lo hi values excluded]}]
+   `true`, `\"\"`, `a String of 1 or more characters`."
+  [{:keys [kind lo hi values excluded] :as r}]
   (case kind
     :int (str (cond
                 (= lo hi) (str lo)
@@ -210,7 +234,8 @@
                 :else (str "from " lo " to " hi))
               (when (seq excluded)
                 (str " except " (str/join " and " (sort excluded)))))
-    :bool (if (= 1 (count values)) (str (first values)) "true or false")))
+    :bool (if (= 1 (count values)) (str (first values)) "true or false")
+    :str (describe-string-range r)))
 
 (defn- describe-argument
   "`whole is count, which is 0 or less here`, for parameter NAME given

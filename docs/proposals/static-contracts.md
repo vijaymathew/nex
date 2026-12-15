@@ -6,7 +6,8 @@ uses the range evaluator (`src/nex/ranges.clj`) and facts that the type
 checker holds (`src/nex/typechecker.clj`). So is step 3: `nex verify` for
 calls (`src/nex/verify.clj`), with the extra facts proofs need, and the
 first two parts of step 4, value and state [known
-conditions](#known-conditions). This proposal covers the steps after them.
+conditions](#known-conditions), and step 5, strings in ranges. This
+proposal covers the steps after them.
 
 ## Summary
 
@@ -995,8 +996,35 @@ Each step can be merged on its own.
       that nothing at the call shows.
    3. *Errors.* Decide, from what the first two find in `examples/`, whether
       a call that a known condition shows always fails becomes a compile
-      error.
+      error. Decided: not yet. Across `examples/` and `lib/`, no call fails
+      by a known condition; the 5 that `nex verify` reports as failed all
+      fail by ranges, and are written to show a precondition failing. An
+      error would be sound for a function or a constructor, since a false
+      condition is kept only while nothing may have changed it, and a
+      method call is never an error. But it would be a new way to reject
+      programs with nothing yet to show it is needed. `nex verify` reports
+      such a call as failed, and exits with 1. Revisit when a program shows
+      the need.
 5. **Strings in ranges:** constants first, then lengths and emptiness.
+   *Done.* A `String` range is either one of a few values (at most 8), or
+   every string whose length is in an `Integer` range, except a few. So
+   `s = "x" or s = "y"` gives one of two values, `s /= ""` gives a length
+   of 1 or more, and `s.length > 2` rules out `"ab"`. `+` adds lengths.
+   Lengths are counted as Nex counts them, in characters, so a character
+   Java holds as two is one. `String` has no `is_empty`; emptiness is
+   `s = ""`, `s /= ""` or a test of `s.length`. Facts about a string never
+   stop holding at a call, since a string never changes; only an
+   assignment ends them, as for an `Integer`. Ranges follow a `String`
+   local or parameter, not a field. The exhaustive tests run every
+   comparison, length test and `+` over every string of up to two
+   characters from `a` and a character Java holds as two.
+
+   The compiler's check uses string ranges too, so a call such as
+   `greet("")`, where `greet` requires `name /= ""`, is now an error. Two
+   examples wrote such a call to show the failure at run time; they now
+   hold the value in a variable first, as the others already did. Across
+   `examples/` and `lib/`, proved calls went from 389 to 573; the 2 new
+   failed calls are those two, and no file is newly rejected.
 6. **Z3 as the second prover**, for the same obligations, and the installers
    and `nex verify` getting Z3. This settles how Z3 is installed, run and
    reported before there is much for it to prove.
@@ -1080,7 +1108,9 @@ rare. Its main value is the base it gives step 3.
 8. **`across ... after seen` names the elements visited so far**, for any cursor.
 9. **Known conditions are used only by `nex verify` at first.** They prove
    calls, but do not reject programs until they have been tested in use.
-   See [Proofs only, at first](#proofs-only-at-first).
+   See [Proofs only, at first](#proofs-only-at-first). After steps 4.1 and
+   4.2 this was kept: no call in `examples/` or `lib/` fails by a known
+   condition (Plan, step 4.3).
 
 ## Bugs found while writing this
 

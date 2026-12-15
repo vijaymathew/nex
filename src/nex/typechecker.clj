@@ -2816,7 +2816,7 @@
 
 (defn- call-arguments
   "{parameter name -> {:range r :node argument :known? k}} for each of
-   PARAMS of type Integer or Boolean, or an alias of one, with ARGS its
+   PARAMS of type Integer, Boolean or String, or an alias of one, with ARGS its
    arguments. R is the
    range ENV's facts give the argument (with PROOF?, its :values too), when
    K, or else every value of the type. nil when no state reaches ENV."
@@ -2828,8 +2828,7 @@
                     (let [v (:value (ranges/evaluate known arg))
                           known? (and (map? v) (= kind (:kind v)))]
                       [name {:range (cond known? v
-                                          (= kind :int) ranges/any-integer
-                                          :else ranges/any-boolean)
+                                          :else (ranges/any-of kind))
                              :node arg
                              :known? known?}]))))
           (map vector params args))))
@@ -3613,17 +3612,19 @@
 
 (defn- type-kind
   "The kind of range a value of type T has: :int for an Integer, :bool for a
-   Boolean, through any alias or refinement, else nil."
+   Boolean, :str for a String, through any alias or refinement, else nil."
   [env t]
   (when (or (string? t) (map? t))
     (case (expand-type-aliases env t)
       "Integer" :int
       "Boolean" :bool
+      "String" :str
       nil)))
 
 (defn- fact-kind
   "The kind of range NAME can have facts of, as ENV sees it: :int for an
-   Integer local or parameter, :bool for a Boolean one, else nil."
+   Integer local or parameter, :bool for a Boolean one, :str for a String
+   one, else nil."
   [env name]
   (when (and (string? name)
              (not (field-var? env name))
@@ -3637,7 +3638,7 @@
   [env type-name kind]
   (when-let [{:keys [refinement base-type]} (env-lookup-refinement env type-name)]
     (let [base (or (refinement-range env base-type kind)
-                   (if (= kind :int) ranges/any-integer ranges/any-boolean))
+                   (ranges/any-of kind))
           binder (:binder refinement)]
       (or (some-> (ranges/assume {binder base} (:predicate refinement) true) (get binder))
           base))))
@@ -3651,7 +3652,7 @@
   [env name kind]
   (or (when-not (= "result" name)
         (refinement-range env (env-lookup-var env name) kind))
-      (if (= kind :int) ranges/any-integer ranges/any-boolean)))
+      (ranges/any-of kind)))
 
 (defn- env-fact
   "The range ENV knows NAME to be in, or nil when it knows nothing. A fact

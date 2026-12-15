@@ -11,7 +11,8 @@
             [clojure.test.check.properties :as prop]
             [nex.interpreter :as i]
             [nex.parser :as p]
-            [nex.ranges :as r]))
+            [nex.ranges :as r]
+            [nex.types.runtime :as rt]))
 
 (def ^:private MIN Long/MIN_VALUE)
 (def ^:private MAX Long/MAX_VALUE)
@@ -19,11 +20,28 @@
 ;; ---------------------------------------------------------------------------
 ;; Trying every value
 
-(defn- values-of [{:keys [kind lo hi values excluded]}]
+(def ^:private universe
+  "The strings tried: each of up to two characters, from `a` and one that
+   Java holds as two (so that a length in characters is tested)."
+  (let [cs ["a" "\uD83D\uDE00"]]
+    (vec (concat [""] cs (for [x cs y cs] (str x y))))))
+
+(defn- characters
+  "The length of S in characters, counted here independently of Nex."
+  [^String s]
+  (.codePointCount s 0 (.length s)))
+
+(defn- holds-string? [{:keys [values length excluded]} v]
+  (if values
+    (contains? values v)
+    (and (r/in-range? length (characters v)) (not (contains? excluded v)))))
+
+(defn- values-of [{:keys [kind lo hi values excluded] :as r}]
   (case kind
     ;; `-'`: boxed `-` negates its right side, and -MIN overflows.
     :int (remove #(contains? excluded %) (map #(+ lo %) (range (inc (-' hi lo)))))
-    :bool (sort values)))
+    :bool (sort values)
+    :str (filter #(holds-string? r %) universe)))
 
 (defn- states
   "Every assignment of a value to each name in ENV."
@@ -38,15 +56,24 @@
    `implies` run their right side only when needed."
   [state node]
   (case (:type node)
-    (:integer :boolean) (:value node)
+    (:integer :boolean :string) (:value node)
     :identifier (get state (:name node))
+    ;; `s.length`
+    :call (let [target (:target node)]
+            (rt/str-length (rt/->nex-string (if (string? target) (get state target) (run state target)))))
     :unary (i/apply-unary-op (:operator node) (run state (:expr node)))
     :binary (let [{:keys [operator left right]} node]
               (case operator
                 "and" (and (run state left) (run state right))
                 "or" (or (run state left) (run state right))
                 "implies" (if (run state left) (run state right) true)
-                (i/apply-binary-op operator (run state left) (run state right))))
+                (let [l (run state left)
+                      rt (run state right)]
+                  ;; The interpreter joins strings where it can write any
+                  ;; value as text; two strings are simply joined.
+                  (if (and (= "+" operator) (string? l) (string? rt))
+                    (str l rt)
+                    (i/apply-binary-op operator l rt)))))
     :when (if (run state (:condition node))
             (run state (:consequent node))
             (run state (:alternative node)))))
@@ -58,7 +85,8 @@
 (defn- holds? [range v]
   (case (:kind range)
     :int (and (integer? v) (r/in-range? range v))
-    :bool (contains? (:values range) v)))
+    :bool (contains? (:values range) v)
+    :str (and (string? v) (holds-string? range v))))
 
 (defn- evaluation-problem
   "nil when what r/evaluate says of NODE in ENV is true of every state, or
@@ -363,3 +391,132 @@
   (is (= :false (r/answer {} (expr "#a = #b"))))
   (is (= :unknown (r/answer {} (expr "#a = 97"))) "a Char is not an Integer")
   (is (= :unknown (r/answer {} (expr "1 / 0 = 0")))))
+
+;; ---------------------------------------------------------------------------
+;; Strings
+
+(def ^:private wide "😀")
+
+(def ^:private string-ranges
+  "Strings that are one of a few, and strings of some lengths but a few."
+  [(r/string-values [""]) (r/string-values ["a"]) (r/string-values [wide])
+   (r/string-values ["a" (str "a" wide)]) (r/string-values ["" "aa"])
+   r/any-string
+   (r/string-range (r/int-range 1 MAX) nil)
+   (r/string-range (r/int-range 0 1) nil)
+   (r/string-range (r/int-range 2 3) nil)
+   (r/string-range (r/int-range 0 2) ["a"])
+   (r/string-range (r/int-range 1 2) [(str wide "a") wide])
+   (r/string-range (r/int-range 0 0) nil)])
+
+(defn- str-lit [v] {:type :string :value v})
+(defn- length-of [n] {:type :call :target n :method "length" :args []})
+
+(def ^:private s (id "s"))
+(def ^:private t (id "t"))
+
+(deftest every-string-comparison-on-every-pair
+  (doseq [a string-ranges b string-ranges op ["=" "/="]]
+    (let [env {"s" a "t" b}
+          node (binary op s t)]
+      (is (nil? (evaluation-problem env node)) [a b op])
+      (is (nil? (answer-problem env node)) [a b op])
+      (is (nil? (assume-problem env node true)) [a b op])
+      (is (nil? (assume-problem env node false)) [a b op]))))
+
+(deftest every-string-comparison-with-a-constant
+  (doseq [a string-ranges v universe op ["=" "/="]]
+    (let [env {"s" a}]
+      (doseq [node [(binary op s (str-lit v)) (binary op (str-lit v) s)]]
+        (is (nil? (answer-problem env node)) [a v op])
+        (is (nil? (assume-problem env node true)) [a v op])
+        (is (nil? (assume-problem env node false)) [a v op])))))
+
+(deftest every-length-comparison
+  (doseq [a string-ranges k (range -1 4) op ["=" "/=" "<" "<=" ">" ">="]]
+    (let [env {"s" a}]
+      (doseq [node [(binary op (length-of s) (int-lit k)) (binary op (int-lit k) (length-of s))
+                    (binary op (length-of "s") (int-lit k))]]
+        (is (nil? (evaluation-problem env node)) [a k op])
+        (is (nil? (answer-problem env node)) [a k op])
+        (is (nil? (assume-problem env node true)) [a k op])
+        (is (nil? (assume-problem env node false)) [a k op])))))
+
+(deftest every-concatenation
+  (doseq [a string-ranges b string-ranges]
+    (let [env {"s" a "t" b}]
+      (is (nil? (evaluation-problem env (binary "+" s t))) [a b])
+      (is (nil? (evaluation-problem env (length-of (binary "+" s t)))) [a b]))))
+
+(deftest every-meet-and-join
+  (doseq [a string-ranges b string-ranges]
+    (let [m (r/meet a b)
+          j (r/join a b)]
+      (doseq [v universe]
+        (when (and (holds-string? a v) (holds-string? b v))
+          (is (and m (holds-string? m v)) [a b v :meet]))
+        (when (or (holds-string? a v) (holds-string? b v))
+          (is (holds-string? j v) [a b v :join]))))))
+
+(def ^:private str-leaf
+  (gen/one-of [(gen/return s) (gen/return t)
+               (gen/fmap str-lit (gen/elements ["" "a" wide (str "a" wide)]))]))
+
+(defn- str-expr [depth]
+  (if (zero? depth)
+    str-leaf
+    (let [sub (str-expr (dec depth))]
+      (gen/frequency [[3 str-leaf] [1 (gen/let [l sub rt sub] (binary "+" l rt))]]))))
+
+(defn- str-condition [depth]
+  (if (zero? depth)
+    (gen/let [l (str-expr 1) rt (str-expr 1) op (gen/elements ["=" "/="])] (binary op l rt))
+    (let [sub (str-condition (dec depth))]
+      (gen/frequency
+       [[3 (gen/let [l (str-expr 1) rt (str-expr 1) op (gen/elements ["=" "/="])] (binary op l rt))]
+        [3 (gen/let [e (str-expr 1)
+                     k (gen/elements [-1 0 1 2 3])
+                     op (gen/elements ["=" "/=" "<" "<=" ">" ">="])]
+             (binary op (length-of e) (int-lit k)))]
+        [3 (gen/let [op (gen/elements ["and" "or" "implies"]) l sub rt sub] (binary op l rt))]
+        [1 (gen/fmap #(unary "not" %) sub)]]))))
+
+(def ^:private gen-string-env
+  (gen/let [a (gen/elements string-ranges) b (gen/elements string-ranges)]
+    {"s" a "t" b}))
+
+(deftest generated-string-conditions
+  (check (prop/for-all [env gen-string-env node (str-condition 2)]
+                       (and (nil? (evaluation-problem env node))
+                            (nil? (answer-problem env node))
+                            (nil? (assume-problem env node true))
+                            (nil? (assume-problem env node false))))))
+
+(deftest what-strings-learn
+  (let [any {"s" r/any-string}]
+    (testing "an empty string is ruled out"
+      (is (= :false (r/answer (r/assume any (expr "s /= \"\"") true) (expr "s = \"\""))))
+      (is (= :true (r/answer (r/assume any (expr "s /= \"\"") true) (expr "s.length > 0")))))
+    (testing "a length rules out a value"
+      (is (= :true (r/answer (r/assume any (expr "s.length >= 3") true) (expr "s /= \"ab\"")))))
+    (testing "one of a few values"
+      (is (= :true (r/answer (r/assume any (expr "s = \"x\" or s = \"y\"") true) (expr "s.length = 1")))))
+    (testing "a length in characters"
+      (is (= :true (r/answer {} (expr (str "\"a" wide "\".length = 2"))))))
+    (testing "a concatenation"
+      (is (= :true (r/answer (r/assume any (expr "s /= \"\"") true) (expr "(s + \"!\").length >= 2")))))))
+
+(deftest a-string-and-what-it-cannot-be
+  (testing "a value meets a range that leaves it out in nothing"
+    (is (nil? (r/meet (r/string-values ["a"]) (r/string-range (r/int-range 0 MAX) ["a"]))))
+    (is (nil? (r/meet (r/string-range (r/int-range 0 MAX) ["a"]) (r/string-values ["a"])))))
+  (testing "so code that cannot run is seen"
+    (is (nil? (r/assume (r/assume {"s" r/any-string} (expr "s /= \"a\"") true) (expr "s = \"a\"") true)))))
+
+(deftest joining-with-what-is-not-followed
+  ;; u may be a String field, or a value whose text is "": the result may
+  ;; be no longer than s.
+  (doseq [src ["s + u" "u + s"]]
+    (let [{:keys [value]} (r/evaluate {"s" (r/string-values [""])} (expr src))]
+      (is (= :str (:kind value)) src)
+      (is (r/in-range? (:length value) 0) src))))

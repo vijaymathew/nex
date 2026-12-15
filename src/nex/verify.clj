@@ -234,12 +234,15 @@
             {:why :impure :function f :because (get impurity f "is not known") :checked? true}))))))
 
 (defn- has-call?
-  "Whether NODE calls something: a query the caller could check first."
-  [node]
+  "Whether NODE calls something: a query the caller could check first. The
+   `length` of a String the ranges follow is no such query: its range says
+   all there is."
+  [node strings]
   (cond
-    (map? node) (or (and (= :call (:type node)) (nil? (ranges/bound-name node)))
-                    (some has-call? (vals node)))
-    (sequential? node) (some has-call? node)
+    (map? node) (or (and (= :call (:type node)) (nil? (ranges/bound-name node))
+                         (not (some-> (ranges/length-target node) ranges/bound-name strings)))
+                    (some #(has-call? % strings) (vals node)))
+    (sequential? node) (some #(has-call? % strings) node)
     :else false))
 
 (defn prove
@@ -278,7 +281,7 @@
              (assoc obligation :result :failed :reason (merge {:why :never-holds} known))))
          :else
          (assoc obligation :result :unknown
-                :reason (let [{:keys [functions state] c :condition} (:in-caller-terms obligation)
+                :reason (let [{:keys [functions state] c :condition caller-ranges :ranges} (:in-caller-terms obligation)
                               impure (first (sort (remove pure? functions)))]
                           (cond
                             impure
@@ -289,7 +292,8 @@
                                 ;; A condition the caller could check, and
                                 ;; nothing here shows.
                                 (when (and (or (seq functions) (= "Boolean" (:type state)))
-                                           (has-call? c))
+                                           (has-call? c (set (keep (fn [[n r]] (when (= :str (:kind r)) n))
+                                                                   caller-ranges))))
                                   {:why :not-shown :condition c})
                                 (if-let [part (ranges/unsupported-part (set (keys env)) condition)]
                                   {:why :unsupported :part part}
@@ -345,7 +349,7 @@
 
 (defn- full-range?
   [r]
-  (or (= r ranges/any-integer) (= r ranges/any-boolean)))
+  (or (= r ranges/any-integer) (= r ranges/any-boolean) (= r ranges/any-string)))
 
 (defn- describe-argument
   "`n can be any Integer here`, `whole is count, which is 0 or less here`."
