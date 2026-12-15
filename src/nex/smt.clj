@@ -256,8 +256,9 @@
    holds and raises nothing, where each name in RANGES has a value in its
    range and each condition in FACTS, {condition-key value}, has its value.
    KNOWN, {condition-key value}, are written as their value wherever they
-   appear in GOAL. {:script s :names [name ...]}, the names GOAL reads, for
-   asking Z3 their values; nil when GOAL cannot be translated."
+   appear in GOAL. {:script s :names [name ...] :shown [name ...]}: the
+   names it reads, for asking Z3 their values, and of them those GOAL
+   reads, the ones a reason shows; nil when GOAL cannot be translated."
   [{:keys [ranges goal facts known]}]
   (let [sorts (into {} (keep (fn [[n r]] (when-let [s (sort-of r)] [n s]))) ranges)
         g (translate {:sorts sorts :known known} goal)]
@@ -270,7 +271,8 @@
             goal-term (conj-all [(:safe g) (:term g)])
             read (into (symbols-in goal-term) (mapcat symbols-in fact-terms))
             names (sort (filter read (keys sorts)))]
-        {:names (vec (sort (filter (symbols-in goal-term) names)))
+        {:names (vec names)
+         :shown (vec (sort (filter (symbols-in goal-term) names)))
          :script (str/join
                   "\n"
                   (concat

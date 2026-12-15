@@ -34,6 +34,7 @@
 (declare lookup-class-if-exists)
 (declare call-builtin-method)
 (declare eval-node)
+(declare create-node)
 (declare eval-node)
 (declare record-old-values)
 (declare nex-ordering-compare)
@@ -1799,6 +1800,22 @@
 ;; Node Evaluators
 ;;
 
+(defmacro ^:private noting-failure
+  "BODY's value. When CTX has :on-failure, a throwable BODY raises is first
+   passed to it, as (on-failure WHAT NODE EXTRA throwable), and then thrown
+   on. `nex verify` runs routines with it, to tell exactly where a failure
+   happened: WHAT is :operation (an arithmetic operator NODE raised), :loop
+   (a check of the loop NODE's invariant, EXTRA being :entry or :kept, or of
+   its variant, EXTRA :variant) or :call (the call or `create` NODE). An
+   enclosing node sees the same throwable after an inner one."
+  [ctx what node extra & body]
+  `(if-let [on-failure# (:on-failure ~ctx)]
+     (try ~@body
+          (catch Throwable t#
+            (on-failure# ~what ~node ~extra t#)
+            (throw t#)))
+     (do ~@body)))
+
 (defmulti eval-node
   "Evaluate an AST node in the given context."
   (fn [ctx node]
@@ -3068,6 +3085,7 @@
   ;; The node itself, not a copy of some of its keys: the debugger needs its
   ;; :dbg/line for line breakpoints.
   (maybe-debug-pause ctx expr)
+  (noting-failure ctx :call expr nil
   (if (and (map? target) (= :create (:type target)) (nil? method))
     (if (nil? (:constructor target))
       (throw (ex-info (str "Invalid create syntax for " (:class-name target)
@@ -3079,7 +3097,7 @@
     (let [arg-values (mapv #(eval-node ctx %) args)]
       (if target
         (eval-call-with-target ctx expr arg-values)
-        (eval-call-without-target ctx method args has-parens arg-values)))))
+        (eval-call-without-target ctx method args has-parens arg-values))))))
 
 (defmethod eval-node :this
   [ctx _]
@@ -3491,7 +3509,7 @@
               (recur))))))))
 
 (defmethod eval-node :loop
-  [ctx {:keys [init invariant variant until body]}]
+  [ctx {:keys [init invariant variant until body] :as node}]
   (maybe-debug-pause ctx {:type :loop :init init :invariant invariant :variant variant :until until :body body})
   (let [loop-env (make-env (:current-env ctx))
         loop-ctx (assoc ctx :current-env loop-env)]
@@ -3509,7 +3527,8 @@
         (throw (InterruptedException. "interrupted")))
       ;; Check invariant before iteration (if present)
       (when invariant
-        (check-assertions loop-ctx invariant Loop-invariant))
+        (noting-failure ctx :loop node (if (zero? iteration) :entry :kept)
+          (check-assertions loop-ctx invariant Loop-invariant)))
 
       ;; Check exit condition
       (let [until-val (eval-node loop-ctx until)]
@@ -3523,21 +3542,23 @@
                 ;; Check variant is non-negative (Eiffel semantics: a bounded-below
                 ;; variant is what makes strict decrease a termination argument)
                 _ (when (and variant (neg? curr-variant))
+                    (noting-failure ctx :loop node :variant
                     (throw (ex-info "Loop variant must be non-negative"
                                     (cond-> {:builtin-kind "Variant_Violation"
                                              :iteration iteration
                                              :current-variant curr-variant}
-                                      (ctx-routine loop-ctx) (assoc :routine (ctx-routine loop-ctx))))))
+                                      (ctx-routine loop-ctx) (assoc :routine (ctx-routine loop-ctx)))))))
 
                 ;; Check variant decreases (if present and not first iteration)
                 _ (when (and variant prev-variant)
                     (when-not (< curr-variant prev-variant)
+                      (noting-failure ctx :loop node :variant
                       (throw (ex-info "Loop variant must decrease"
                                       (cond-> {:builtin-kind "Variant_Violation"
                                                :iteration iteration
                                                :previous-variant prev-variant
                                                :current-variant curr-variant}
-                                        (ctx-routine loop-ctx) (assoc :routine (ctx-routine loop-ctx)))))))
+                                        (ctx-routine loop-ctx) (assoc :routine (ctx-routine loop-ctx))))))))
 
                 ;; Execute loop body in a NEW scope each iteration
                 ;; This ensures 'let' creates shadowed variables that don't persist
@@ -3548,7 +3569,8 @@
 
             ;; Check invariant after iteration (if present)
             (when invariant
-              (check-assertions loop-ctx invariant Loop-invariant))
+              (noting-failure ctx :loop node :kept
+                (check-assertions loop-ctx invariant Loop-invariant)))
 
             ;; Recur with new state
             (recur result curr-variant (inc iteration))))))))
@@ -3559,7 +3581,7 @@
   (eval-node ctx node))
 
 (defmethod eval-node :binary
-  [ctx {:keys [operator left right]}]
+  [ctx {:keys [operator left right] :as node}]
   (cond
     ;; Short-circuit logical operators: the right operand is evaluated only
     ;; when the left does not already determine the result (matches the JVM
@@ -3615,12 +3637,14 @@
                           :target {:type :literal :value left-val}
                           :method feature
                           :args [{:type :literal :value right-val}]})
-          (apply-binary-op operator left-val right-val))))))
+          (noting-failure ctx :operation node nil
+            (apply-binary-op operator left-val right-val)))))))
 
 (defmethod eval-node :unary
-  [ctx {:keys [operator expr]}]
+  [ctx {:keys [operator expr] :as node}]
   (let [val (eval-node ctx expr)]
-    (apply-unary-op operator val)))
+    (noting-failure ctx :operation node nil
+      (apply-unary-op operator val))))
 
 (defmethod eval-node :integer
   [_ctx {:keys [value] :as node}]
@@ -4089,6 +4113,10 @@
       (java-create-object ctx class-name (mapv #(eval-node ctx %) args)))))
 
 (defmethod eval-node :create
+  [ctx {:keys [class-name generic-args constructor args] :as node}]
+  (noting-failure ctx :call node nil (create-node ctx node)))
+
+(defn- create-node
   [ctx {:keys [class-name generic-args constructor args]}]
   ;; The typechecker rejects these too; this is for when it is off (the REPL's
   ;; default), where they otherwise failed as "Undefined class" or, for Any,

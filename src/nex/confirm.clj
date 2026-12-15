@@ -1,0 +1,185 @@
+(ns nex.confirm
+  "Running what Z3 suggests, for `nex verify` (docs/proposals/
+   static-contracts.md, Results). When Z3 finds values that break an
+   obligation, they may be ones no real call reaches: a loop's invariant
+   may say too little, or a callee's postcondition. So the routine is run
+   with them, on the interpreter, as `nex check --interpret` runs a call,
+   and the obligation is failed only when the run breaks it at the very
+   place it is about: the operation that overflows, the clause that does
+   not hold, the loop whose variant does not decrease, the call whose
+   precondition is not met. The interpreter tells which, through its
+   :on-failure hook, by the node: an equal node, which holds its line and
+   column, is the same expression in the same place. (Not an identical one:
+   preparing a file may rebuild its AST, and the type checker, which
+   nex.prove follows, and the interpreter then hold copies.) A node that a
+   rewrite has changed matches nothing, and leaves the obligation unknown.
+
+   Only a free function of the program is run, and only one that cannot
+   reach outside the program (nex.check.model/effects), as `nex check`
+   decides it: a method needs an object, which Z3's values do not give."
+  (:require [clojure.string :as str]
+            [nex.check.gen :as gen]
+            [nex.check.model :as model]
+            [nex.check.run :as run]
+            [nex.interpreter :as interp]
+            [nex.parser :as parser]))
+
+(def timeout-ms
+  "How long a run may take. Z3's values can make a loop run for ever."
+  2000)
+
+(defn runner
+  "What running needs, from PREPARED (nex.eval/prepare-file) and ROUTINES
+   (nex.typechecker/record-routine!): a fresh interpreter context for each
+   run, why a function may reach outside the program, and the parameters
+   of each free function. Runs are kept, so that one asked twice runs
+   once."
+  [{:keys [source-id ast module-ast]} routines]
+  (let [class-map (into {} (map (juxt :name identity)) (:classes module-ast))
+        decls (run/declarations ast)]
+    {:load #(run/load-context source-id decls)
+     :effects (into {} (keep (fn [[[cls n] why]] (when (nil? cls) [n why])))
+                    (model/effects class-map (:functions module-ast)))
+     :params (into {} (keep (fn [r] (when (= :function (:kind r)) [(:name r) (:params r)])))
+                   routines)
+     :runs (atom {})}))
+
+(defn- argument
+  "The value of a parameter of KIND, V being Z3's (nil when it gave none:
+   any value does then), as nex.check.gen renders it."
+  [kind v]
+  (case kind
+    :int {:t :int :v (long (if (integer? v) v 0))}
+    :bool {:t :bool :v (boolean v)}
+    :str {:t :str :v (if (string? v) v "")}
+    nil))
+
+(defn- chain [^Throwable t]
+  (take-while some? (iterate #(.getCause ^Throwable %) t)))
+
+(defn- violation-data
+  "The ex-data, in T's cause chain, that says what failed."
+  [t]
+  (some (fn [c] (let [d (ex-data c)]
+                  (when (or (:contract-type d) (:builtin-kind d)) d)))
+        (chain t)))
+
+(defn- run-text
+  "Run the Nex call TEXT, of the function NAME, in a fresh context of
+   RUNNER: {:text :outcome :data :notes}, OUTCOME as nex.check.run/classify
+   gives it (:status :ok when it returns), DATA the ex-data of what failed,
+   NOTES what the interpreter's :on-failure saw of the failure, innermost
+   first."
+  [runner name text]
+  (let [ctx ((:load runner))
+        notes (atom [])
+        entered (atom false)
+        run-ctx (assoc ctx
+                       :on-failure (fn [what node extra t]
+                                     (swap! notes conj {:what what :node node :extra extra :thrown t}))
+                       :on-routine-entered (fn [c] (when (= 1 (:debug-depth c)) (reset! entered true))))
+        r (run/run-with-timeout
+           (fn []
+             (binding [*out* (java.io.StringWriter.)]
+               (interp/with-value-semantics* run-ctx
+                 (fn []
+                   (doseq [s (:statements (parser/ast text))]
+                     (interp/eval-node run-ctx s))))))
+           timeout-ms)
+        thrown (:thrown r)
+        ;; Only what the failure that ended the run passed through: one a
+        ;; `rescue` caught on the way is not it.
+        causes (chain thrown)
+        seen (when thrown
+               (filterv (fn [n] (some #(identical? % (:thrown n)) causes)) @notes))]
+    {:text text
+     :outcome (cond
+                (:timeout? r) {:status :fail :kind :hang}
+                thrown (run/classify thrown {:routine-name name :refinements #{}} @entered)
+                :else {:status :ok})
+     :data (when thrown (violation-data thrown))
+     :notes (mapv #(dissoc % :thrown) seen)}))
+
+(defn run-function
+  "Run the free function NAME of RUNNER with VALUES ({param value}, Z3's):
+   see run-text; or {:skipped why} when it is not run."
+  [runner name values]
+  (let [params (get-in runner [:params name])
+        args (mapv #(argument (:kind %) (get values (:name %))) params)]
+    (cond
+      (nil? params) {:skipped "it is not a function of the program"}
+      (some nil? args) {:skipped (str name " has a parameter of a type nex verify does not run")}
+      (get-in runner [:effects name]) {:skipped (str name " is not run, since it "
+                                                     (get-in runner [:effects name]))}
+      :else
+      (let [text (str name "(" (str/join ", " (map gen/render args)) ")")]
+        (or (get @(:runs runner) text)
+            (let [r (run-text runner name text)]
+              (swap! (:runs runner) assoc text r)
+              r))))))
+
+(defn- first-note [notes what]
+  (first (filter #(= what (:what %)) notes)))
+
+(defn- same-node?
+  "Whether A and B are the same node of the program's text (see the
+   namespace's docstring)."
+  [a b]
+  (and (some? a) (= a b)))
+
+(defn breaks?
+  "Whether RUN (run-function) breaks O, an obligation of a routine
+   (nex.prove/obligations), at the place it is about."
+  [{:keys [kind node loop]} {:keys [outcome data notes]}]
+  (let [operation (:node (first-note notes :operation))
+        a-loop (first-note notes :loop)
+        contract (:contract-type data)
+        clause? #(and (= % contract) (same-node? node (:condition data)))
+        variant? (fn [decreases?]
+                   (and (= "Variant_Violation" (:builtin-kind data))
+                        (= decreases? (contains? data :previous-variant))
+                        (= :variant (:extra a-loop))
+                        (same-node? loop (:node a-loop))))]
+    (boolean
+     (and (= :fail (:status outcome))
+          (case kind
+            :overflow (and (= "Arithmetic_Overflow" (:class outcome)) (same-node? node operation))
+            :division (and (#{"Division_by_Zero" "Arithmetic_Overflow"} (:class outcome))
+                           (same-node? node operation))
+            :ensure (clause? "Postcondition")
+            :assert (clause? "Assertion")
+            :invariant-entry (and (clause? "Loop invariant") (= :entry (:extra a-loop)))
+            :invariant-kept (and (clause? "Loop invariant") (= :kept (:extra a-loop)))
+            :variant-bound (variant? false)
+            :variant-decreases (variant? true)
+            false)))))
+
+(defn breaks-call?
+  "Whether RUN (run-function) breaks the precondition clause CONDITION at
+   the call NODE: the innermost call in the program's text that the failure
+   passed through. A call the interpreter makes up as it goes, as the
+   `call2` that runs a function, has no place in the text."
+  [{:keys [node condition]} {:keys [outcome data notes]}]
+  (boolean
+   (and (= :callee-precondition (:kind outcome))
+        (same-node? condition (:condition data))
+        (same-node? node (:node (first (filter #(and (= :call (:what %)) (:dbg/line (:node %)))
+                                               notes)))))))
+
+(defn summary
+  "What RUN (run-function) did, for a report: {:result r :text t} with R
+   :failed when BROKE?, else :ok (it returned), :other (it failed some other
+   way, with :message), :invalid (its own precondition did not hold), :hang;
+   or {:result :skipped :why w}."
+  [run broke?]
+  (if (:skipped run)
+    {:result :skipped :why (:skipped run)}
+    (let [{:keys [status kind message]} (:outcome run)]
+      (cond-> {:text (:text run)
+               :result (cond
+                         broke? :failed
+                         (= :ok status) :ok
+                         (= :invalid status) :invalid
+                         (= :hang kind) :hang
+                         :else :other)}
+        (and (not broke?) message) (assoc :message message)))))

@@ -9,8 +9,9 @@ first two parts of step 4, value and state [known
 conditions](#known-conditions), step 5, strings in ranges, the first part
 of step 6, Z3 as a second prover (`src/nex/smt.clj`, `src/nex/z3.clj`), and
 step 7, proving routines without loops (`src/nex/prove.clj`), the
-installers and `nex verify` getting Z3 (`src/nex/z3_install.clj`), and
-step 8, loops. This
+installers and `nex verify` getting Z3 (`src/nex/z3_install.clj`),
+step 8, loops, and step 9, running what Z3 finds (`src/nex/confirm.clj`).
+This
 proposal covers the steps after them.
 
 ## Summary
@@ -1049,8 +1050,8 @@ Each step can be merged on its own.
       `PATH`), and asks every obligation the ranges leave unknown in one
       run of Z3, each between `push` and `pop`, with a limit on Z3's work
       (`rlimit`) and its random seed fixed. `unsat` proves the call; for
-      `sat`, the values Z3 gives are shown in the reason. They are not yet
-      run to confirm a failure. A clause that names a field of the
+      `sat`, the values Z3 gives are shown in the reason, and step 9 runs
+      them to confirm a failure. A clause that names a field of the
       callee, or anything but its parameters, is not read with the
       arguments put in, since the name means something else in the caller.
 
@@ -1139,6 +1140,33 @@ Each step can be merged on its own.
    cannot relate a variable to it: `i <= n` cannot be proved of a counter
    `i` the body raises once a pass. `from` can say it.
 9. **Failing inputs:** run what Z3 suggests, with the machinery of `nex check`.
+   *Done.* When Z3 finds values that break an obligation of a routine, or
+   a call's precondition, the free function it is in is run with them on
+   the interpreter, through `nex check`'s runner, and with its rule that a
+   function that may reach outside the program is not run. A method is not
+   run: Z3's values give no object. The interpreter has a hook,
+   `:on-failure`, that each operator, loop check, call and `create` calls
+   with its node when a failure passes through it. An obligation has
+   failed only when the failure that ends the run passed through the very
+   node the obligation is about: the operation, the clause, the loop (and
+   whether at its start or after a pass), the call. Nodes are compared by
+   value, which holds their line and column, not by identity: preparing a
+   file can rebuild its AST, so the type checker and the interpreter may
+   hold copies. Z3 is first asked again for values within -1000..1000, so
+   that a loop run with them ends; only an overflow needs larger ones. When
+   the run does not break the obligation, it stays unknown, and the reason
+   says what the run did; one that breaks nothing, in a loop, points at an
+   invariant that says too little.
+
+   Across `examples/` and `lib/`, 192 runs, in 97 seconds for all of
+   `nex verify`, confirm 19 obligations of routines as failed: 17 overflows
+   and 2 divisions by zero, all real, such as `add(9223372036854775807, 1)`
+   and `sum_to(-9223372036854775808)` in the book's examples. No call
+   newly fails. Of the obligations Z3 found values for, 161 runs break
+   nothing, 92 do not meet a precondition `nex verify` cannot read (Z3 does
+   not use it, as it is a call of another function), 6 do not finish, and
+   for 383 nothing is run: 257 of these are asserts in `main` functions that
+   use `console`, which `nex check` does not run either.
 10. **Stage B:** strings, then array indexes, then `all` and `any` with pure
     functions, then `across ... after`.
 

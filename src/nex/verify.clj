@@ -18,13 +18,16 @@
    it may have, never fewer. What they leave unknown is then asked of Z3,
    when there is one (nex.z3), with the same ranges and known conditions as
    facts (nex.smt): Z3 can relate one variable to another, which ranges
-   cannot.
+   cannot. When Z3 finds values that break a clause, the routine the call is
+   in is run with them (nex.confirm), and the call has failed when that run
+   breaks the clause at this very call.
 
    A function's or constructor's call that always fails is a type error
    already, so a file that has one does not get this far. A method call is
    never an error, since an override may accept more, but it can be proved:
    it is checked against the contract of the class it is called through."
   (:require [clojure.string :as str]
+            [nex.confirm :as confirm]
             [nex.eval :as nex-eval]
             [nex.fmt :as fmt]
             [nex.prove :as prove]
@@ -358,8 +361,9 @@
 (defn prove-with-z3
   "RESULTS (prove's) with those left unknown asked of Z3 at Z3-PATH: one Z3
    proves is :proved, with {:why :z3}; for one it does not, the values it
-   found that break it, if any, are kept as :model. RESULTS unchanged when
-   there is no Z3, or it cannot be run."
+   found that break it, if any, are kept: as :values, all of them, and as
+   :model, those of the names the clause reads. RESULTS unchanged when there
+   is no Z3, or it cannot be run."
   [results ctx z3-path]
   (let [asked (when z3-path
                 (keep-indexed (fn [i r]
@@ -369,18 +373,85 @@
         answers (when (and z3-path (seq asked)) (z3/check z3-path (map second asked)))]
     (if (nil? answers)
       results
-      (reduce (fn [results [[i _] {:keys [status model]}]]
+      (reduce (fn [results [[i q] {:keys [status model]}]]
                 (case status
                   :unsat (update results i assoc :result :proved :reason {:why :z3})
-                  :sat (cond-> results (seq model) (update i assoc :model model))
+                  :sat (cond-> results
+                         (seq model) (update i assoc :model (select-keys model (:shown q)) :values model
+                                             :query q))
                   results))
               (vec results)
               (map vector asked answers)))))
+
+(def ^:private small
+  "How far from 0 an Integer is first looked for, for a run: a loop given
+   a value much larger may not end in the time a run has."
+  1000)
+
+(defn- with-small-values
+  "Query Q (nex.smt/query, nex.prove/query) with each Integer among NAMES
+   kept to -small..small."
+  [q names]
+  (let [ints (filter #(str/includes? (:script q) (str "(declare-const " (smt/symbol-for %) " Int)"))
+                     names)]
+    (update q :script str "\n; small values first\n"
+            (str/join "\n" (for [n ints]
+                             (str "(assert (<= (- " small ") " (smt/symbol-for n) " " small "))"))))))
+
+(defn- smaller-values
+  "For each of ASKED, [key query names], the values Z3 at Z3-PATH finds
+   break the query with NAMES kept small: {key model}, without those it
+   finds none for."
+  [z3-path asked]
+  (let [answers (when (and z3-path (seq asked))
+                  (z3/check z3-path (map (fn [[_ q names]] (with-small-values q names)) asked)))]
+    (into {} (keep (fn [[[k] {:keys [status model]}]]
+                     (when (and (= :sat status) (seq model)) [k model])))
+          (map vector asked answers))))
+
+(defn confirm-calls
+  "RESULTS with each that Z3 found values for, in a free function of the
+   program, checked by running that function with them (nex.confirm), when
+   RUNNER (nex.confirm/runner) is given: failed when the run breaks the
+   clause at this call, else unknown still. Either way the run is kept as
+   :run (nex.confirm/summary)."
+  [results runner z3-path]
+  (if-not runner
+    results
+    (let [run? (fn [{:keys [result values caller]}]
+                 (and (= :unknown result) (seq values) (= :function (first caller))))
+          small (smaller-values z3-path (keep-indexed (fn [i r] (when (run? r) [i (:query r) (:names (:query r))]))
+                                                      results))]
+      (vec (map-indexed
+            (fn [i {:keys [caller query] :as r}]
+              (if (run? r)
+                (let [values (get small i (:values r))
+                      r (cond-> r (contains? small i) (assoc :values values
+                                                             :model (select-keys values (:shown query))))
+                      run (confirm/run-function runner (second caller) values)
+                      broke? (and (not (:skipped run)) (confirm/breaks-call? r run))]
+                  (cond-> (assoc r :run (confirm/summary run broke?))
+                    broke? (assoc :result :failed)))
+                r))
+            results)))))
 
 (def ^:private severity {:proved 0 :unknown 1 :failed 2})
 
 ;; ---------------------------------------------------------------------------
 ;; Routines
+
+(defn- confirm-obligation
+  "Obligation O of the routine R, which Z3 found the values MODEL break,
+   checked by running R with them when it is a free function and RUNNER
+   (nex.confirm/runner) is given: failed when the run breaks O, else
+   unknown still, with the run as :run in its reason."
+  [o r model runner]
+  (if (and runner (= :function (:kind r)))
+    (let [run (confirm/run-function runner (:name r) model)
+          broke? (and (not (:skipped run)) (confirm/breaks? o run))]
+      (cond-> (assoc-in o [:reason :run] (confirm/summary run broke?))
+        broke? (assoc :result :failed)))
+    o))
 
 (defn prove-routines
   "Each routine of ROUTINES (nex.typechecker/record-routine!) that
@@ -388,8 +459,11 @@
    [{:routine r :obligations [o ...] :unfollowed [...]}], each obligation
    with :result :proved or :unknown, and for one not proved a :reason:
    {:why :z3 :model m} when Z3 found values that break it, {:why :undecided}
-   when it could not tell. Without Z3, nil."
-  [routines z3-path]
+   when it could not tell. With RUNNER (nex.confirm/runner), a function is
+   run with the values Z3 found, and an obligation the run breaks is
+   :failed (confirm-obligation). Without Z3, nil."
+  ([routines z3-path] (prove-routines routines z3-path nil))
+  ([routines z3-path runner]
   (when z3-path
     (let [contracts (into {} (keep (fn [r] (when (= :function (:kind r)) [(:name r) r]))) routines)
           proofs (vec (for [r routines
@@ -401,18 +475,27 @@
                            [j o] (map-indexed vector (:obligations p))]
                        [[i j] (prove/query p o)]))
           answers (z3/check z3-path (map second asked))
-          by-place (into {} (map (fn [[place _] a] [place a]) asked (or answers (repeat nil))))]
+          by-place (into {} (map (fn [[place _] a] [place a]) asked (or answers (repeat nil))))
+          ;; Values a run of a function can finish with, where there are.
+          small (when runner
+                  (smaller-values z3-path
+                                  (for [[[i j :as place] q] asked
+                                        :let [r (:routine (get proofs i))]
+                                        :when (and (= :function (:kind r))
+                                                   (= :sat (:status (get by-place place))))]
+                                    [place q (map :name (:params r))])))]
       (vec (for [[i p] (map-indexed vector proofs)]
              (update p :obligations
                      (fn [os]
                        (vec (for [[j o] (map-indexed vector os)
-                                  :let [{:keys [status model]} (get by-place [i j])]]
-                              (if (= :unsat status)
-                                (assoc o :result :proved)
-                                (assoc o :result :unknown
-                                       :reason (if (= :sat status)
-                                                 {:why :z3 :model model}
-                                                 {:why :undecided}))))))))))))
+                                  :let [{:keys [status model]} (get by-place [i j])
+                                        model (get small [i j] model)]]
+                              (cond
+                                (= :unsat status) (assoc o :result :proved)
+                                (= :sat status) (confirm-obligation
+                                                 (assoc o :result :unknown :reason {:why :z3 :model model})
+                                                 (:routine p) model runner)
+                                :else (assoc o :result :unknown :reason {:why :undecided}))))))))))))
 
 (defn- site-key [o] [(:line o) (:column o) (:callee o)])
 
@@ -420,10 +503,12 @@
   "The proved OBLIGATIONS, one for each clause of each call. The type
    checker may check one call more than once (a `fn` literal's body, for
    one): a clause is then only as good as its worst result. CTX is
-   context's; Z3-PATH, the Z3 to ask what the ranges leave unknown, or nil."
+   context's; Z3-PATH, the Z3 to ask what the ranges leave unknown, or nil;
+   RUNNER, to run what Z3 finds (confirm-calls), or nil."
   ([obligations ctx] (results obligations ctx nil))
-  ([obligations ctx z3-path]
-  (->> (prove-with-z3 (mapv #(prove % ctx) obligations) ctx z3-path)
+  ([obligations ctx z3-path] (results obligations ctx z3-path nil))
+  ([obligations ctx z3-path runner]
+  (->> (confirm-calls (prove-with-z3 (mapv #(prove % ctx) obligations) ctx z3-path) runner z3-path)
        (group-by (juxt site-key :clause))
        vals
        (map #(apply max-key (comp severity :result) (reverse %)))
@@ -496,10 +581,29 @@
   (str/join ", " (for [[n v] (sort-by key model)]
                    (str n " is " (if (string? v) (pr-str v) v)))))
 
+(defn- run-text
+  "What RUN (nex.confirm/summary), a run with the values Z3 found, did, as
+   the end of a reason that names those values: nil when it was not run.
+   A run that breaks the obligation is said on its own (failed-text)."
+  [run]
+  (case (:result run)
+    :ok (str ", but " (:text run) " does not break it")
+    :other (str "; " (:text run) " stops first on another failure: " (:message run))
+    :invalid (str "; " (:text run) " does not meet its own precondition")
+    :hang (str "; " (:text run) " did not finish within "
+               (quot confirm/timeout-ms 1000) " seconds")
+    :skipped (str "; " (:why run))
+    nil))
+
+(defn- failed-text
+  "The reason for an obligation that RUN (nex.confirm/summary) broke."
+  [run]
+  (str (:text run) " breaks it"))
+
 (defn reason-text
   "Why RESULT, an obligation not proved, or proved without being reached
    or by Z3, is so, in words."
-  [{:keys [reason arguments condition params model]}]
+  [{:keys [reason arguments condition params model run]}]
   (let [read (filter #(contains? arguments %) (sc/names-read condition))
         values (str/join "; " (map #(describe-argument % (get arguments %)) read))]
     (case (:why reason)
@@ -538,7 +642,10 @@
                       " holds; an `if` or a `require` that checks it would prove the call")
       :too-wide (str (if (seq read) values "the values here are not enough to decide it")
                      (when (seq model)
-                       (str "; Z3 finds it fails when " (model-text model))))
+                       (str "; Z3 finds it fails when " (model-text model)
+                            (if (= :failed (:result run))
+                              (str ", and " (failed-text run))
+                              (run-text run)))))
       :z3 "proved by Z3"
       nil)))
 
@@ -619,16 +726,25 @@
                   (str ", unless the invariant of the loop at line " (line-of (:loop l))
                        " says too little"))]
     (case (:why reason)
-      :z3 (or depends
-              (let [model (:model reason)
-                    params (apply dissoc model (keys loop-values))]
-                (str (if (seq model)
-                       (str "Z3 finds it fails when "
-                            (if (seq params) (model-text params) "")
-                            (cond-> (loop-model-text model loop-values)
-                              (empty? params) (subs 2)))
-                       "Z3 finds it may fail")
-                     caution)))
+      :z3 (let [run (:run reason)
+                model (:model reason)
+                params (apply dissoc model (keys loop-values))
+                found (if (seq model)
+                        (str "Z3 finds it fails when "
+                             (if (seq params) (model-text params) "")
+                             (cond-> (loop-model-text model loop-values)
+                               (empty? params) (subs 2)))
+                        "Z3 finds it may fail")]
+            (cond
+              (= :failed (:result run)) (failed-text run)
+              depends depends
+              ;; A run with these values that does not break it: what Z3
+              ;; found is a state no pass reaches.
+              (and (= :ok (:result run)) (seq loops))
+              (str found (run-text run) ": the invariant of the loop at line "
+                   (line-of (:loop (first loops))) " may say too little")
+              (= :ok (:result run)) (str found (run-text run))
+              :else (str found caution (run-text run))))
       :undecided (str "Z3 could not decide it within its limit"
                       (when depends (str "; " depends)))
       nil)))
@@ -675,13 +791,13 @@
     (println)
     (println (str shown ": " (plural (count proofs) "routine") ", "
                   (plural (count os) "obligation")))
-    (doseq [r [:proved :unknown]
+    (doseq [r [:proved :failed :unknown]
             :let [n (get counts r 0)]
             :when (or (pos? n) (= r :proved))]
       (println (format "  %-8s %d" (name r) n)))
     (when (pos? unfollowed)
       (println (str "  and " (plural unfollowed "statement") " not followed yet")))
-    (doseq [{:keys [routine obligations] :as p} proofs
+    (doseq [{:keys [routine obligations] :as p} (sort-by #(or (:line (:routine %)) 0) proofs)
             :let [shown-os (filter #(or all? (not= :proved (:result %))) obligations)
                   notes (loop-notes p)]
             :when (or (seq shown-os) (seq (:unfollowed p)) (seq notes))]
@@ -689,7 +805,8 @@
       (println (str "  " (:name routine) (when (= :method (:kind routine)) (str " (" (:class routine) ")"))
                     ", line " (or (:line routine) 0)))
       (doseq [o shown-os]
-        (println (str "    line " (format "%-4d" (or (:line o) (:dbg/line (:node o)) 0)) " " (obligation-text o)))
+        (println (str "    line " (format "%-4d" (or (:line o) (:dbg/line (:node o)) 0)) " "
+                      (when (= :failed (:result o)) "FAILED  ") (obligation-text o)))
         (println (str "              " (or (obligation-reason o) "proved by Z3"))))
       (doseq [u (:unfollowed p)]
         (println (str "    " (unfollowed-text u))))
@@ -754,13 +871,14 @@
 (defn verify-call-sites
   "The calls (calls) of CALL-SITES (nex.typechecker/record-call-site!),
    each obligation proved, with PURITY and EFFECTS the type checker's notes
-   on free functions and on what may change, and Z3-PATH the Z3 to ask, or
-   nil."
+   on free functions and on what may change, Z3-PATH the Z3 to ask, or nil,
+   and RUNNER (nex.confirm/runner) to run what Z3 finds, or nil."
   ([call-sites] (verify-call-sites call-sites {} nil nil))
   ([call-sites purity] (verify-call-sites call-sites purity nil nil))
   ([call-sites purity effects] (verify-call-sites call-sites purity effects nil))
-  ([call-sites purity effects z3-path]
-   (calls (results (obligations call-sites) (context (or purity {}) effects) z3-path))))
+  ([call-sites purity effects z3-path] (verify-call-sites call-sites purity effects z3-path nil))
+  ([call-sites purity effects z3-path runner]
+   (calls (results (obligations call-sites) (context (or purity {}) effects) z3-path runner))))
 
 (defn verify-file
   "Verify the calls and the routines in the Nex file at PATH, print the
@@ -769,12 +887,14 @@
    name to show; :all?, list proved calls and obligations too; :no-z3?, use
    ranges only, and prove no routine."
   [path opts]
-  (let [{:keys [call-sites routines purity effects]} (nex-eval/prepare-file path {:call-sites? true})
+  (let [{:keys [call-sites routines purity effects] :as prepared}
+        (nex-eval/prepare-file path {:call-sites? true})
         z3 (when-not (:no-z3? opts) (z3/find-z3))
         z3-version (when z3 (z3/version (:path z3)))
         z3-path (when z3-version (:path z3))
-        calls (verify-call-sites call-sites purity effects z3-path)
-        proofs (prove-routines routines z3-path)
+        runner (when z3-path (confirm/runner prepared routines))
+        calls (verify-call-sites call-sites purity effects z3-path runner)
+        proofs (prove-routines routines z3-path runner)
         shown (or (:display-path opts) path)]
     (print-report shown calls (:all? opts)
                   (cond (:no-z3? opts) :off
@@ -798,8 +918,9 @@ them. What it cannot prove that way it asks Z3, when Z3 is found: in
 NEX_Z3, in Nex's own folder, or on the PATH. With Z3, it also checks the
 body of each routine against its contract.
 
-Each call is proved, unknown (with the reason), or failed: it can never
-meet its precondition.
+Each call, and each obligation of a routine, is proved, unknown (with the
+reason), or failed: a call can never meet its precondition, or running the
+routine with values Z3 found breaks it.
 
 The first time it runs, it downloads Z3 into Nex's own folder, unless
 NEX_Z3 names a Z3 to use.
