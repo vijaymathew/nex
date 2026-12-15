@@ -1028,6 +1028,28 @@ Each step can be merged on its own.
 6. **Z3 as the second prover**, for the same obligations, and the installers
    and `nex verify` getting Z3. This settles how Z3 is installed, run and
    reported before there is much for it to prove.
+   1. *The translation and the prover.* `src/nex/smt.clj` writes an
+      obligation as SMT-LIB: the ranges of the caller's variables and the
+      known conditions that hold at the call as facts, then the opposite of
+      the clause, with each parameter replaced by its argument. The clause
+      must also raise nothing: each operation's result fits in 64 bits,
+      each divisor is not 0, and only what runs counts, so the right side
+      of `and` is checked only where the left is true. `/` rounds toward
+      zero and `%` takes the sign of what is divided, as in Nex. A clause
+      with a part that cannot be translated, such as a feature call or a
+      `Real`, is not asked; a fact with one is left out. Strings use Z3's
+      `str.len`, which counts characters as Nex does; `<` on strings is
+      not translated, since Nex orders them by UTF-16 units.
+      `src/nex/z3.clj` finds Z3 (`NEX_Z3`, then `~/.nex/z3/bin`, then the
+      `PATH`), and asks every obligation the ranges leave unknown in one
+      run of Z3, each between `push` and `pop`, with a limit on Z3's work
+      (`rlimit`) and its random seed fixed. `unsat` proves the call; for
+      `sat`, the values Z3 gives are shown in the reason. They are not yet
+      run to confirm a failure. A clause that names a field of the
+      callee, or anything but its parameters, is not read with the
+      arguments put in, since the name means something else in the caller.
+   2. *Getting Z3 to users:* the installers, and `nex verify` on its first
+      run (see [Installing Z3](#installing-z3)).
 7. **Stage A without loops:** postconditions, overflow, division and calls.
 8. **Stage A with loops:** invariants, variants, the report for loops without an
    invariant, and `invariant` in `repeat` and `across`.

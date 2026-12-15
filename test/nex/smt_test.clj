@@ -1,0 +1,376 @@
+(ns nex.smt-test
+  "Z3 as the second prover for `nex verify` (step 6): the translation to
+   SMT-LIB (nex.smt), running Z3 and reading its answers (nex.z3), and what
+   nex verify does with them. The tests that need Z3's own answers run only
+   where Z3 is found; the rest use a stand-in that answers as it is told."
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [clojure.test.check.generators :as gen]
+            [nex.interpreter :as i]
+            [nex.parser :as p]
+            [nex.ranges :as r]
+            [nex.smt :as smt]
+            [nex.typechecker :as tc-checker]
+            [nex.verify :as v]
+            [nex.z3 :as z3]))
+
+(defn- expr
+  "Nex expression SRC, parsed."
+  [src]
+  (-> (p/ast (str "let __x := " src)) :statements first :value))
+
+(defn- tr [sorts src]
+  (smt/translate {:sorts sorts} (expr src)))
+
+;; ---------------------------------------------------------------------------
+;; The translation
+
+(deftest literals
+  (is (= "(- 5)" (:term (tr {} "-5")))
+      "a negative literal is the negation of 5, which may overflow only for MIN")
+  (is (= "\"a\"\"b\"" (smt/string-literal "a\"b")))
+  (is (= "\"\\u{5c}u{41}\"" (smt/string-literal "\\u{41}"))
+      "a backslash cannot start an escape")
+  (is (= "\"\\u{1f600}\"" (smt/string-literal "\uD83D\uDE00"))
+      "a character Java holds as two is one")
+  (is (= "\"\\u{e9}\"" (smt/string-literal "é")))
+  (is (nil? (smt/string-literal (String. (Character/toChars 0xE0001))))
+      "Z3 holds no character past U+2FFFF"))
+
+(deftest operators
+  (let [ints {"x" :int "y" :int}]
+    (testing "arithmetic must fit in 64 bits"
+      (is (= {:sort :int :term "(+ |x| |y|)" :safe "(int64 (+ |x| |y|))"} (tr ints "x + y"))))
+    (testing "division rounds toward zero, and raises for 0 and MIN / -1"
+      (is (= {:sort :int :term "(nex-div |x| |y|)"
+              :safe "(and (not (= |y| 0)) (int64 (nex-div |x| |y|)))"}
+             (tr ints "x / y")))
+      (is (= {:sort :int :term "(nex-mod |x| |y|)" :safe "(not (= |y| 0))"} (tr ints "x % y"))))
+    (testing "the right side of `and` runs only when the left is true"
+      (is (= "(=> (not (= |y| 0)) (and (not (= |y| 0)) (int64 (nex-div |x| |y|))))"
+             (:safe (tr ints "y /= 0 and x / y /= 0")))))
+    (testing "and of `or` only when it is false"
+      (is (str/starts-with? (:safe (tr ints "y = 0 or x / y > 1")) "(=> (not (= |y| 0))")))
+    (testing "strings"
+      (let [strs {"s" :str "t" :str}]
+        (is (= {:sort :int :term "(str.len |s|)" :safe nil} (tr strs "s.length")))
+        (is (= {:sort :str :term "(str.++ |s| |t|)" :safe nil} (tr strs "s + t")))
+        (is (= "(not (= |s| \"\"))" (:term (tr strs "s /= \"\""))))))))
+
+(deftest what-is-not-translated
+  (let [sorts {"x" :int "s" :str "t" :str "b" :bool}]
+    (doseq [src ["x > 0.5"               ; a Real
+                 "s < t"                 ; Nex orders strings by UTF-16 units
+                 "s.to_upper = t"        ; a feature call
+                 "is_ok(x)"              ; a function call
+                 "y > 0"                 ; a name with no sort
+                 "x + s = t"             ; Integer and String joined
+                 "x = b"]]               ; two sorts compared
+      (is (nil? (:sort (tr sorts src))) src))))
+
+(deftest a-query
+  (let [q (smt/query {:ranges {"a" (r/int-range 0 9) "b" r/any-integer "z" (r/int-range 1 1)}
+                      :goal (expr "a <= b")
+                      :facts {(r/condition-key (expr "a < b")) true
+                              (r/condition-key (expr "is_ok(a)")) true}})]
+    (testing "the ranges, the facts it can translate, and the opposite of the goal"
+      (is (= ["a" "b"] (:names q)))
+      (is (str/includes? (:script q) "(declare-const |a| Int)"))
+      (is (str/includes? (:script q) "(assert (<= 0 |a|))"))
+      (is (str/includes? (:script q) "(assert (< |a| |b|))"))
+      (is (str/includes? (:script q) "(assert (not (<= |a| |b|)))")))
+    (testing "a fact it cannot translate is left out, and so is a name nothing reads"
+      (is (not (str/includes? (:script q) "is_ok")))
+      (is (not (str/includes? (:script q) "|z|")))))
+  (testing "a condition known false"
+    (is (str/includes? (:script (smt/query {:ranges {"a" r/any-integer}
+                                            :goal (expr "a /= 0")
+                                            :facts {(r/condition-key (expr "a = 0")) false}}))
+                       "(assert (not (= |a| 0)))")))
+  (testing "a known condition in the goal is its value"
+    (is (str/includes? (:script (smt/query {:ranges {"a" r/any-integer}
+                                            :goal (expr "a > 0 and is_ok(a)")
+                                            :known {(r/condition-key (expr "is_ok(a)")) true}}))
+                       "(assert (not (and (> |a| 0) true)))")))
+  (testing "no query for a goal it cannot translate"
+    (is (nil? (smt/query {:ranges {"a" r/any-integer} :goal (expr "is_ok(a)")})))))
+
+(deftest string-ranges-as-facts
+  (is (= ["(or (= |s| \"\") (= |s| \"ab\") false)"]
+         (smt/range-facts "s" (r/string-values ["ab" ""]))))
+  (is (= ["(<= 1 (str.len |s|))" "(<= (str.len |s|) 9223372036854775807)" "(not (= |s| \"ab\"))"]
+         (smt/range-facts "s" (r/string-range (r/int-range 1 Long/MAX_VALUE) ["ab"]))))
+  (is (= ["(<= (- 3) |n|)" "(<= |n| 3)" "(not (= |n| 0))"]
+         (smt/range-facts "n" (r/without (r/int-range -3 3) 0)))))
+
+;; ---------------------------------------------------------------------------
+;; Reading Z3's answers
+
+(deftest reading-answers
+  (let [out (str "nex-query-0\nunsat\n(error \"line 9 column 10: model is not available\")\n"
+                 "nex-query-1\nsat\n((|a| 0) (|b| (- 3)) (|s| \"x\"\"y\\u{1f600}\") (|ok| false))\n"
+                 "nex-query-2\nunknown\n")]
+    (is (= [{:status :unsat}
+            {:status :sat :model {"a" 0 "b" -3 "s" "x\"y\uD83D\uDE00" "ok" false}}
+            {:status :unknown}
+            {:status :unknown}]
+           (z3/read-answers out 4))
+        "a query with no answer is unknown")))
+
+(deftest a-batch-asks-each-query-on-its-own
+  (let [script (z3/batch-script [{:script "(assert true)" :names ["a"]} {:script "(assert false)" :names []}])]
+    (is (str/starts-with? script smt/preamble))
+    (is (= 2 (count (re-seq #"\(push 1\)" script))))
+    (is (str/includes? script "(echo \"nex-query-1\")\n(check-sat)\n(pop 1)")
+        "no values are asked for when there are no names")))
+
+;; ---------------------------------------------------------------------------
+;; A stand-in for Z3
+
+(defn- stand-in
+  "A program that answers like Z3 would: ANSWER (unsat, sat or unknown) to
+   every query, with the values in MODEL after sat. Removed after F runs."
+  [answer model f]
+  (let [file (java.io.File/createTempFile "z3-stand-in" ".sh")]
+    (try
+      (spit file (str "#!/bin/sh\n"
+                      "if [ \"$1\" = --version ]; then echo 'Z3 version 0.0.0 - 64 bit'; exit 0; fi\n"
+                      "grep -o 'nex-query-[0-9]*' | while read m; do echo \"$m\"; echo " answer "; "
+                      (if model (str "echo '" model "'; ") "")
+                      "done\n"))
+      (.setExecutable file true)
+      (f (.getPath file))
+      (finally (.delete file)))))
+
+(def ^:private span
+  "function span(low, high: Integer): Integer
+  require
+    ordered: low <= high
+  do
+    result := high - low
+  end
+")
+
+(defn- verified
+  "The clauses of the calls in SRC, verified with Z3 at Z3-PATH."
+  [src z3-path]
+  (let [result (tc-checker/type-check (p/ast src) {:call-sites? true})]
+    (is (:success result) (str (mapv tc-checker/format-type-error (:errors result))))
+    (mapcat :clauses (v/verify-call-sites (:call-sites result) (:purity result) (:effects result) z3-path))))
+
+(def ^:private related
+  (str span "
+function f(a, b: Integer)
+  do
+    if a < b then
+      print(span(a, b))
+    end
+  end
+"))
+
+(deftest what-nex-verify-does-with-the-answers
+  (when-not (str/starts-with? (str/lower-case (System/getProperty "os.name")) "windows")
+    (testing "without Z3, ranges alone"
+      (is (= [:unknown] (map :result (verified related nil)))))
+    (testing "unsat proves the call"
+      (stand-in "unsat" nil
+                (fn [path]
+                  (let [[c] (verified related path)]
+                    (is (= :proved (:result c)))
+                    (is (= "proved by Z3" (v/reason-text c)))))))
+    (testing "sat leaves it unknown, with the values Z3 found"
+      (stand-in "sat" "((|a| 5) (|b| 3))"
+                (fn [path]
+                  (let [[c] (verified related path)]
+                    (is (= :unknown (:result c)))
+                    (is (str/includes? (v/reason-text c) "Z3 finds it fails when a is 5, b is 3"))))))
+    (testing "unknown changes nothing"
+      (stand-in "unknown" nil
+                (fn [path] (is (= [:unknown] (map :result (verified related path)))))))
+    (testing "a Z3 that cannot be run changes nothing"
+      (is (= [:unknown] (map :result (verified related "/no/such/z3")))))
+    (testing "a call ranges prove is not asked"
+      (stand-in "sat" "((|a| 5))"
+                (fn [path]
+                  (is (= [:proved] (map :result (verified (str span "print(span(1, 2))") path)))))))))
+
+(deftest finding-z3
+  (let [file (java.io.File/createTempFile "z3-test" "")]
+    (try
+      (.setExecutable file true)
+      (is (= {:path (.getPath file) :from :env} (z3/find-z3 (.getPath file))))
+      (testing "a path that is no program is passed over"
+        (is (not= :env (:from (z3/find-z3 "/no/such/z3")))))
+      (finally (.delete file)))))
+
+;; ---------------------------------------------------------------------------
+;; With Z3 itself
+
+(def ^:private real-z3
+  (delay (when-let [{:keys [path]} (z3/find-z3)]
+           (when (z3/version path) path))))
+
+(defmacro ^:private with-z3
+  "BODY, with Z3's path bound to PATH-SYM, where Z3 is found."
+  [[path-sym] & body]
+  `(if-let [~path-sym @real-z3]
+     (do ~@body)
+     (println "Z3 was not found: skipping a test that needs it")))
+
+(deftest z3-proves-what-ranges-cannot
+  (with-z3 [path]
+    (testing "one variable related to another"
+      (is (= [:proved] (map :result (verified related path)))))
+    (testing "an argument that is an expression"
+      (is (= [:proved] (map :result (verified (str span "
+function f(a, b: Integer)
+  require
+    small: a >= 0 and b >= 0 and a <= 100 and b <= 100
+  do
+    print(span(a, a + b))
+  end
+") path)))))
+    (testing "lengths"
+      (is (= [:proved] (map :result (verified (str span "
+function g(name, other: String)
+  do
+    if name.length > other.length then
+      print(span(other.length, name.length))
+    end
+  end
+") path)))))
+    (testing "a call that may fail is not proved, and Z3 says when"
+      (let [[c] (verified (str span "function f(a, b: Integer) do print(span(a, b)) end") path)]
+        (is (= :unknown (:result c)))
+        (is (str/includes? (v/reason-text c) "Z3 finds it fails when"))))
+    (testing "overflow is not overlooked"
+      (is (= [:unknown] (map :result (verified (str span "
+function f(a, b: Integer)
+  require
+    positive: b > 0
+  do
+    print(span(a, a + b))
+  end
+") path)))))
+    (testing "division rounds toward zero"
+      ;; -7 / 2 is -3 in Nex, -4 in SMT-LIB's own `div`.
+      (is (= [:proved] (map :result (verified "
+function f(n: Integer)
+  require
+    is_minus_three: n / 2 = -3
+  do
+  end
+
+function g(m: Integer)
+  require
+    seven: m = -7
+  do
+    f(m)
+  end
+" path)))))))
+
+;; Each answer Z3 gives is compared with running the condition for every
+;; value in small ranges: a proof must hold for each, and raise for none.
+
+(defn- run-node [state node]
+  (case (:type node)
+    (:integer :boolean) (:value node)
+    :identifier (get state (:name node))
+    :unary (i/apply-unary-op (:operator node) (run-node state (:expr node)))
+    :binary (let [{:keys [operator left right]} node]
+              (case operator
+                "and" (and (run-node state left) (run-node state right))
+                "or" (or (run-node state left) (run-node state right))
+                "implies" (if (run-node state left) (run-node state right) true)
+                (i/apply-binary-op operator (run-node state left) (run-node state right))))))
+
+(defn- id [n] {:type :identifier :name n})
+(defn- lit [v] {:type :integer :value v})
+(defn- bin [op l rt] {:type :binary :operator op :left l :right rt})
+
+(defn- int-expr [depth]
+  (if (zero? depth)
+    (gen/one-of [(gen/elements [(id "x") (id "y")])
+                 (gen/fmap lit (gen/elements [-2 -1 0 1 2 Long/MAX_VALUE Long/MIN_VALUE]))])
+    (let [sub (int-expr (dec depth))]
+      (gen/frequency [[2 (int-expr 0)]
+                      [3 (gen/let [op (gen/elements ["+" "-" "*" "/" "%"]) l sub rt sub] (bin op l rt))]]))))
+
+(defn- condition [depth]
+  (let [ints (int-expr 2)]
+    (if (zero? depth)
+      (gen/let [op (gen/elements ["=" "/=" "<" "<=" ">" ">="]) l ints rt ints] (bin op l rt))
+      (let [sub (condition (dec depth))]
+        (gen/frequency [[2 (condition 0)]
+                        [2 (gen/let [op (gen/elements ["and" "or" "implies"]) l sub rt sub] (bin op l rt))]])))))
+
+(def ^:private small-ranges
+  [(r/int-range -3 3) (r/int-range 0 2) (r/int-range -2 -1) (r/int-range 1 1)
+   (r/int-range (- Long/MAX_VALUE 1) Long/MAX_VALUE) (r/int-range Long/MIN_VALUE (+ Long/MIN_VALUE 1))])
+
+(defn- values-of [{:keys [lo hi]}] (map #(+ lo %) (range (inc (-' hi lo)))))
+
+(deftest z3-proofs-hold-for-every-value
+  (with-z3 [path]
+    (let [cases (gen/sample (gen/tuple (gen/elements small-ranges) (gen/elements small-ranges) (condition 1))
+                            300)
+          queries (vec (keep (fn [[rx ry node]]
+                               (when-let [q (smt/query {:ranges {"x" rx "y" ry} :goal node})]
+                                 [[rx ry node] q]))
+                             cases))
+          answers (z3/check path (map second queries))]
+      (is (= (count queries) (count answers)))
+      (doseq [[[[rx ry node] _] {:keys [status]}] (map vector queries answers)
+              :when (= :unsat status)
+              x (values-of rx)
+              y (values-of ry)]
+        (is (= true (try (run-node {"x" x "y" y} node) (catch Exception _ :raised)))
+            [node x y]))
+      (testing "and some are proved, so the test tests something"
+        (is (< 10 (count (filter #(= :unsat (:status %)) answers))))))))
+
+(deftest what-is-not-asked
+  (when-not (str/starts-with? (str/lower-case (System/getProperty "os.name")) "windows")
+    (testing "a callee's name that is no parameter means something else in the caller"
+      (is (contains? (set (tree-seq coll? seq (#'v/with-arguments (expr "n < limit") {"n" {:node (expr "a")}})))
+                     [:type :nex.verify/not-translated]))
+      (stand-in "unsat" nil
+                (fn [path]
+                  (is (= [:unknown] (map :result (verified "
+let limit := 10
+
+function f(n: Integer)
+  require
+    below: n < limit
+  do
+  end
+
+function g(limit, a: Integer)
+  do
+    if a < limit then
+      f(a)
+    end
+  end
+" path)))))))
+    (testing "a call that fails is never asked"
+      (stand-in "unsat" nil
+                (fn [path]
+                  (is (= [:failed] (map :result (verified (str span "
+function f()
+  do
+    let k := 5
+    print(span(k, 3))
+  end
+") path)))))))))
+
+(deftest a-known-false-condition-in-the-goal
+  (is (str/includes? (:script (smt/query {:ranges {"a" r/any-integer}
+                                          :goal (expr "a > 0 or is_ok(a)")
+                                          :known {(r/condition-key (expr "is_ok(a)")) false}}))
+                     "(assert (not (or (> |a| 0) false)))")))
+
+(deftest an-argument-is-put-in-once
+  ;; `ch.length` with `ch` given `ch.to_string`: the argument names `ch`
+  ;; too, as the caller's `ch`, and must not be replaced again.
+  (is (= (r/condition-key (expr "ch.to_string.length = 1"))
+         (r/condition-key (#'v/with-arguments (expr "ch.length = 1") {"ch" {:node (expr "ch.to_string")}})))))

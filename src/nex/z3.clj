@@ -1,0 +1,198 @@
+(ns nex.z3
+  "Running Z3 for `nex verify` (docs/proposals/static-contracts.md, step 6).
+
+   Z3 runs as a separate program, given SMT-LIB on its input: a crash in it
+   cannot stop Nex, a query that runs too long is stopped by ending the
+   process, and another solver can be used by naming another program.
+
+   Nex looks for Z3 in this order: the path in NEX_Z3; the copy Nex
+   installed, in the user's Nex folder; `z3` on the PATH. When there is
+   none, `nex verify` proves what the ranges prove, as before.
+
+   Each query has a limit on Z3's count of its own work (rlimit), not on
+   time, so a slow machine gives the same answers as a fast one. A limit on
+   time for the whole batch only guards against a Z3 that hangs."
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
+            [nex.smt :as smt])
+  (:import (java.util.concurrent TimeUnit)))
+
+(def rlimit
+  "Z3's work limit for each query."
+  5000000)
+
+(def ^:private batch-seconds
+  "How long a whole batch may run before Z3 is stopped."
+  300)
+
+(defn- windows? []
+  (str/starts-with? (str/lower-case (System/getProperty "os.name" "")) "windows"))
+
+(defn- executable [^java.io.File f]
+  (when (and f (.isFile f) (.canExecute f)) (.getPath f)))
+
+(defn installed-path
+  "Where Nex keeps its own copy of Z3."
+  []
+  (io/file (System/getProperty "user.home") ".nex" "z3" "bin" (if (windows?) "z3.exe" "z3")))
+
+(defn- on-path []
+  (some (fn [dir]
+          (executable (io/file dir (if (windows?) "z3.exe" "z3"))))
+        (str/split (or (System/getenv "PATH") "") (re-pattern java.io.File/pathSeparator))))
+
+(defn find-z3
+  "{:path p :from f} for the Z3 to use, F being :env, :installed or :path;
+   nil when there is none. ENV-VALUE is NEX_Z3's value."
+  ([] (find-z3 (System/getenv "NEX_Z3")))
+  ([env-value]
+   (or (when-let [p (some-> env-value str/trim not-empty)]
+         (when-let [p (executable (io/file p))] {:path p :from :env}))
+       (when-let [p (executable (installed-path))] {:path p :from :installed})
+       (when-let [p (on-path)] {:path p :from :path}))))
+
+(defn- run
+  "Run PATH with ARGS, INPUT on its standard input: [exit output], or nil
+   when it could not start or did not finish within SECONDS."
+  [path args input seconds]
+  (try
+    (let [p (.start (doto (ProcessBuilder. ^java.util.List (into [path] args))
+                      (.redirectErrorStream true)))
+          writer (future (with-open [w (io/writer (.getOutputStream p) :encoding "UTF-8")]
+                           (.write w ^String input)))
+          output (future (slurp (.getInputStream p) :encoding "UTF-8"))]
+      (if (.waitFor p seconds TimeUnit/SECONDS)
+        (do @writer [(.exitValue p) @output])
+        (do (.destroyForcibly p)
+            (future-cancel writer)
+            nil)))
+    (catch java.io.IOException _ nil)))
+
+(defn version
+  "The version Z3 at PATH says it is, as `4.13.0`, or nil."
+  [path]
+  (when-let [[_ out] (run path ["--version"] "" 30)]
+    (second (re-find #"version\s+(\S+)" out))))
+
+;; ---------------------------------------------------------------------------
+;; Reading Z3's answers
+
+(defn read-sexprs
+  "The S-expressions in TEXT, Z3's output: a list is a vector, an atom a
+   string. A quoted symbol `|x|` is read as x; a string literal keeps its
+   quotes, so that it can be told from a symbol."
+  [^String text]
+  (let [n (count text)]
+    (loop [i 0 stack [[]]]
+      (if (>= i n)
+        ;; Close what is still open.
+        (loop [stack stack]
+          (if (> (count stack) 1)
+            (let [done (peek stack) stack (pop stack)]
+              (recur (conj (pop stack) (conj (peek stack) done))))
+            (first stack)))
+        (let [c (.charAt text i)]
+          (cond
+            (Character/isWhitespace c) (recur (inc i) stack)
+            (= c \() (recur (inc i) (conj stack []))
+            (= c \)) (if (> (count stack) 1)
+                       (let [done (peek stack) stack (pop stack)]
+                         (recur (inc i) (conj (pop stack) (conj (peek stack) done))))
+                       (recur (inc i) stack))
+            (= c \|) (let [j (str/index-of text "|" (inc i))
+                           j (or j n)]
+                       (recur (inc j) (conj (pop stack) (conj (peek stack) (subs text (inc i) j)))))
+            (= c \") (let [j (loop [j (inc i)]
+                               (cond
+                                 (>= j n) n
+                                 (and (= \" (.charAt text j)) (< (inc j) n) (= \" (.charAt text (inc j))))
+                                 (recur (+ j 2))
+                                 (= \" (.charAt text j)) j
+                                 :else (recur (inc j))))]
+                       (recur (inc j) (conj (pop stack) (conj (peek stack) (subs text i (min n (inc j)))))))
+            :else (let [j (loop [j i]
+                            (if (and (< j n)
+                                     (let [d (.charAt text j)]
+                                       (not (or (Character/isWhitespace d) (#{\( \) \| \"} d)))))
+                              (recur (inc j))
+                              j))]
+                    (recur j (conj (pop stack) (conj (peek stack) (subs text i j)))))))))))
+
+(defn- unescape
+  "The text of SMT-LIB string literal LIT (with its quotes)."
+  [^String lit]
+  (-> (subs lit 1 (max 1 (dec (count lit))))
+      (str/replace "\"\"" "\"")
+      (str/replace #"\\u\{([0-9a-fA-F]{1,5})\}"
+                   (fn [[_ hex]] (String. (Character/toChars (Integer/parseInt hex 16)))))))
+
+(defn- value-of
+  "The Nex value of Z3 value V (read-sexprs), or nil when it is not one."
+  [v]
+  (cond
+    (and (string? v) (re-matches #"\d+" v)) (bigint v)
+    (and (vector? v) (= "-" (first v)) (= 2 (count v)) (re-matches #"\d+" (str (second v))))
+    (- (bigint (second v)))
+    (= "true" v) true
+    (= "false" v) false
+    (and (string? v) (str/starts-with? v "\"")) (unescape v)
+    :else nil))
+
+(defn- model-of
+  "{name value} from a get-value answer: ((|x| 5) (|y| (- 3)))."
+  [answer]
+  (when (and (vector? answer) (every? vector? answer))
+    (into {} (keep (fn [[n v]] (let [x (value-of v)] (when (some? x) [n x])))) answer)))
+
+(defn- marker [i] (str "nex-query-" i))
+
+(defn batch-script
+  "The SMT-LIB for QUERIES (nex.smt/query), each asked on its own after a
+   marker, with the values of the names it reads asked for after it."
+  [queries]
+  (str/join
+   "\n"
+   (concat
+    [smt/preamble]
+    (for [[i {:keys [script names]}] (map-indexed vector queries)]
+      (str/join
+       "\n"
+       (concat
+        ["(push 1)"
+         script
+         (str "(echo \"" (marker i) "\")")
+         "(check-sat)"]
+        (when (seq names)
+          [(str "(get-value (" (str/join " " (map smt/symbol-for names)) "))")])
+        ["(pop 1)"])))
+    ["(exit)"])))
+
+(defn read-answers
+  "Z3's answer to each of N queries in OUTPUT, Z3's output for batch-script:
+   {:status s :model m}, S being :unsat, :sat or :unknown, M the values Z3
+   gave for a :sat one. A query with no answer is :unknown."
+  [output n]
+  (let [items (read-sexprs output)
+        by-marker (loop [[x & more] items current nil acc {}]
+                    (cond
+                      (nil? x) (if (seq more) (recur more current acc) acc)
+                      (and (string? x) (str/starts-with? x "nex-query-"))
+                      (recur more (parse-long (subs x (count "nex-query-"))) acc)
+                      (some? current) (recur more current (update acc current (fnil conj []) x))
+                      :else (recur more current acc)))]
+    (vec (for [i (range n)
+               :let [[status & rest] (get by-marker i)]]
+           (case status
+             "unsat" {:status :unsat}
+             "sat" {:status :sat :model (model-of (first rest))}
+             {:status :unknown})))))
+
+(defn check
+  "Ask Z3 at PATH each of QUERIES (nex.smt/query): a vector of its answers
+   (read-answers), or nil when Z3 could not be run."
+  [path queries]
+  (if (empty? queries)
+    []
+    (when-let [[_ output] (run path [(str "rlimit=" rlimit) "-in" "-smt2"]
+                               (batch-script queries) batch-seconds)]
+      (read-answers output (count queries)))))

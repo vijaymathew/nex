@@ -13,8 +13,12 @@
      :failed   false for every one of them
      :unknown  neither, with the reason
 
-   The only prover so far is nex.ranges. A proof is sound because ranges
-   are: an argument's range holds every value it may have, never fewer.
+   The first prover is nex.ranges, with the conditions known at the call. A
+   proof is sound because ranges are: an argument's range holds every value
+   it may have, never fewer. What they leave unknown is then asked of Z3,
+   when there is one (nex.z3), with the same ranges and known conditions as
+   facts (nex.smt): Z3 can relate one variable to another, which ranges
+   cannot.
 
    A function's or constructor's call that always fails is a type error
    already, so a file that has one does not get this far. A method call is
@@ -24,7 +28,9 @@
             [nex.eval :as nex-eval]
             [nex.fmt :as fmt]
             [nex.ranges :as ranges]
-            [nex.static-contracts :as sc]))
+            [nex.smt :as smt]
+            [nex.static-contracts :as sc]
+            [nex.z3 :as z3]))
 
 ;; ---------------------------------------------------------------------------
 ;; Obligations
@@ -299,6 +305,76 @@
                                   {:why :unsupported :part part}
                                   {:why :too-wide}))))))))))
 
+(defn- with-arguments
+  "CONDITION, in the callee's terms, with each parameter replaced by its
+   argument in ARGUMENTS ({param {:node n}}). Any other name it reads, a
+   field or a top-level variable, means something else in the caller, so
+   it is made a part nothing can translate."
+  [condition arguments]
+  (letfn [(sub [node]
+            (cond
+              (map? node)
+              (if-let [n (ranges/bound-name node)]
+                (or (get-in arguments [n :node]) {:type ::not-translated})
+                (let [walked (into {} (map (fn [[k v]] [k (sub v)])) node)]
+                  ;; A target named bare, as `s` in `s.length`. The argument
+                  ;; put in its place is in the caller's terms already, so
+                  ;; it is not walked again.
+                  (if (and (= :call (:type node)) (string? (:target node)))
+                    (assoc walked :target (or (get-in arguments [(:target node) :node])
+                                              {:type ::not-translated}))
+                    walked)))
+              (sequential? node) (mapv sub node)
+              :else node))]
+    (sub condition)))
+
+(defn z3-query
+  "PROVED, an obligation prove left unknown, as a query for Z3
+   (nex.smt/query), with the ranges of the caller's names and the
+   conditions known there that hold as facts. The clause is read in the
+   caller's terms (in-caller-terms), or else with each parameter replaced
+   by its argument; failing both, in the callee's terms, with the ranges
+   of the arguments. nil when it cannot be translated."
+  [{:keys [in-caller-terms known position arguments condition]} ctx]
+  (let [kept (known-values ctx known (or position 0) false)
+        in-caller (fn [goal]
+                    (when (and in-caller-terms goal)
+                      (smt/query {:ranges (or (:fact-ranges in-caller-terms) (:ranges in-caller-terms))
+                                  :goal goal
+                                  :facts kept
+                                  :known kept})))]
+    (or (in-caller (:condition in-caller-terms))
+        (in-caller (with-arguments condition arguments))
+        (smt/query {:ranges (update-vals arguments :range) :goal condition}))))
+
+(defn- asked-of-z3?
+  "Whether Z3 may prove RESULT: unknown, and not because the declared
+   class's precondition never holds."
+  [{:keys [result reason]}]
+  (and (= :unknown result) (not= :only-an-override (:why reason))))
+
+(defn prove-with-z3
+  "RESULTS (prove's) with those left unknown asked of Z3 at Z3-PATH: one Z3
+   proves is :proved, with {:why :z3}; for one it does not, the values it
+   found that break it, if any, are kept as :model. RESULTS unchanged when
+   there is no Z3, or it cannot be run."
+  [results ctx z3-path]
+  (let [asked (when z3-path
+                (keep-indexed (fn [i r]
+                              (when (asked-of-z3? r)
+                                (when-let [q (z3-query r ctx)] [i q])))
+                            results))
+        answers (when (and z3-path (seq asked)) (z3/check z3-path (map second asked)))]
+    (if (nil? answers)
+      results
+      (reduce (fn [results [[i _] {:keys [status model]}]]
+                (case status
+                  :unsat (update results i assoc :result :proved :reason {:why :z3})
+                  :sat (cond-> results (seq model) (update i assoc :model model))
+                  results))
+              (vec results)
+              (map vector asked answers)))))
+
 (def ^:private severity {:proved 0 :unknown 1 :failed 2})
 
 (defn- site-key [o] [(:line o) (:column o) (:callee o)])
@@ -307,15 +383,15 @@
   "The proved OBLIGATIONS, one for each clause of each call. The type
    checker may check one call more than once (a `fn` literal's body, for
    one): a clause is then only as good as its worst result. CTX is
-   context's."
-  [obligations ctx]
-  (->> obligations
-       (map #(prove % ctx))
+   context's; Z3-PATH, the Z3 to ask what the ranges leave unknown, or nil."
+  ([obligations ctx] (results obligations ctx nil))
+  ([obligations ctx z3-path]
+  (->> (prove-with-z3 (mapv #(prove % ctx) obligations) ctx z3-path)
        (group-by (juxt site-key :clause))
        vals
        (map #(apply max-key (comp severity :result) (reverse %)))
        (sort-by (juxt :line :column :clause))
-       vec))
+       vec)))
 
 (defn calls
   "RESULTS grouped by call, in the order of the file: {:result r :clauses
@@ -377,10 +453,16 @@
            ", which nex verify does not follow yet")
       (str "not a condition nex verify understands: `" (or (source part) "...") "`"))))
 
+(defn- model-text
+  "Values Z3 found, MODEL, in words: `low is 5, high is 3`."
+  [model]
+  (str/join ", " (for [[n v] (sort-by key model)]
+                   (str n " is " (if (string? v) (pr-str v) v)))))
+
 (defn reason-text
-  "Why RESULT, an obligation not proved, or proved without being reached,
-   is so, in words."
-  [{:keys [reason arguments condition params]}]
+  "Why RESULT, an obligation not proved, or proved without being reached
+   or by Z3, is so, in words."
+  [{:keys [reason arguments condition params model]}]
   (let [read (filter #(contains? arguments %) (sc/names-read condition))
         values (str/join "; " (map #(describe-argument % (get arguments %)) read))]
     (case (:why reason)
@@ -417,16 +499,29 @@
       :no-effects "it was checked, but nex verify was not told what may change it"
       :not-shown (str "nothing here shows that " (or (source (:condition reason)) "it")
                       " holds; an `if` or a `require` that checks it would prove the call")
-      :too-wide (if (seq read) values "the values here are not enough to decide it")
+      :too-wide (str (if (seq read) values "the values here are not enough to decide it")
+                     (when (seq model)
+                       (str "; Z3 finds it fails when " (model-text model))))
+      :z3 "proved by Z3"
       nil)))
 
 (defn- plural [n word] (str n " " word (when (not= 1 n) "s")))
 
+(defn- z3-note
+  "A line on Z3 for the report, or nil: Z3-STATUS is :off, :missing or
+   :failed when Z3 was not asked."
+  [z3-status]
+  (case z3-status
+    :missing "Z3 was not found, so only ranges were used. Set NEX_Z3 to its path,\nor put z3 on the PATH, to prove more."
+    :failed "Z3 could not be run, so only ranges were used."
+    nil))
+
 (defn print-report
   "Print the report on CALLS (calls) in the file shown as SHOWN: the counts,
    then each call not proved, with each clause not proved and why. With
-   ALL?, the proved calls too."
-  [shown calls all?]
+   ALL?, the proved calls too. Z3-STATUS: see z3-note."
+  ([shown calls all?] (print-report shown calls all? nil))
+  ([shown calls all? z3-status]
   (let [counts (frequencies (map :result calls))
         listed (filter #(or all? (not= :proved (:result %))) calls)
         width (min 32 (reduce max 0 (map (comp count call-text first :clauses) listed)))
@@ -459,7 +554,10 @@
       (println)
       (println "A proof assumes that the routine making the call was itself called with")
       (println "its precondition met. That is checked when the program runs, but not")
-      (println "under --skip-contracts."))))
+      (println "under --skip-contracts."))
+    (when-let [note (and (pos? (get counts :unknown 0)) (z3-note z3-status))]
+      (println)
+      (println note)))))
 
 ;; ---------------------------------------------------------------------------
 ;; The command
@@ -467,20 +565,28 @@
 (defn verify-call-sites
   "The calls (calls) of CALL-SITES (nex.typechecker/record-call-site!),
    each obligation proved, with PURITY and EFFECTS the type checker's notes
-   on free functions and on what may change."
-  ([call-sites] (verify-call-sites call-sites {} nil))
-  ([call-sites purity] (verify-call-sites call-sites purity nil))
-  ([call-sites purity effects]
-   (calls (results (obligations call-sites) (context (or purity {}) effects)))))
+   on free functions and on what may change, and Z3-PATH the Z3 to ask, or
+   nil."
+  ([call-sites] (verify-call-sites call-sites {} nil nil))
+  ([call-sites purity] (verify-call-sites call-sites purity nil nil))
+  ([call-sites purity effects] (verify-call-sites call-sites purity effects nil))
+  ([call-sites purity effects z3-path]
+   (calls (results (obligations call-sites) (context (or purity {}) effects) z3-path))))
 
 (defn verify-file
   "Verify the calls in the Nex file at PATH, print the report, and return
    the calls (calls). Throws when the file does not parse or type-check.
-   OPTS: :display-path, the name to show; :all?, list proved calls too."
+   OPTS: :display-path, the name to show; :all?, list proved calls too;
+   :no-z3?, use ranges only."
   [path opts]
   (let [{:keys [call-sites purity effects]} (nex-eval/prepare-file path {:call-sites? true})
-        calls (verify-call-sites call-sites purity effects)]
-    (print-report (or (:display-path opts) path) calls (:all? opts))
+        z3 (when-not (:no-z3? opts) (z3/find-z3))
+        z3-path (when (and z3 (z3/version (:path z3))) (:path z3))
+        calls (verify-call-sites call-sites purity effects z3-path)]
+    (print-report (or (:display-path opts) path) calls (:all? opts)
+                  (cond (:no-z3? opts) :off
+                        (nil? z3) :missing
+                        (nil? z3-path) :failed))
     calls))
 
 (def usage
@@ -488,14 +594,17 @@
 
 Shows which calls in the file meet their callee's precondition for every
 input, without running the program. Experimental: so far it follows only
-Integer and Boolean arguments, using what `require` and `if` say of them.
+Integer, Boolean and String arguments, using what `require` and `if` say of
+them. What it cannot prove that way it asks Z3, when Z3 is found: in
+NEX_Z3, in Nex's own folder, or on the PATH.
 
 Each call is proved, unknown (with the reason), or failed: it can never
 meet its precondition.
 
 Options:
   --all       List the proved calls too
-  --strict    Exit with status 1 when a call is not proved")
+  --strict    Exit with status 1 when a call is not proved
+  --no-z3     Do not use Z3, even when it is found")
 
 (defn parse-args
   "[path opts] from the command line, or throws with a message."
@@ -507,6 +616,7 @@ Options:
                  (throw (ex-info "No file given" {:usage true})))
       (= a "--all") (recur more path (assoc opts :all? true))
       (= a "--strict") (recur more path (assoc opts :strict? true))
+      (= a "--no-z3") (recur more path (assoc opts :no-z3? true))
       (str/starts-with? a "--") (throw (ex-info (str "Unknown option " a) {:usage true}))
       path (throw (ex-info (str "Only one file can be verified at a time, not " a) {:usage true}))
       :else (recur more a opts))))

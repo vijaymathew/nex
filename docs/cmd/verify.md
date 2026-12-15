@@ -130,6 +130,33 @@ In the example above, the second call to `percent` is proved, since
 A call no state can reach, such as one inside `if n > 10 and n < 5`, is
 proved, and `--all` shows it as never reached.
 
+## Z3
+
+What the values and conditions above do not prove, `nex verify` asks
+[Z3](https://github.com/Z3Prover/z3), a solver, when it finds one. Z3 can
+relate one variable to another, which the values alone cannot: inside `if
+a < b then`, a call requiring `low <= high` of `span(a, b)` is proved,
+and so is `span(other.length, name.length)` inside `if name.length >
+other.length then`. A call Z3 proves is listed by `--all` as *proved by
+Z3*.
+
+Z3 is given what is known at the call: the values of the variables and
+the conditions checked there, as above. It must also show that checking
+the precondition raises nothing: that no operation overflows, and no
+divisor is 0. A condition with a part it cannot be given, such as a
+feature call or a `Real`, is not asked; a known condition with one is left
+out of what Z3 is told.
+
+When Z3 finds values for which the call fails, the reason says so:
+*Z3 finds it fails when a is 5, b is 3*. Such values may be impossible in
+practice, when something that rules them out is not known at the call.
+
+`nex verify` looks for Z3 in this order: the path in the `NEX_Z3`
+variable; the copy Nex installs, in `~/.nex/z3/bin`; `z3` on the `PATH`.
+Without it, only the values and conditions are used, and the report says
+so. Each question has a limit on Z3's count of its own work, not on time,
+so that a slow machine gets the same answers as a fast one.
+
 ## Why a call is unknown
 
 The reason says what to do next:
@@ -147,6 +174,8 @@ The reason says what to do next:
 - *is_small may not give the same answer twice*: the code checked the
   condition, but a function it calls is not pure, and the reason says why,
   for example that it reads the top-level variable `limit`.
+- *Z3 finds it fails when a is 5, b is 3*: Z3 found values, allowed by
+  what is known at the call, for which the precondition does not hold.
 - *it was checked, but line 36 may have changed it since*: something
   between the check and the call may change an object, and the reason says
   what, for example `it calls Graph.add_node, which calls add on an
@@ -181,6 +210,7 @@ not verified.
 |---|---|
 | `--all` | List the proved calls too |
 | `--strict` | Exit with status 1 when a call is not proved |
+| `--no-z3` | Do not use Z3, even when it is found |
 | `--help` | Show the options |
 
 `--classpath ENTRIES` works as for [`nex FILE`](run.md).
