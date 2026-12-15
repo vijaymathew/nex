@@ -21,8 +21,8 @@ and runs the install.sh inside it. With --from-source it instead downloads
 a source archive and builds Nex from it, which also needs the Clojure CLI.
 
 Usage:
-  ./bootstrap-install.sh [jvm] [--version <version>] [--install-deps] [--prefix <dir>]
-  ./bootstrap-install.sh [jvm] --from-source [--ref <git-ref>] [--install-deps] [--prefix <dir>]
+  ./bootstrap-install.sh [jvm] [--version <version>] [--install-deps] [--prefix <dir>] [--no-z3]
+  ./bootstrap-install.sh [jvm] --from-source [--ref <git-ref>] [--install-deps] [--prefix <dir>] [--no-z3]
 
 Options:
   --version <version>  Release to install, e.g. 0.8.3 (default: the latest)
@@ -32,6 +32,8 @@ Options:
                        (implies --from-source)
   --install-deps       Install missing prerequisites without asking
   --prefix <dir>       Install under <dir> (default: /usr/local)
+  --no-z3              Do not download Z3, which nex verify uses to prove
+                       routines (nex verify then gets it when it first runs)
 
 Examples:
   ./bootstrap-install.sh

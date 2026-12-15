@@ -48,6 +48,7 @@
      :lambda-types (:lambda-types result)
      :refinement-sites (:refinement-sites result)
      :call-sites (:call-sites result)
+     :routines (:routines result)
      :purity (:purity result)
      :effects (:effects result)}))
 
@@ -297,7 +298,7 @@
         ;; `console` and `program` (see nex.predeclared), declared before
         ;; the program's first statement.
         ast (predeclared/add (parser/ast source))
-        {:keys [module-ast lambda-types refinement-sites call-sites purity effects]} (type-check-ast! source-id ast opts)]
+        {:keys [module-ast lambda-types refinement-sites call-sites routines purity effects]} (type-check-ast! source-id ast opts)]
     ;; The interpreter loads interned files itself, so it gets the program's
     ;; own AST (with its lambdas' inferred types and refinement-site checks,
     ;; the latter found by value in the merged program the checker saw),
@@ -310,6 +311,7 @@
               (tc/apply-inferred-lambda-types lambda-types))
      :module-ast module-ast
      :call-sites call-sites
+     :routines routines
      :purity purity
      :effects effects}))
 

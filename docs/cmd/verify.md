@@ -157,6 +157,80 @@ Without it, only the values and conditions are used, and the report says
 so. Each question has a limit on Z3's count of its own work, not on time,
 so that a slow machine gets the same answers as a fast one.
 
+### Where Z3 comes from
+
+Nex uses one release of Z3, 5.5.0, so that everyone gets the same answers.
+The installers download it, and so does `nex verify` the first time it
+runs, unless `NEX_Z3` names a Z3 or `--no-z3` is given:
+
+```text
+$ nex verify report.nex
+Getting Z3 5.5.0 for nex verify (40 MB, once)...
+Installed Z3 in /home/ada/.nex/z3
+report.nex: 3 calls with preconditions
+...
+```
+
+The download is checked against a checksum that Nex holds, and is not used
+if it does not match. It goes in `~/.nex/z3`, with Z3's license. `nex
+verify --install-z3` downloads it and does nothing else.
+
+There is a build of Z3 for Linux (x64 with glibc 2.27 or later, arm64 with
+glibc 2.38 or later), macOS 13 or later, and Windows, on x64 and arm64. On
+other systems, such as Alpine Linux, which uses musl, `nex verify` says so
+and uses only values and conditions. Install Z3 another way there, such as
+`apk add z3`, and `nex verify` finds it on the `PATH`.
+
+When the Z3 used is not 5.5.0, the report ends by saying so, since
+another version may prove more or less.
+
+## Proving routines
+
+With Z3, `nex verify` also checks the body of each routine against its
+contract, for every input its precondition allows. Each of these is an
+*obligation*:
+
+- each operation that may raise: an `Integer` result that does not fit in
+  64 bits, a division by 0, and `MIN / -1`;
+- each `assert`;
+- each clause of the `ensure`, where the body ends. A postcondition that
+  overflows fails too, though `result` is right.
+
+```text
+report.nex: 3 routines, 9 obligations
+  proved   7
+  unknown  2
+
+  average, line 27
+    line 29   `a + b` fits in an Integer
+              Z3 finds it fails when a is -9223372036854775808, b is -1
+
+  safe_name, line 40
+    line 44   named: result /= ""
+              it depends on `name.trim`, which nex verify does not follow yet
+```
+
+What is known at each obligation is the precondition, the `if` tests that
+lead to it, and what the code before it does. After `if n < 0 then raise
+"..." end`, `n` is not negative. A call of a function is judged by its
+contract: where the call runs, its `require` held and its `ensure` holds,
+since both are checked when the program runs. So a proof assumes contracts
+are checked, which is not so under `--skip-contracts`. A recursive call is
+judged the same way: the proof says the result is right *if* the routine
+returns, not that it does.
+
+A routine is proved when each of its parameters is an `Integer`, a
+`Boolean` or a `String`, and it has no `rescue`. What `nex verify` does not
+follow yet is reported instead of guessed at:
+
+- a value read from an object, a feature call other than a string's
+  `length`, or a `Real`: the reason names it;
+- a loop: what it asks is not checked, and what it assigns is not known
+  after it. Loops come next.
+
+Every proof is checked by the tests against running the routine for each
+input in small ranges.
+
 ## Why a call is unknown
 
 The reason says what to do next:
@@ -209,8 +283,9 @@ not verified.
 | Option | Meaning |
 |---|---|
 | `--all` | List the proved calls too |
-| `--strict` | Exit with status 1 when a call is not proved |
-| `--no-z3` | Do not use Z3, even when it is found |
+| `--strict` | Exit with status 1 when a call or an obligation of a routine is not proved |
+| `--no-z3` | Do not use Z3, and do not download it |
+| `--install-z3` | Only download Z3 into `~/.nex/z3`, then stop (the installers run this) |
 | `--help` | Show the options |
 
 `--classpath ENTRIES` works as for [`nex FILE`](run.md).

@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **Nex gets Z3 for `nex verify`.** The installers download Z3 5.5.0 into
+  `~/.nex/z3` (`--no-z3` or `-NoZ3` skips it), and `nex verify` does the
+  first time it runs when there is none. The download is checked against a
+  checksum Nex holds. `nex verify --install-z3` only downloads it. On
+  systems with no build of Z3, such as Alpine Linux, `nex verify` says how
+  to get Z3 another way. A Z3 of another version gets a note in the
+  report. A Z3 that stopped before reading its input made `nex verify` fail
+  with "Stream closed"; it is now treated as a Z3 that could not run.
+
+- **`nex verify` proves routines.** With Z3, the body of each routine whose
+  parameters are `Integer`, `Boolean` or `String` is checked against its
+  contract for every input its precondition allows: each `ensure` clause,
+  each `assert`, and each operation that may overflow or divide by 0. A
+  call is judged by its callee's contract. What is not proved says why:
+  the values Z3 found that break it, or the part of the code nex verify
+  does not follow yet, such as a loop or a feature call. `--strict` counts
+  these too.
+
 - **`nex verify` asks Z3 what ranges cannot prove.** When Z3 is found (in
   `NEX_Z3`, `~/.nex/z3/bin`, or on the `PATH`), each call left unknown is
   given to it, with what is known at the call. Z3 relates one variable to

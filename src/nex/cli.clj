@@ -232,21 +232,28 @@ For more information, visit: https://github.com/vijaymathew/nex"))
       (println usage)
       (flush)
       (System/exit 0))
+    (when (= ["--install-z3"] (vec args))
+      (let [ok? ((requiring-resolve 'nex.z3-install/install-command!))]
+        (flush)
+        (System/exit (if ok? 0 1))))
     (let [[path opts] (try (parse-args args)
                            (catch clojure.lang.ExceptionInfo e
                              (fail! (str "Error: " (ex-message e)) "" usage)))
           file (user-file path)]
       (when-not (.isFile file)
         (fail! (str "Error: no such file: " path)))
+      ;; The first time, Nex gets its own copy of Z3.
+      (when-not (:no-z3? opts)
+        ((requiring-resolve 'nex.z3-install/ensure-z3!)))
       ;; A file that does not parse or type-check cannot be verified.
-      (let [calls (try (verify (.getPath file) (assoc opts :display-path path))
+      (let [{:keys [calls routines]} (try (verify (.getPath file) (assoc opts :display-path path))
                        (catch Exception e
                          (binding [*out* *err*]
                            (println (str "Error: " (or (ex-message e) e))))
                          (flush)
                          (System/exit 2)))]
         (flush)
-        (System/exit (exit-status calls (:strict? opts)))))))
+        (System/exit (exit-status calls routines (:strict? opts)))))))
 
 (defn- cmd-eval [[code]]
   (when (nil? code)

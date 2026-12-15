@@ -21,7 +21,7 @@
         & ([scriptblock]::Create((irm https://raw.githubusercontent.com/vijaymathew/nex/main/install.ps1))) -Version 0.8.3
 
     or set NEX_VERSION, NEX_INSTALL_DIR or NEX_INSTALL_DEPS=1 before the
-    one-line form.
+    one-line form. Set NEX_NO_Z3=1 for -NoZ3.
 
     Works in Windows PowerShell 5.1 and PowerShell 7.
 
@@ -37,14 +37,20 @@
 .PARAMETER NoModifyPath
     Do not add Nex's bin folder to your user PATH.
 
+.PARAMETER NoZ3
+    Do not download Z3, which `nex verify` uses to prove routines. Without
+    it, `nex verify` downloads Z3 the first time it runs.
+
 .PARAMETER Uninstall
-    Remove Nex from -InstallDir and its bin folder from your user PATH.
+    Remove Nex from -InstallDir, its bin folder from your user PATH, and the
+    copy of Z3 it downloaded.
 #>
 param(
     [string]$Version = $env:NEX_VERSION,
     [string]$InstallDir = $env:NEX_INSTALL_DIR,
     [switch]$InstallDeps,
     [switch]$NoModifyPath,
+    [switch]$NoZ3,
     [switch]$Uninstall
 )
 
@@ -60,6 +66,9 @@ $NexItems = @('bin', 'deps', 'lib', 'nex.jar', 'classpath', 'aot-training.nex',
               'LICENSE', 'README.md', 'install.sh', 'install.ps1')
 
 if ($env:NEX_INSTALL_DEPS -eq '1') { $InstallDeps = $true }
+if ($env:NEX_NO_Z3 -eq '1') { $NoZ3 = $true }
+# Where Nex keeps the Z3 it downloads (nex.z3/installed-path).
+$Z3Dir = Join-Path $env:USERPROFILE '.nex\z3'
 if (-not $InstallDir) { $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\nex' }
 if (-not $Version) { $Version = 'latest' }
 
@@ -343,6 +352,21 @@ function Test-Install {
     Write-Ok 'nex runs programs'
 }
 
+# Z3 lets `nex verify` prove routines. Nex downloads it into the user's Nex
+# folder and checks it against a checksum Nex holds; without it, `nex verify`
+# would download it the first time it runs.
+function Install-Z3 {
+    Write-Step 'Installing Z3 for nex verify (-NoZ3 skips this)...'
+    $nex = Join-Path $InstallDir 'bin\nex.cmd'
+    $ErrorActionPreference = 'Continue'
+    & $nex verify --install-z3 2>&1 | ForEach-Object { Write-Host "  $_" }
+    if ($LASTEXITCODE -eq 0) {
+        Write-Ok 'Z3 installed'
+    } else {
+        Write-Host '  Z3 was not installed; nex verify will try again the first time it runs.'
+    }
+}
+
 function Install-Nex {
     Write-Host "Nex installer for Windows"
     Write-Host "Install folder: $InstallDir"
@@ -379,6 +403,10 @@ function Install-Nex {
     }
     Write-Host ''
     Test-Install
+    if (-not $NoZ3) {
+        Write-Host ''
+        Install-Z3
+    }
 
     Write-Host ''
     Write-Host 'Nex installed successfully.' -ForegroundColor Green
@@ -400,6 +428,10 @@ function Uninstall-Nex {
         Write-Ok 'Removed Nex'
     }
     Remove-FromUserPath (Join-Path $InstallDir 'bin')
+    if (Test-Path (Join-Path $Z3Dir 'VERSION')) {
+        Remove-Item -Path $Z3Dir -Recurse -Force
+        Write-Ok "Removed the Z3 Nex downloaded, in $Z3Dir"
+    }
 }
 
 # --------------------------------------------------------------------- main

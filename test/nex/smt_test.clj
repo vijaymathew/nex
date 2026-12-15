@@ -98,7 +98,8 @@
 (deftest string-ranges-as-facts
   (is (= ["(or (= |s| \"\") (= |s| \"ab\") false)"]
          (smt/range-facts "s" (r/string-values ["ab" ""]))))
-  (is (= ["(<= 1 (str.len |s|))" "(<= (str.len |s|) 9223372036854775807)" "(not (= |s| \"ab\"))"]
+  (is (= ["(<= 1 (str.len |s|))" "(<= (str.len |s|) 9223372036854775807)" "(<= (str.len |s|) 2147483647)"
+          "(not (= |s| \"ab\"))"]
          (smt/range-facts "s" (r/string-range (r/int-range 1 Long/MAX_VALUE) ["ab"]))))
   (is (= ["(<= (- 3) |n|)" "(<= |n| 3)" "(not (= |n| 0))"]
          (smt/range-facts "n" (r/without (r/int-range -3 3) 0)))))
@@ -189,6 +190,15 @@ function f(a, b: Integer)
                 (fn [path] (is (= [:unknown] (map :result (verified related path)))))))
     (testing "a Z3 that cannot be run changes nothing"
       (is (= [:unknown] (map :result (verified related "/no/such/z3")))))
+    (testing "nor one that ends without reading what it is asked"
+      (let [file (java.io.File/createTempFile "z3-quits" ".sh")]
+        (try
+          (spit file "#!/bin/sh\nexit 3\n")
+          (.setExecutable file true)
+          (is (nil? (z3/check (.getPath file) (repeat 2000 {:script (apply str (repeat 200 ";"))})))
+              "more than a pipe holds, so writing it fails")
+          (is (= [:unknown] (map :result (verified related (.getPath file)))))
+          (finally (.delete file)))))
     (testing "a call ranges prove is not asked"
       (stand-in "sat" "((|a| 5))"
                 (fn [path]

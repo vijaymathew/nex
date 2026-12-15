@@ -27,10 +27,12 @@
   (:require [clojure.string :as str]
             [nex.eval :as nex-eval]
             [nex.fmt :as fmt]
+            [nex.prove :as prove]
             [nex.ranges :as ranges]
             [nex.smt :as smt]
             [nex.static-contracts :as sc]
-            [nex.z3 :as z3]))
+            [nex.z3 :as z3]
+            [nex.z3-install :as z3-install]))
 
 ;; ---------------------------------------------------------------------------
 ;; Obligations
@@ -377,6 +379,41 @@
 
 (def ^:private severity {:proved 0 :unknown 1 :failed 2})
 
+;; ---------------------------------------------------------------------------
+;; Routines
+
+(defn prove-routines
+  "Each routine of ROUTINES (nex.typechecker/record-routine!) that
+   nex.prove can prove, with its obligations proved by Z3 at Z3-PATH:
+   [{:routine r :obligations [o ...] :unfollowed [...]}], each obligation
+   with :result :proved or :unknown, and for one not proved a :reason:
+   {:why :z3 :model m} when Z3 found values that break it, {:why :undecided}
+   when it could not tell. Without Z3, nil."
+  [routines z3-path]
+  (when z3-path
+    (let [contracts (into {} (keep (fn [r] (when (= :function (:kind r)) [(:name r) r]))) routines)
+          proofs (vec (for [r routines
+                            :when (prove/in-scope? r)
+                            :let [p (prove/obligations r contracts)]
+                            :when (or (seq (:obligations p)) (seq (:unfollowed p)))]
+                        (assoc p :routine r)))
+          asked (vec (for [[i p] (map-indexed vector proofs)
+                           [j o] (map-indexed vector (:obligations p))]
+                       [[i j] (prove/query p o)]))
+          answers (z3/check z3-path (map second asked))
+          by-place (into {} (map (fn [[place _] a] [place a]) asked (or answers (repeat nil))))]
+      (vec (for [[i p] (map-indexed vector proofs)]
+             (update p :obligations
+                     (fn [os]
+                       (vec (for [[j o] (map-indexed vector os)
+                                  :let [{:keys [status model]} (get by-place [i j])]]
+                              (if (= :unsat status)
+                                (assoc o :result :proved)
+                                (assoc o :result :unknown
+                                       :reason (if (= :sat status)
+                                                 {:why :z3 :model model}
+                                                 {:why :undecided}))))))))))))
+
 (defn- site-key [o] [(:line o) (:column o) (:callee o)])
 
 (defn results
@@ -507,6 +544,84 @@
 
 (defn- plural [n word] (str n " " word (when (not= 1 n) "s")))
 
+(defn- obligation-text
+  "What obligation O of a routine asks, in words."
+  [{:keys [kind node label]}]
+  (let [text (or (source node) "...")]
+    (case kind
+      :ensure (if label (str label ": " text) (str "ensure " text))
+      :assert (if label (str "assert " label ": " text) (str "assert " text))
+      :overflow (str "`" text "` fits in an Integer")
+      :division (str "`" text "` divides by a number other than 0"
+                     (when (= "/" (:operator node)) ", and is not MIN / -1"))
+      text)))
+
+(defn- origin-text
+  "Where a value nothing is known of came from (nex.prove/fresh!), in
+   words."
+  [{:keys [opaque unfollowed call]}]
+  (cond
+    call (str "what " call " returns, beyond what its postcondition says")
+    unfollowed (str "what the " (if (= :loop (:type unfollowed)) "loop" "statement")
+                    " at line " (or (:dbg/line unfollowed) 0) " does")
+    :else (str "`" (or (source opaque) "...") "`")))
+
+(defn- obligation-reason
+  "Why obligation O of a routine is not proved, in words. When it depends
+   on a value nothing is known of, that is the reason, not the values Z3
+   found."
+  [{:keys [reason origins]}]
+  (let [depends (when (seq origins)
+                  (str "it depends on " (str/join " and " (map origin-text (take 2 origins)))
+                       (when (some #(or (:opaque %) (:unfollowed %)) (take 2 origins))
+                         ", which nex verify does not follow yet")))]
+    (case (:why reason)
+      :z3 (or depends
+              (if (seq (:model reason))
+                (str "Z3 finds it fails when " (model-text (:model reason)))
+                "Z3 finds it may fail"))
+      :undecided (str "Z3 could not decide it within its limit"
+                      (when depends (str "; " depends)))
+      nil)))
+
+(defn- unfollowed-text
+  [{:keys [node forgotten]}]
+  (str "line " (or (:dbg/line node) 0) ": this " (case (:type node)
+                                                    :loop "loop"
+                                                    :scoped-block "block with a rescue"
+                                                    "statement")
+       " is not followed yet, so what it asks is not checked"
+       (when (seq forgotten)
+         (str ", and nothing is known of " (str/join ", " forgotten) " after it"))))
+
+(defn print-routines
+  "Print the report on PROOFS (prove-routines) in the file shown as SHOWN.
+   With ALL?, the proved obligations too."
+  [shown proofs all?]
+  (let [os (mapcat :obligations proofs)
+        counts (frequencies (map :result os))
+        unfollowed (count (mapcat :unfollowed proofs))]
+    (println)
+    (println (str shown ": " (plural (count proofs) "routine") ", "
+                  (plural (count os) "obligation")))
+    (doseq [r [:proved :unknown]
+            :let [n (get counts r 0)]
+            :when (or (pos? n) (= r :proved))]
+      (println (format "  %-8s %d" (name r) n)))
+    (when (pos? unfollowed)
+      (println (str "  and " (plural unfollowed "statement") " not followed yet")))
+    (doseq [{:keys [routine obligations] :as p} proofs
+            :let [shown-os (filter #(or all? (not= :proved (:result %))) obligations)]
+            :when (or (seq shown-os) (seq (:unfollowed p)))]
+      (println)
+      (println (str "  " (:name routine) (when (= :method (:kind routine)) (str " (" (:class routine) ")"))
+                    ", line " (or (:line routine) 0)))
+      (doseq [o shown-os]
+        (println (str "    line " (format "%-4d" (or (:dbg/line (:node o)) 0)) " " (obligation-text o)))
+        (println (str "              " (or (obligation-reason o) "proved by Z3"))))
+      (doseq [u (:unfollowed p)]
+        (println (str "    " (unfollowed-text u)))))))
+
 (defn- z3-note
   "A line on Z3 for the report, or nil: Z3-STATUS is :off, :missing or
    :failed when Z3 was not asked."
@@ -574,20 +689,30 @@
    (calls (results (obligations call-sites) (context (or purity {}) effects) z3-path))))
 
 (defn verify-file
-  "Verify the calls in the Nex file at PATH, print the report, and return
-   the calls (calls). Throws when the file does not parse or type-check.
-   OPTS: :display-path, the name to show; :all?, list proved calls too;
-   :no-z3?, use ranges only."
+  "Verify the calls and the routines in the Nex file at PATH, print the
+   report, and return {:calls (calls) :routines (prove-routines)}. Throws
+   when the file does not parse or type-check. OPTS: :display-path, the
+   name to show; :all?, list proved calls and obligations too; :no-z3?, use
+   ranges only, and prove no routine."
   [path opts]
-  (let [{:keys [call-sites purity effects]} (nex-eval/prepare-file path {:call-sites? true})
+  (let [{:keys [call-sites routines purity effects]} (nex-eval/prepare-file path {:call-sites? true})
         z3 (when-not (:no-z3? opts) (z3/find-z3))
-        z3-path (when (and z3 (z3/version (:path z3))) (:path z3))
-        calls (verify-call-sites call-sites purity effects z3-path)]
-    (print-report (or (:display-path opts) path) calls (:all? opts)
+        z3-version (when z3 (z3/version (:path z3)))
+        z3-path (when z3-version (:path z3))
+        calls (verify-call-sites call-sites purity effects z3-path)
+        proofs (prove-routines routines z3-path)
+        shown (or (:display-path opts) path)]
+    (print-report shown calls (:all? opts)
                   (cond (:no-z3? opts) :off
                         (nil? z3) :missing
                         (nil? z3-path) :failed))
-    calls))
+    (when (seq proofs)
+      (print-routines shown proofs (:all? opts)))
+    (when (and z3-version (not= z3-version z3-install/version))
+      (println)
+      (println (str "This used Z3 " z3-version ", at " (:path z3) ". Nex is tested with Z3 "
+                    z3-install/version ",\nand another version may prove more or less.")))
+    {:calls calls :routines proofs}))
 
 (def usage
   "Usage: nex verify <file.nex> [options]
@@ -596,15 +721,22 @@ Shows which calls in the file meet their callee's precondition for every
 input, without running the program. Experimental: so far it follows only
 Integer, Boolean and String arguments, using what `require` and `if` say of
 them. What it cannot prove that way it asks Z3, when Z3 is found: in
-NEX_Z3, in Nex's own folder, or on the PATH.
+NEX_Z3, in Nex's own folder, or on the PATH. With Z3, it also checks the
+body of each routine against its contract.
 
 Each call is proved, unknown (with the reason), or failed: it can never
 meet its precondition.
 
+The first time it runs, it downloads Z3 into Nex's own folder, unless
+NEX_Z3 names a Z3 to use.
+
 Options:
-  --all       List the proved calls too
-  --strict    Exit with status 1 when a call is not proved
-  --no-z3     Do not use Z3, even when it is found")
+  --all         List the proved calls too
+  --strict      Exit with status 1 when a call or an obligation of a
+                routine is not proved
+  --no-z3       Do not use Z3, and do not download it
+  --install-z3  Only download Z3 into Nex's own folder (the installers
+                run this)")
 
 (defn parse-args
   "[path opts] from the command line, or throws with a message."
@@ -623,7 +755,12 @@ Options:
 
 (defn exit-status
   "0 when CALLS are all proved; 1 when one failed, or, under STRICT?, is
-   unknown."
-  [calls strict?]
-  (let [results (set (map :result calls))]
-    (if (or (results :failed) (and strict? (results :unknown))) 1 0)))
+   unknown or an obligation of PROOFS (prove-routines) is not proved, or a
+   statement of a routine is not followed."
+  ([calls strict?] (exit-status calls nil strict?))
+  ([calls proofs strict?]
+   (let [results (into (set (map :result calls)) (map :result (mapcat :obligations proofs)))]
+     (if (or (results :failed)
+             (and strict? (or (results :unknown) (seq (mapcat :unfollowed proofs)))))
+       1
+       0))))
