@@ -15,7 +15,7 @@
   [code]
   (let [r (tc/type-check (p/ast code) {:call-sites? true})]
     (is (:success r) (str (mapv tc/format-type-error (:errors r))))
-    (verify/verify-call-sites (:call-sites r) (:purity r))))
+    (verify/verify-call-sites (:call-sites r) (:purity r) (:effects r))))
 
 (defn- results [code] (mapv :result (verified code)))
 
@@ -553,9 +553,9 @@ end
   (testing "only one side of an or"
     (is (= [:unknown] (results (with-shout "if is_word(name) or k > 0 then print(shout(name)) end"))))))
 
-(deftest only-value-conditions-are-known
-  (testing "a field"
-    (is (= [:unknown] (results (str shout "
+(deftest conditions-the-callee-reads-differently
+  (testing "a field, which a state condition may read"
+    (is (= [:proved] (results (str shout "
 class Holder
   create
     make(n: String) do name := n end
@@ -720,3 +720,280 @@ end
 (deftest the-reason-names-the-condition-not-shown
   (is (= ["nothing here shows that is_word(name) holds; an `if` or a `require` that checks it would prove the call"]
          (reasons (with-shout "print(shout(name))")))))
+
+;; ---------------------------------------------------------------------------
+;; State conditions (step 4.2): a condition on objects, fields or top-level
+;; variables holds until something may change.
+
+(def ^:private graph
+  "class Graph
+  create
+    make do nodes := [] end
+  feature
+    nodes: Array[String]
+    has_node(n: String): Boolean
+      do
+        result := nodes.contains(n)
+      end
+    add_node(n: String)
+      do
+        nodes.add(n)
+      end
+    size: Integer
+      do
+        result := nodes.length
+      end
+    degree(n: String): Integer
+      require
+        known: has_node(n)
+      do
+        result := 0
+      end
+end
+
+function count_of(m: Map[String, Integer], k: String): Integer
+require
+  has: m.contains_key(k)
+do
+  result := m.get(k)
+end
+")
+
+(defn- with-graph
+  "CODE as the body of `look(g, other: Graph, n: String, m: Map[String,
+   Integer])`, after PRELUDE, with graph."
+  ([code] (with-graph "" code))
+  ([prelude code]
+   (str graph prelude "
+function look(g, other: Graph, n: String, m: Map[String, Integer])
+do
+" code "
+end
+")))
+
+(deftest a-state-condition-proves-a-call
+  (testing "a query of an object"
+    (is (= [:proved] (results (with-graph "if g.has_node(n) then print(g.degree(n)) end")))))
+  (testing "a query of a built-in collection"
+    (is (= [:proved] (results (with-graph "if m.contains_key(n) then print(count_of(m, n)) end")))))
+  (testing "with calls between that change nothing"
+    (is (= [:proved :proved]
+           (results (with-graph "if g.has_node(n) then\nprint(g.degree(n))\nprint(g.size + other.size)\nprint(g.degree(n))\nend")))))
+  (testing "a query of the object's own class, in its own routine"
+    (is (= [:proved] (results (str/replace graph "      do
+        result := 0
+      end
+end" "      do
+        result := 0
+      end
+    twice(n: String): Integer
+      require
+        known: has_node(n)
+      do
+        result := degree(n) * 2
+      end
+end")))))
+  (testing "a field"
+    (is (= [:proved] (results (str graph "
+class Holder
+  create
+    make(g: Graph) do graph := g end
+  feature
+    graph: Graph
+    show(n: String)
+      do
+        if graph.has_node(n) then print(graph.degree(n)) end
+      end
+end
+")))))
+  (testing "a routine that changes only collections it makes"
+    (is (= [:proved] (results (with-graph "function copy_of(a: Array[String]): Array[String]
+do
+  result := []
+  across a as x do result.add(x) end
+end"
+                                          "if g.has_node(n) then\nprint(copy_of(g.nodes).length)\nprint(g.degree(n))\nend"))))))
+
+(deftest a-state-condition-stops-holding
+  (testing "at a call that changes the object"
+    (is (= [:unknown] (results (with-graph "if g.has_node(n) then\ng.add_node(\"x\")\nprint(g.degree(n))\nend")))))
+  (testing "at a call that changes another object"
+    (is (= [:unknown] (results (with-graph "if g.has_node(n) then\nother.add_node(\"x\")\nprint(g.degree(n))\nend")))))
+  (testing "at a command of a built-in collection"
+    (is (= [:unknown] (results (with-graph "if m.contains_key(n) then\nm.put(\"z\", 1)\nprint(count_of(m, n))\nend")))))
+  (testing "at an assignment to a field"
+    (is (= [:unknown] (results (str graph "
+class Holder
+  create
+    make(g: Graph) do graph := g end
+  feature
+    graph: Graph
+    show(n: String, h: Graph)
+      do
+        if graph.has_node(n) then
+          graph := h
+          print(graph.degree(n))
+        end
+      end
+end
+")))))
+  (testing "at an assignment to a field through this"
+    (is (= [:unknown] (results (str graph "
+class Holder
+  create
+    make(g: Graph) do graph := g end
+  feature
+    graph: Graph
+    show(n: String, h: Graph)
+      do
+        if graph.has_node(n) then
+          this.graph := h
+          print(graph.degree(n))
+        end
+      end
+end
+")))))
+  (testing "at a call of a function value"
+    (is (= [:unknown] (results (with-graph "if g.has_node(n) then\nlet f := fn () do g.add_node(\"x\") end\nf()\nprint(g.degree(n))\nend")))))
+  (testing "at a call of a function value it was given"
+    (is (= [:unknown] (results (str graph "
+function look(g: Graph, n: String, act: Function(): Integer)
+do
+  if g.has_node(n) then
+    print(act())
+    print(g.degree(n))
+  end
+end
+")))))
+  (testing "at a call of a function value it was given, by name"
+    (is (= [:unknown] (results (str graph "
+function look(g: Graph, n: String, act: Function(): Integer)
+do
+  if g.has_node(n) then
+    print(act.call0())
+    print(g.degree(n))
+  end
+end
+")))))
+  (testing "at a built-in method given a function value to call back"
+    (is (= [:unknown] (results (str graph "
+class Holder
+  create
+    make(f: Function(String): Boolean) do callback := f end
+  feature
+    callback: Function(String): Boolean
+end
+
+function look(g: Graph, n: String, xs: Array[String], h: Holder)
+do
+  if g.has_node(n) then
+    print(xs.all(h.callback))
+    print(g.degree(n))
+  end
+end
+")))))
+  (testing "not at one given a fn literal, checked where it is written"
+    (is (= [:proved] (results (with-graph "if g.has_node(n) then\nprint(g.nodes.all(fn (s: String): Boolean do result := s.length > 0 end))\nprint(g.degree(n))\nend")))))
+  (testing "in a loop that changes it after the call"
+    (is (= [:unknown] (results (with-graph "if g.has_node(n) then\nfrom let i := 0 until i > 2 do\nprint(g.degree(n))\ng.add_node(\"x\")\ni := i + 1\nend\nend")))))
+  (testing "in a block that can retry"
+    (is (= [:unknown] (results (str graph "
+function look(g: Graph, n: String)
+require
+  has: g.has_node(n)
+do
+  print(g.degree(n))
+  g.add_node(\"x\")
+rescue
+  retry
+end
+")))))
+  (testing "while an argument of the call is evaluated"
+    (is (= [:unknown] (results (with-graph "function drop(m: Map[String, Integer]): Integer
+do
+  m.remove(\"a\")
+  result := 1
+end
+
+function pick(m: Map[String, Integer], k: String, d: Integer): Integer
+require
+  has: m.contains_key(k)
+do
+  result := m.get(k) + d
+end"
+                                          "if m.contains_key(n) then print(pick(m, n, drop(m))) end")))))
+  (testing "at a call that a heir's redefinition makes change it"
+    (is (= [:unknown] (results (with-graph "class Base
+  feature
+    touch do end
+end
+
+class Heir
+inherit Base
+  feature
+    count: Integer
+    touch do count := count + 1 end
+end"
+                                          "let b: Base := create Heir\nif g.has_node(n) then\nb.touch\nprint(g.degree(n))\nend"))))))
+
+(deftest why-a-state-condition-is-not-kept
+  (testing "the change and where it is"
+    (is (= ["it was checked, but line 36 may have changed it since: it calls Graph.add_node, which calls add on an Array"]
+           (reasons (with-graph "if g.has_node(n) then\ng.add_node(\"x\")\nprint(g.degree(n))\nend")))))
+  (testing "a program that starts tasks"
+    (is (re-find #"the program starts tasks"
+                 (first (reasons (with-graph "let t := spawn do result := 1 end\nif g.has_node(n) then print(g.degree(n)) end"))))))
+  (testing "a query that changes something"
+    (is (re-find #"checking it may change something: it calls Counter.bump"
+                 (first (reasons (str "class Counter
+  feature
+    count: Integer
+    bump: Boolean do count := count + 1 result := true end
+    use
+      require
+        ok: bump
+      do
+        print(count)
+      end
+end
+
+function look(c: Counter)
+do
+  if c.bump then c.use end
+end
+"))))))
+  (testing "a query that reads outside the program"
+    (is (re-find #"may not give the same answer twice: it calls Clock.late, which calls random_real"
+                 (first (reasons (str "class Clock
+  feature
+    late: Boolean do result := random_real() > 0.5 end
+    stop
+      require
+        ok: late
+      do
+        print(1)
+      end
+end
+
+function look(c: Clock)
+do
+  if c.late then c.stop end
+end
+"))))))
+  (testing "an equals that changes something, which collections call unseen"
+    (is (re-find #"Noisy.equals may change something"
+                 (first (reasons (with-graph "class Noisy
+  feature
+    seen: Integer
+    equals(other: Any): Boolean do seen := seen + 1 result := false end
+end"
+                                             "if g.has_node(n) then print(g.degree(n)) end"))))))
+  (testing "a Min_Heap made with a comparator, which its commands call"
+    (is (re-find #"calls a comparator a Min_Heap was made with"
+                 (first (reasons (with-graph "function smallest(): Integer
+do
+  let h: Min_Heap[Integer] := create Min_Heap[Integer].from_comparator(fn (a, b: Integer): Integer do result := a - b end)
+  h.insert(1)
+  result := h.peek
+end"
+                                             "if g.has_node(n) then\nprint(smallest())\nprint(g.degree(n))\nend")))))))

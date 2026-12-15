@@ -101,6 +101,122 @@
 (def ^:private effect-builtins
   #{"sleep" "exit" "await_all" "await_any" "hint_spin" "random_real" "__datetime_now"})
 
+;; What may change state, for `nex verify`'s state conditions (docs/
+;; proposals/static-contracts.md, When a known condition stops holding). A
+;; state condition reads objects, fields or top-level variables, so it stops
+;; holding wherever something might change. Whether a call might is known
+;; only once every routine has been checked, so the type checker writes down
+;; what happens, in order, and nex.verify decides afterwards:
+;;
+;; - the log: each call, `create` and assignment to a field or a top-level
+;;   variable, with its effect, in the order the checker meets them. A known
+;;   condition remembers where in the log it was learned, and a call where
+;;   it is used: what lies between may have changed it. A loop or a block
+;;   that can `retry` runs again, so it is marked as a span: a condition
+;;   learned before it and used inside it sees all of it.
+;; - for each routine, the effects its body has: what it changes itself
+;;   (:changes), what it reads from outside the program (:outside), and the
+;;   routines it calls (:calls), as [:function f], [:method C m] and
+;;   [:constructor C m].
+;;
+;; An effect is {:changes reasons :outside reasons :calls routines}, each a
+;; set. A call the checker cannot follow changes anything.
+
+(def ^:dynamic *effects*
+  "nil, or, while *call-sites* is on, {:log (atom []) :notes (atom {})
+   :described IdentityHashMap :spawn? (atom false) :spans (atom 0)
+   :dispatch (atom {})}."
+  nil)
+
+(def ^:dynamic *current-routine*
+  "While *effects* is on, the routine whose body is being checked:
+   [:function f], [:method C m] or [:constructor C m]."
+  nil)
+
+(def ^:dynamic *fresh-locals*
+  "While a routine is checked for *effects*, the names of its locals that
+   only ever hold a collection it creates itself: changing one changes
+   nothing its callers can know about."
+  #{})
+
+(defn- fresh-locals
+  "The names that BODY declares with `let` and only ever gives a new array,
+   map, set or object, except PARAMS."
+  [body params]
+  (let [values (atom {})]
+    (letfn [(walk [n]
+              (cond
+                (map? n) (do (case (:type n)
+                               :let (swap! values update (:name n) conj (:value n))
+                               :assign (swap! values update (:target n) conj (:value n))
+                               nil)
+                             (run! walk (vals n)))
+                (sequential? n) (run! walk n)
+                :else nil))]
+      (walk body)
+      (set (for [[name vs] @values
+                 :when (and (string? name)
+                            (not (contains? (set (map :name params)) name))
+                            (every? #(and (map? %) (#{:array-literal :map-literal :set-literal :create} (:type %)))
+                                    vs))]
+             name)))))
+
+(def ^:dynamic *retry-spans*
+  "While a routine is checked, an atom of the spans its blocks that can
+   `retry` opened, to close when it is done."
+  nil)
+
+(def ^:private unknown-effect
+  {:changes #{"makes a call nex verify does not follow"}
+   :outside #{"makes a call nex verify does not follow"}})
+
+(defn- log-position
+  "Where the log of effects has got to."
+  []
+  (count @(:log *effects*)))
+
+(defn- log-event!
+  [entry]
+  (when *effects*
+    (swap! (:log *effects*) conj entry)))
+
+(defn- note-routine-effect!
+  "Add EFFECT to what the routine being checked does."
+  [effect]
+  (when (and *effects* *current-routine*)
+    (swap! (:notes *effects*) update *current-routine*
+           #(merge-with into (or % {}) (select-keys effect [:changes :outside :calls])))))
+
+(defn- describe-call!
+  "Note EFFECT as what call NODE does, for record-call-effect!."
+  [node effect]
+  (when *effects*
+    (.put ^java.util.IdentityHashMap (:described *effects*) node effect)))
+
+(defn- change!
+  "Note that something changes here, for REASON, as at LINE: in the log, and,
+   unless IN-NEW-OBJECT? (a constructor setting its own object's fields), in
+   what the routine being checked does."
+  [reason line in-new-object?]
+  (when *effects*
+    (log-event! {:effect {:changes #{reason}} :line line})
+    (when-not in-new-object?
+      (note-routine-effect! {:changes #{reason}}))))
+
+(defn- open-span!
+  "Mark the start of code that may run again (a loop's, or a block's that
+   can retry); give the id to close-span!."
+  []
+  (when *effects*
+    (let [id (swap! (:spans *effects*) inc)]
+      (log-event! {:span-start id})
+      id)))
+
+(defn- close-span!
+  [id]
+  (when (and *effects* id)
+    (log-event! {:span-end id})))
+
 (defn make-type-env
   "Create a new type environment"
   ([] (make-type-env nil))
@@ -2726,44 +2842,75 @@
   (some->> (call-arguments env params args false)
            (into {} (keep (fn [[n a]] (when (:known? a) [n (dissoc a :known?)]))))))
 
-(declare known-conditions condition-names value-condition-functions)
+(declare known-conditions condition-names value-condition-functions state-condition-type log-position free-function-call?)
 
 (defn- in-caller-terms
   "CONDITION, a clause of the precondition of a routine with PARAMS, as a
    call with ARGS reads it: each parameter replaced by its argument, when
    that is a constant or a name. A routine of class CALLEE-CLASS reads its
-   own features, which mean nothing to the caller; they, the parameters
-   whose argument is anything else (evaluated once, before the
-   precondition), and anything else are left unknown (::opaque)."
-  [env callee-class params args condition]
+   own features, on its own object. For a call on RECEIVER, a name, they
+   become features of that name (`has_key(k)`, called as `w.add(key)`,
+   reads `w.has_key(key)`); for a call on the caller's own object
+   (::bare), they stay as they are. Otherwise, as for a constructor, whose
+   object does not exist yet, they are left unknown (::opaque), as are the
+   parameters whose argument is anything else (evaluated once, before the
+   precondition), and anything else."
+  [env callee-class receiver params args condition]
   (let [by-param (zipmap (map :name params) args)
         opaque {:type ::opaque}
-        own? (fn [m] (and callee-class (some? (lookup-class-method env callee-class m))))
+        own? (fn [m] (and callee-class
+                          (or (some? (lookup-class-method env callee-class m))
+                              (some? (lookup-class-field env callee-class m))
+                              (some? (lookup-class-constant env callee-class m)))))
+        on-receiver (fn [n m args]
+                      (cond
+                        (= ::bare receiver) n
+                        (string? receiver) {:type :call :target receiver :method m :args args}
+                        :else opaque))
         argument (fn [p]
                    (let [arg (get by-param p)]
                      (cond
-                       (#{:integer :boolean :char :string :real} (:type arg)) arg
+                       (#{:integer :boolean :char :string :real :nil} (:type arg)) arg
                        (ranges/bound-name arg) {:type :identifier :name (ranges/bound-name arg)}
                        :else nil)))]
     (letfn [(walk [n]
               (cond
                 (not (map? n)) opaque
-                (#{:integer :boolean :char :string :real} (:type n)) n
-                (some? (ranges/bound-name n)) (or (argument (ranges/bound-name n)) opaque)
+                (#{:integer :boolean :char :string :real :nil} (:type n)) n
+                (some? (ranges/bound-name n))
+                (let [name (ranges/bound-name n)]
+                  (cond
+                    (contains? by-param name) (or (argument name) opaque)
+                    (own? name) (on-receiver n name [])
+                    :else opaque))
+                (= :this (:type n))
+                (cond
+                  (= ::bare receiver) n
+                  (string? receiver) {:type :identifier :name receiver}
+                  :else opaque)
                 (#{:binary} (:type n)) (assoc n :left (walk (:left n)) :right (walk (:right n)))
                 (#{:unary} (:type n)) (assoc n :expr (walk (:expr n)))
                 (= :when (:type n)) (assoc n :condition (walk (:condition n))
                                            :consequent (walk (:consequent n))
                                            :alternative (walk (:alternative n)))
                 (and (= :call (:type n)) (nil? (:target n)))
-                (if (or (contains? by-param (:method n)) (own? (:method n)))
-                  opaque
-                  (assoc n :args (mapv walk (:args n))))
+                (let [args (mapv walk (:args n))]
+                  (cond
+                    (contains? by-param (:method n)) opaque
+                    (own? (:method n)) (on-receiver (assoc n :args args) (:method n) args)
+                    ;; a free function, if the same name here is one too
+                    (free-function-call? env (:method n) (count args)) (assoc n :args args)
+                    :else opaque))
                 (= :call (:type n))
                 (let [t (:target n)
-                      t' (if (string? t)
+                      t' (cond
+                           (and (string? t) (contains? by-param t))
                            (when-let [a (argument t)] (when (= :identifier (:type a)) (:name a)))
-                           (walk t))]
+                           (and (string? t) (own? t))
+                           (let [r (on-receiver t t [])] (when-not (= opaque r) r))
+                           (string? t) nil
+                           :else (let [w (walk t)]
+                                   (if (= :identifier (:type w)) (:name w) w)))]
                   (if (or (nil? t') (= opaque t'))
                     opaque
                     (assoc n :target t' :args (mapv walk (:args n)))))
@@ -2779,7 +2926,7 @@
    clause in the caller's terms (in-caller-terms) with what the facts here
    say of the names it reads, and the conditions known here. :reached? is
    false where no state gets."
-  [env callee kind callee-class assertions params args]
+  [env callee kind callee-class receiver assertions params args]
   (when (and *call-sites* (nil? *checking-source-file*) (seq assertions))
     (let [arguments (call-arguments env params args true)]
       (swap! *call-sites* conj
@@ -2793,13 +2940,16 @@
               :reached? (some? arguments)
               :arguments (or arguments {})
               :in-caller-terms (mapv (fn [{:keys [condition]}]
-                                       (let [c (in-caller-terms env callee-class params args condition)]
+                                       (let [c (in-caller-terms env callee-class receiver params args condition)]
                                          {:condition c
                                           :ranges (or (range-env env (condition-names c) true) {})
                                           ;; nil when it is no value condition here
-                                          :functions (value-condition-functions env c)}))
+                                          :functions (value-condition-functions env c)
+                                          ;; nil when it is no state condition here
+                                          :state (when *effects* (state-condition-type env c))}))
                                      assertions)
-              :known (known-conditions env)}))))
+              :known (known-conditions env)
+              :position (when *effects* (log-position))}))))
 
 (defn- check-constant-arguments!
   "Reject a call of CALLEE (named so in the message), a :function or
@@ -2815,7 +2965,7 @@
   [env callee kind assertions params args]
   (record-call-site! env callee kind
                      (when (= kind :constructor) (first (str/split callee #"\.")))
-                     assertions params args)
+                     nil assertions params args)
   (when-not *skip-contracts?*
     (when-let [broken (static-contracts/broken-precondition assertions params args)]
       (let [msg (static-contracts/precondition-message callee broken)]
@@ -2864,16 +3014,34 @@
               :else (recur (into queue (map :parent (:parents (when (string? cn) (env-lookup-class env cn)))))
                            (conj seen cn)))))))))
 
+(defn- call-receiver
+  "What in-caller-terms reads a callee's own features on, for a call on
+   TARGET: ::bare for the caller's own object, the name of a variable, or
+   nil."
+  [env target]
+  (cond
+    (nil? target) ::bare
+    (and (map? target) (= :this (:type target))) ::bare
+    (and (map? target) (= :identifier (:type target))) (:name target)
+    (and (string? target)
+         (or (env-lookup-var env target)
+             (when-let [c (env-lookup-var env "__current_class__")]
+               (lookup-class-field env c target))
+             (env-lookup-global env target))) target
+    :else nil))
+
 (defn- record-method-call-site!
-  "For `nex verify`, record a call with ARGS of the routine METHOD-SIG
-   describes (as lookup-class-method finds it). A method call is never
-   rejected for its precondition, since an override may accept more, but it
-   can be proved to meet the declared class's."
-  [env method-sig method args]
+  "For `nex verify`, record a call with ARGS, on TARGET (nil for a bare
+   call), of the routine METHOD-SIG describes (as lookup-class-method finds
+   it). A method call is never rejected for its precondition, since an
+   override may accept more, but it can be proved to meet the declared
+   class's."
+  [env method-sig method target args]
   (when *call-sites*
     (when-let [declaring (:declaring-class method-sig)]
       (when-let [{:keys [assertions params]} (method-call-contract env declaring method (count args))]
-        (record-call-site! env (str declaring "." method) :method declaring assertions params args)))))
+        (record-call-site! env (str declaring "." method) :method declaring
+                           (call-receiver env target) assertions params args)))))
 
 (defn- check-call-signature
   [env method args method-sig type-map & {:keys [arg-types raw-type-map]}]
@@ -3635,6 +3803,148 @@
          (catch clojure.lang.ExceptionInfo e
            (if (::not-value (ex-data e)) nil (throw e))))))
 
+(declare builtin-method-signature builtin-command? dispatch-effect collection-types explicit-class-constructor-name+arity?)
+
+(def ^:private numeric-types
+  #{"Integer" "Integer64" "Byte" "Integer16" "Integer32" "Real"})
+
+(defn- base-of [t] (if (map? t) (:base-type t) t))
+
+(defn- feature-type
+  "The type of feature M, given ARGC arguments, of a value of type T, with
+   what reading it may do: {:type :effect}. nil if nex verify does not follow
+   it in a state condition: a command, or a feature of a type it does not
+   know."
+  [env t m argc]
+  (let [b (base-of t)
+        tm (build-generic-type-map env t)
+        sig-of #(or (builtin-method-signature b m argc tm) (lookup-class-method env b m argc))]
+    (cond
+      (contains? value-types b)
+      (when-let [sig (sig-of)]
+        {:type (resolve-generic-type (:return-type sig) tm) :effect {}})
+
+      (contains? collection-types b)
+      (when-let [sig (sig-of)]
+        (when-not (builtin-command? env b m argc)
+          {:type (resolve-generic-type (:return-type sig) (member-type-map env t tm sig)) :effect {}}))
+
+      (and (string? b) (not (builtin-type? b)) (env-lookup-class env b))
+      (cond
+        (zero? argc)
+        (or (when-let [ft (lookup-class-field env b m)]
+              {:type (resolve-generic-type ft tm) :effect {}})
+            (when-let [c (lookup-class-constant env b m)]
+              {:type (:field-type c) :effect {}})
+            (when-let [sig (lookup-class-method env b m 0)]
+              {:type (resolve-generic-type (:return-type sig) (member-type-map env t tm sig))
+               :effect (dispatch-effect env b m)}))
+        :else
+        (when-let [sig (lookup-class-method env b m argc)]
+          {:type (resolve-generic-type (:return-type sig) (member-type-map env t tm sig))
+           :effect (dispatch-effect env b m)}))
+
+      :else nil)))
+
+(defn- function-return-type
+  "The result type of free function NAME called with ARGC arguments."
+  [env name argc]
+  (let [t (or (env-lookup-var env name) (env-lookup-global env name))]
+    (:return-type (lookup-class-method env (base-of t) (str "call" argc) argc))))
+
+(defn- state-condition-type
+  "The type of NODE, a condition nex verify may keep as a state condition,
+   with what evaluating it may do: {:type :effect}. nil when it reads
+   something nex verify does not follow: a command, an operator on objects,
+   a value of a type it does not know."
+  [env node]
+  (let [current-class (env-lookup-var env "__current_class__")
+        merge-effects (fn [& es] (apply merge-with into {} es))
+        plain #(base-of (attachable-type (expand-type-aliases env %)))]
+    (letfn [(fail [] (throw (ex-info "not followed" {::unfollowed true})))
+            (name-type [n]
+              (or (when-let [t (env-lookup-var env n)] {:type t :effect {}})
+                  (when current-class
+                    (or (when-let [t (lookup-class-field env current-class n)] {:type t :effect {}})
+                        (when-let [c (lookup-class-constant env current-class n)] {:type (:field-type c) :effect {}})
+                        (when-let [sig (lookup-class-method env current-class n 0 current-class)]
+                          {:type (:return-type sig) :effect (dispatch-effect env current-class n)})))
+                  (when-let [t (env-lookup-global env n)] {:type t :effect {}})
+                  (fail)))
+            (literal [t] {:type t :effect {}})
+            (typ [n]
+              (cond
+                (string? n) (name-type n)
+                (not (map? n)) (fail)
+                (some? (ranges/bound-name n)) (name-type (ranges/bound-name n))
+                :else
+                (case (:type n)
+                  :integer (literal "Integer")
+                  :real (literal "Real")
+                  :string (literal "String")
+                  :char (literal "Char")
+                  :boolean (literal "Boolean")
+                  :nil (literal "Nil")
+                  :this (if current-class (literal current-class) (fail))
+                  :unary (let [o (typ (:expr n))
+                               b (plain (:type o))]
+                           (case (:operator n)
+                             "not" (if (= "Boolean" b) {:type "Boolean" :effect (:effect o)} (fail))
+                             "-" (if (numeric-types b) o (fail))
+                             (fail)))
+                  :binary (let [l (typ (:left n))
+                                r (typ (:right n))
+                                lb (plain (:type l))
+                                rb (plain (:type r))
+                                e (merge-effects (:effect l) (:effect r))
+                                op (:operator n)]
+                            (cond
+                              (#{"and" "or" "implies"} op)
+                              (if (= "Boolean" lb rb) {:type "Boolean" :effect e} (fail))
+                              (#{"=" "/="} op)
+                              (if (or (= "Nil" lb) (= "Nil" rb)
+                                      (and (value-types lb) (value-types rb)))
+                                {:type "Boolean" :effect e}
+                                (fail))
+                              (#{"<" "<=" ">" ">="} op)
+                              (if (and (value-types lb) (value-types rb)) {:type "Boolean" :effect e} (fail))
+                              (#{"+" "-" "*" "/" "%"} op)
+                              (cond
+                                (and (numeric-types lb) (= lb rb)) {:type lb :effect e}
+                                (and (= "+" op) (or (= "String" lb) (= "String" rb))
+                                     (value-types lb) (value-types rb))
+                                {:type "String" :effect e}
+                                :else (fail))
+                              :else (fail)))
+                  :when (let [c (typ (:condition n))
+                              a (typ (:consequent n))
+                              b (typ (:alternative n))]
+                          {:type (:type a) :effect (merge-effects (:effect c) (:effect a) (:effect b))})
+                  :call (let [args (mapv typ (:args n))
+                              argc (count args)
+                              arg-effects (apply merge-effects (map :effect args))
+                              m (:method n)
+                              t (:target n)]
+                          (cond
+                            (nil? t)
+                            (cond
+                              (and current-class (lookup-class-method env current-class m argc current-class))
+                              {:type (:return-type (lookup-class-method env current-class m argc current-class))
+                               :effect (merge-effects arg-effects (dispatch-effect env current-class m))}
+                              (free-function-call? env m argc)
+                              {:type (function-return-type env m argc)
+                               :effect (merge-effects arg-effects {:calls #{[:function m]}})}
+                              :else (fail))
+                            :else
+                            (let [tt (typ t)
+                                  ft (or (feature-type env (attachable-type (expand-type-aliases env (:type tt))) m argc)
+                                         (fail))]
+                              {:type (:type ft) :effect (merge-effects arg-effects (:effect tt) (:effect ft))})))
+                  (fail))))]
+      (try (typ node)
+           (catch clojure.lang.ExceptionInfo e
+             (if (::unfollowed (ex-data e)) nil (throw e)))))))
+
 (defn- condition-parts
   "[part value] for CONDITION known to give POLARITY, and for each part that
    then has a known value: both sides of a true `and`, and so on."
@@ -3657,11 +3967,18 @@
    condition."
   [env condition polarity]
   (when (and *call-sites* (map? condition))
-    (doseq [[part value] (condition-parts condition polarity)
-            :let [functions (value-condition-functions env part)]
-            :when functions]
-      (swap! (:conditions env) assoc (ranges/condition-key part)
-             {:value value :names (condition-names part) :functions functions}))))
+    (doseq [[part value] (condition-parts condition polarity)]
+      (if-let [functions (value-condition-functions env part)]
+        (swap! (:conditions env) assoc (ranges/condition-key part)
+               {:value value :names (condition-names part) :functions functions})
+        ;; A state condition: it also stops holding where something may
+        ;; change (nex.verify reads the log from :since on).
+        (when *effects*
+          (when-let [{:keys [type effect]} (state-condition-type env part)]
+            (when (= "Boolean" (base-of (attachable-type type)))
+              (swap! (:conditions env) assoc (ranges/condition-key part)
+                     {:value value :names (condition-names part)
+                      :state? true :effect effect :since (log-position)}))))))))
 
 (defn- known-conditions
   "The known conditions ENV sees, {condition-key {:value :functions}}: those
@@ -3674,7 +3991,7 @@
       (let [acc (reduce (fn [acc [k c]]
                           (if (or (contains? acc k) (some bound (:names c)))
                             acc
-                            (assoc acc k (select-keys c [:value :functions]))))
+                            (assoc acc k (select-keys c [:value :functions :state? :effect :since]))))
                         acc
                         (some-> (:conditions e) deref))]
         (if (some? (some-> (:narrowing-barrier e) deref))
@@ -4633,6 +4950,195 @@
                 :when (stored i)]
           (record-refinement-site! env arg (resolve-generic-type (:type param) gmap))))))))
 
+;; ---------------------------------------------------------------------------
+;; What a call does, for *effects*.
+
+(def ^:private value-receiver-types
+  "Built-in types whose values never change: any of their methods only
+   reads."
+  #{"String" "Integer" "Integer64" "Byte" "Integer16" "Integer32" "Real" "Char" "Boolean"})
+
+(def ^:private collection-types
+  "Built-in types whose objects change only by their own commands."
+  #{"Array" "Map" "Set" "Min_Heap" "Map_Entry"})
+
+(def ^:private cursor-types
+  #{"Cursor" "ArrayCursor" "StringCursor" "MapCursor" "SetCursor"})
+
+(def ^:private outside-receiver-types
+  "Built-in types whose methods reach outside the program but change no
+   object of it."
+  #{"Console" "Process" "Program"})
+
+(def ^:private commands-giving-a-value
+  "Built-in commands that also give a value."
+  #{"extract_min" "try_extract_min"})
+
+(defn- program-classes
+  [env]
+  (keys @(:classes (env-root env))))
+
+(defn- defines-routine?
+  "Whether class NAME has a routine M with a body of its own."
+  [env name m]
+  (when-let [class-def (try (env-lookup-class env name) (catch Exception _ nil))]
+    (some #(and (= :method (:type %)) (= m (:name %)) (not (:declaration-only? %)))
+          (feature-members class-def))))
+
+(defn- related-classes
+  "The classes of the program that are CLS, its ancestors or its heirs: any
+   of them may give the routine a call through CLS runs."
+  [env cls]
+  (filter #(try (or (class-subtype? env % cls) (class-subtype? env cls %))
+                (catch Exception _ false))
+          (program-classes env)))
+
+(defn- dispatch-effect
+  "What a call of routine M through a CLS may do: what any definition of M
+   in CLS, an ancestor or an heir does."
+  [env cls m]
+  (let [k [cls m]]
+    (or (get @(:dispatch *effects*) k)
+        (let [impls (set (for [x (related-classes env cls)
+                               :when (defines-routine? env x m)]
+                           [:method x m]))
+              effect (cond
+                       (seq impls) {:calls impls}
+                       ;; Any's own, which change nothing
+                       (#{"to_string" "equals" "hash" "clone"} m) {}
+                       :else unknown-effect)]
+          (swap! (:dispatch *effects*) assoc k effect)
+          effect))))
+
+(defn- constructor-effect
+  "What `create CLS.CTOR` may do: what CTOR does, wherever CLS's family
+   defines it."
+  [env cls ctor]
+  (when (and *effects* (= "Min_Heap" cls) (= "from_comparator" ctor))
+    (reset! (:comparator? *effects*) true))
+  (if (or (nil? ctor) (builtin-type? cls))
+    {}
+    (let [own? (fn [x]
+                 (when-let [class-def (try (env-lookup-class env x) (catch Exception _ nil))]
+                   (some #(= ctor (:name %))
+                         (->> (:body class-def)
+                              (filter #(= :constructors (:type %)))
+                              (mapcat :constructors)))))
+          ctors (set (for [x (related-classes env cls)
+                           :when (and (try (class-subtype? env cls x) (catch Exception _ false))
+                                      (own? x))]
+                       [:constructor x ctor]))]
+      (if (seq ctors) {:calls ctors} unknown-effect))))
+
+(defn- function-args-run-elsewhere?
+  "Whether a call with ARGS hands over a function value written elsewhere,
+   which it may then call: an argument that is neither a `fn` literal (its
+   body is checked where it is written) nor plainly a value."
+  [env args]
+  (some (fn [a]
+          (and (not (and (map? a) (= :anonymous-function (:type a))))
+               (let [t (when-let [n (ranges/bound-name a)] (env-lookup-var env n))
+                     b (if (map? t) (:base-type t) t)]
+                 (or (= "Function" b)
+                     (and (string? b) (str/ends-with? b "_Function"))
+                     (and (map? t) (:return-type t))))))
+        args))
+
+(defn- a-or-an
+  [type-name]
+  (str (if (re-find #"^[AEIOU]" (str type-name)) "an " "a ") type-name))
+
+(defn- function-type?
+  [t]
+  (or (and (map? t) (or (= "Function" (:base-type t)) (contains? t :return-type)))
+      (= "Function" t)))
+
+(defn- calls-back?
+  "Whether built-in method M of BASE, given ARGS, may call a function value
+   written elsewhere: an argument for a parameter of a function type that
+   is not a `fn` literal, whose body is checked where it is written."
+  [env base m args]
+  (let [n (count args)
+        sig (or (builtin-method-signature base m n {})
+                (lookup-class-method env base m n))]
+    (if sig
+      (some (fn [[p a]]
+              (and (function-type? (:type p))
+                   (not (and (map? a) (= :anonymous-function (:type a))))))
+            (map vector (:params sig) args))
+      (function-args-run-elsewhere? env args))))
+
+(defn- builtin-command?
+  "Whether M, called on a value of built-in type BASE with ARGC arguments,
+   changes it."
+  [env base m argc]
+  (or (contains? commands-giving-a-value m)
+      (let [sig (or (builtin-method-signature base m argc {})
+                    (lookup-class-method env base m argc))]
+        (or (nil? sig) (contains? #{nil "Void"} (:return-type sig))))))
+
+(defn- target-call-effect
+  "What call EXPR, on a target (check-target-call's CALL-INFO), may do."
+  [env {:keys [target method args has-parens] :as expr}
+   {:keys [base-type class-target current-class target-name]}]
+  (let [n (count args)]
+    (cond
+      (and (map? target) (= :super (:type target)))
+      (let [impls (set (for [x (program-classes env)
+                             :when (and (not= x current-class)
+                                        (try (class-subtype? env current-class x) (catch Exception _ false))
+                                        (defines-routine? env x method))]
+                         [:method x method]))]
+        (if (seq impls) {:calls impls} unknown-effect))
+
+      (and class-target (false? has-parens)) {}
+
+      (and class-target has-parens
+           (explicit-class-constructor-name+arity? env target-name method n))
+      (constructor-effect env target-name method)
+
+      (nil? base-type) unknown-effect
+
+      (= "Function" base-type) unknown-effect
+
+      (contains? value-receiver-types base-type)
+      (if (or (builtin-method-signature base-type method n {})
+              (lookup-class-method env base-type method n))
+        (if (calls-back? env base-type method args) unknown-effect {})
+        unknown-effect)
+
+      (contains? collection-types base-type)
+      (cond
+        (calls-back? env base-type method args) unknown-effect
+        (builtin-command? env base-type method n)
+        (let [local (or target-name (ranges/bound-name target))]
+          (cond-> {:changes #{(str "calls " method " on " (a-or-an base-type))}}
+            ;; it orders its items with the comparator it may have been
+            ;; made with
+            (= "Min_Heap" base-type) (assoc :calls #{[:heap-comparators]})
+            ;; one the routine made itself: no caller knows of it
+            (and local (contains? *fresh-locals* local) (not (field-var? env local)))
+            (assoc :local? true)))
+        :else {})
+
+      (contains? cursor-types base-type)
+      (cond
+        ;; the cursor an `across` makes, which nothing else can see
+        (and target-name (str/starts-with? target-name "__across_c_")) {}
+        (builtin-command? env base-type method n) {:changes #{(str "calls " method " on " (a-or-an base-type))}}
+        :else {})
+
+      (contains? outside-receiver-types base-type)
+      {:outside #{(str "calls " method " on " (a-or-an base-type))}}
+
+      (builtin-type? base-type) unknown-effect
+
+      (or (lookup-class-field env base-type method)
+          (lookup-class-constant env base-type method))
+      {}
+
+      :else (dispatch-effect env base-type method))))
+
 (defn- check-general-target-call
   [env {:keys [method args has-parens from-pattern from-across] :as call}
    {:keys [base-type type-map current-class class-target target-type raw-target-type with-java?]}]
@@ -4668,7 +5174,7 @@
                                               env
                                               (normalize-type (expand-type-aliases-keeping-refinements env raw-target-type))
                                               {} method-sig))))]
-        (record-method-call-site! env method-sig method args)
+        (record-method-call-site! env method-sig method (:target call) args)
         (record-stored-element-refinements! env base-type method args
                                             (or raw-target-type target-type)
                                             method-sig)
@@ -4894,6 +5400,9 @@
 (defn- check-target-call
   [env {:keys [target method has-parens] :as expr}]
   (let [call-info (resolve-call-target-info env expr)]
+    (when *effects*
+      (describe-call! expr (try (target-call-effect env expr call-info)
+                                (catch Exception _ unknown-effect))))
     (reject-undefined-target! env expr call-info)
     (reject-unguarded-detachable-target! env expr call-info)
     (reject-ambiguous-target-member! env expr call-info)
@@ -5678,7 +6187,7 @@
                                     (build-member-generic-type-map
                                      env (self-type-with-own-generic-params env current-class)
                                      (:declaring-class method-sig)))]
-        (record-method-call-site! env method-sig method args)
+        (record-method-call-site! env method-sig method nil args)
         t)
       (if-let [global-type (and (not (anonymous-function-class-name? current-class))
                                 (expand-type-aliases env (env-lookup-global env method)))]
@@ -5694,14 +6203,44 @@
         (let [msg (unknown-call-message "Undefined function: " method)]
           (throw (ex-info msg {:error (type-error msg)})))))))
 
+(defn- bare-call-effect
+  "What call EXPR, of a bare name, may do."
+  [env {:keys [method args has-parens]}]
+  (let [n (count args)
+        current-class (env-lookup-var env "__current_class__")]
+    (cond
+      (contains? builtin-call-checkers method)
+      (cond
+        (str/starts-with? method "__byte_array_") unknown-effect
+        (or (effect-builtins method)
+            (some #(str/starts-with? method %) effect-builtin-prefixes))
+        {:outside #{(str "calls " method)}}
+        (function-args-run-elsewhere? env args) unknown-effect
+        :else {})
+
+      (and current-class (lookup-class-method env current-class method n current-class))
+      (dispatch-effect env current-class method)
+
+      (and (false? has-parens) (empty? args)
+           (or (env-lookup-var env method) (env-lookup-global env method)))
+      {}
+
+      (free-function-call? env method n) {:calls #{[:function method]}}
+
+      :else unknown-effect)))
+
 (defn check-call
   "Check the type of a method call"
   [env {:keys [target method args has-parens explicit-generic-args] :as expr}]
+  (when (and *effects* (nil? target))
+    (describe-call! expr (try (bare-call-effect env expr)
+                              (catch Exception _ unknown-effect))))
   (cond
     (and (map? target) (= :create (:type target)) (nil? method))
     (if (nil? (:constructor target))
       (throw (invalid-bare-create-call-error (:class-name target)))
-      (check-create env (assoc target :args args)))
+      (do (describe-call! expr (constructor-effect env (:class-name target) (:constructor target)))
+          (check-create env (assoc target :args args))))
 
     target
     (check-target-call env expr)
@@ -6610,6 +7149,18 @@
              [(:dbg/line stmt) (+ (:dbg/col stmt) 4)]
              {:name (:name stmt) :type t :declared? true}))))
 
+(defn- record-call-effect!
+  "Note what call or `create` EXPR, just checked, may do: in the log, after
+   its own arguments' effects, and in what the routine being checked does."
+  [env expr]
+  (let [effect (or (.get ^java.util.IdentityHashMap (:described *effects*) expr)
+                   (when (= :create (:type expr))
+                     (try (constructor-effect env (:class-name expr) (:constructor expr))
+                          (catch Exception _ unknown-effect)))
+                   unknown-effect)]
+    (note-routine-effect! (if (:local? effect) (dissoc effect :changes) effect))
+    (log-event! {:effect (dissoc effect :local?) :line (:dbg/line expr)})))
+
 (defn- check-expression-value
   "The raw dispatch behind check-expression, with no Void guard. Used only by
    check-statement's :call case: a Void-returning method/function call used
@@ -6632,9 +7183,13 @@
         (if-let [handler (get check-expression-dispatch (:type expr))]
           (let [_ (when (and *current-function* (#{:spawn :select :with} (:type expr)))
                     (note-impure! (str "uses " (name (:type expr)))))
+                _ (when (and *effects* (= :spawn (:type expr)))
+                    (reset! (:spawn? *effects*) true))
                 t (if (and *call-sites* (#{:call :create} (:type expr)))
                     (binding [*call-node* expr] (handler env expr))
-                    (handler env expr))]
+                    (handler env expr))
+                _ (when (and *effects* (#{:call :create} (:type expr)))
+                    (record-call-effect! env expr))]
             (when *expression-types* (record-expression-type! env expr t))
             t)
           "Any")
@@ -6971,7 +7526,16 @@
   (let [var-type (env-lookup-var env target)
         val-type (if var-type
                    (check-expression-with-expected env value var-type)
-                   (check-expression env value))]
+                   (check-expression env value))
+        current-class (env-lookup-var env "__current_class__")]
+    (when *effects*
+      (cond
+        (and current-class (not (let-shadowed? env target))
+             (lookup-class-field-member env current-class target current-class))
+        (change! (str "assigns the field " target) (:dbg/line stmt)
+                 (some? (env-lookup-var env "__in_constructor__")))
+        (env-lookup-global env target)
+        (change! (str "assigns the top-level variable " target) (:dbg/line stmt) false)))
     ;; `qs := raw`, `result := raw`: every element is narrowed. And
     ;; `q := v` on a local or global declared `Quantity` (or `?Quantity`)
     ;; narrows `v` into it: only its `let` was checked, so `q` could come to
@@ -7374,8 +7938,10 @@
    expression type during lowering\" internal-compiler-error report on a
    program that should have failed type-checking outright."
   [env {:keys [init until variant invariant body] :as stmt}]
-  (let [loop-env (make-type-env env)]
-    (doseq [s init] (check-statement loop-env s))
+  (let [loop-env (make-type-env env)
+        _ (doseq [s init] (check-statement loop-env s))
+        ;; Everything from here runs again, for state conditions.
+        span (open-span!)]
     ;; The body runs again after its own assignments, so a nil check or a
     ;; fact from before the loop no longer holds for anything the body
     ;; assigns.
@@ -7409,6 +7975,7 @@
     (when until
       (learn-facts! loop-env until false))
     (doseq [stmt body] (check-statement loop-env stmt))
+    (close-span! span)
     (when until
       (learn-facts! env until true))))
 
@@ -7795,6 +8362,9 @@
    class, never by assigning it directly, however it is spelled) — and check
    the value against the field type."
   [env stmt]
+  (change! (str "assigns the field " (:field stmt)) (:dbg/line stmt)
+           (and (some? (env-lookup-var env "__in_constructor__"))
+                (= :this (:type (:object stmt)))))
   (let [field-name (:field stmt)
         object-expr (:object stmt)
         current-class (env-lookup-var env "__current_class__")
@@ -7884,6 +8454,10 @@
    that block instead."
   [env body rescue]
   (when (seq (collect-illegal-retry rescue false))
+    ;; For state conditions: the body may run again, up to the end of the
+    ;; routine it is in (with-retry-spans).
+    (when-let [id (open-span!)]
+      (when *retry-spans* (swap! *retry-spans* conj id)))
     (doseq [n (:all (assigned-names-in [body rescue]))]
       (env-kill-non-nil! env n)
       (env-kill-facts! env n))))
@@ -8527,16 +9101,36 @@
 
 (declare check-method*)
 
+(defn- with-retry-spans
+  "Run THUNK, which checks a routine, then close the spans its blocks that
+   can retry opened."
+  [thunk]
+  (if *effects*
+    (binding [*retry-spans* (atom [])]
+      (try (thunk)
+           (finally (doseq [id @*retry-spans*] (close-span! id)))))
+    (thunk)))
+
 (defn check-method
   "Check a method definition. A free function's body is checked as its own
-   for purity (*current-function*); a closure's, as part of the routine it
-   is written in."
+   for purity (*current-function*) and effects (*current-routine*); a
+   closure's, as part of the routine it is written in."
   [env class-name method]
-  (if-let [f (and *purity* (:function-name method))]
-    (do (swap! *purity* update f #(or % {}))
-        (binding [*current-function* f]
-          (check-method* env class-name method)))
-    (check-method* env class-name method)))
+  (let [f (:function-name method)]
+    (when (and *purity* f)
+      (swap! *purity* update f #(or % {})))
+    (binding [*current-function* (if (and *purity* f) f *current-function*)
+              *current-routine* (cond
+                                  (not *effects*) nil
+                                  f [:function f]
+                                  (:closure? method) *current-routine*
+                                  :else [:method class-name (:name method)])]
+      (when (and *effects* *current-routine* (not (:closure? method)))
+        (swap! (:notes *effects*) update *current-routine* #(or % {})))
+      (binding [*fresh-locals* (if (and *effects* (not (:closure? method)))
+                                 (fresh-locals [(:body method) (:rescue method)] (:params method))
+                                 *fresh-locals*)]
+        (with-retry-spans #(check-method* env class-name method))))))
 
 (defn- check-method*
   [env class-name {:keys [name params return-type require body ensure rescue] :as method}]
@@ -8660,8 +9254,20 @@
                           {:error (type-error
                                    (str "Postcondition must be Boolean, got " cond-type))}))))))))
 
+(declare check-constructor*)
+
 (defn check-constructor
   "Check a constructor definition"
+  [env class-name constructor]
+  (binding [*current-routine* (when *effects* [:constructor class-name (:name constructor)])
+            *fresh-locals* (if *effects*
+                             (fresh-locals [(:body constructor) (:rescue constructor)] (:params constructor))
+                             #{})]
+    (when *effects*
+      (swap! (:notes *effects*) update *current-routine* #(or % {})))
+    (with-retry-spans #(check-constructor* env class-name constructor))))
+
+(defn- check-constructor*
   [env class-name {:keys [name params require body ensure rescue] :as constructor}]
   (check-distinct-parameters! params "constructor" name)
   (check-old-and-retry! "constructor" name params require body ensure)
@@ -11671,12 +12277,24 @@
                                             (:functions ast))
                                   (java.util.HashMap.))
              *call-sites* (when (:call-sites? opts) (atom []))
-             *purity* (when (:call-sites? opts) (atom {}))]
+             *purity* (when (:call-sites? opts) (atom {}))
+             *effects* (when (:call-sites? opts)
+                         {:log (atom []) :notes (atom {})
+                          :described (java.util.IdentityHashMap.)
+                          :spawn? (atom false) :spans (atom 0) :dispatch (atom {})
+                          :comparator? (atom false)})]
      (cond-> (assoc (check-program ast opts)
                     :lambda-types @*inferred-lambda-types*
                     :extension-calls *extension-calls*
                     :refinement-sites *refinement-sites*)
-       *call-sites* (assoc :call-sites @*call-sites* :purity @*purity*)))))
+       *call-sites* (assoc :call-sites @*call-sites* :purity @*purity*
+                           :effects {:log @(:log *effects*)
+                                     :notes (assoc @(:notes *effects*) [:heap-comparators]
+                                                   (if @(:comparator? *effects*)
+                                                     {:changes #{"calls a comparator a Min_Heap was made with"}
+                                                      :outside #{"calls a comparator a Min_Heap was made with"}}
+                                                     {}))
+                                     :spawn? @(:spawn? *effects*)})))))
 
 (defn apply-inferred-lambda-types
   "AST with every `fn` literal named in LAMBDA-TYPES (type-check's

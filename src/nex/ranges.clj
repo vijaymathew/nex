@@ -292,7 +292,11 @@
     (let [n (into {} (remove (fn [[k _]] (or (= "dbg" (namespace k))
                                               (#{:value-str :text :has-parens} k))))
                   node)
-          n (update-vals n condition-key)]
+          n (update-vals n condition-key)
+          ;; a call's target, a name either way
+          n (if (and (= :call (:type n)) (= :identifier (:type (:target n))))
+              (assoc n :target (:name (:target n)))
+              n)]
       (cond
         (some? (bound-name node)) {:type :identifier :name (bound-name node)}
         (and (= :binary (:type n)) (#{">" ">="} (:operator n)))

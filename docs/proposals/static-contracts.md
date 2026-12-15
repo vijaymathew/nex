@@ -5,8 +5,8 @@ arguments (`src/nex/static_contracts.clj`), and the check with ranges, which
 uses the range evaluator (`src/nex/ranges.clj`) and facts that the type
 checker holds (`src/nex/typechecker.clj`). So is step 3: `nex verify` for
 calls (`src/nex/verify.clj`), with the extra facts proofs need, and the
-first part of step 4, value [known conditions](#known-conditions). This
-proposal covers the steps after them.
+first two parts of step 4, value and state [known
+conditions](#known-conditions). This proposal covers the steps after them.
 
 ## Summary
 
@@ -974,7 +974,25 @@ Each step can be merged on its own.
       stopped by a function that is not pure, 7 of them because it calls a
       method of `Regex`, a class in `lib/text`.
    2. *State conditions*, with the analysis of which routines change
-      nothing.
+      nothing. Done. While it checks the program, the type checker logs,
+      in order, each call, `create` and assignment to a field or a
+      top-level variable, with what it may do, and notes what each
+      routine's body does (`*effects*`). A loop and a block that can
+      `retry` are marked in the log, since their code may run again. A
+      state condition remembers where in the log it was learned; `nex
+      verify` settles which routines may change something and keeps the
+      condition at a call only if nothing between may. A method's
+      precondition is read on the call's target. Three things beyond the
+      design were needed: a routine that changes only collections it made
+      itself changes nothing a caller knows of; a `Min_Heap` made with a
+      comparator calls it on `insert` and `extract_min`; and collections,
+      `print` and `+` call `equals`, `hash`, `compare` and `to_string`
+      where no call shows, so a program in which one of these may change
+      something keeps no state conditions. Across `examples/` and `lib/`,
+      proved calls went from 333 to 389. Of the clauses still unknown, 26
+      are state conditions something may have changed, 14 of them because
+      `dijkstra` calls the cost function it is given; 560 are conditions
+      that nothing at the call shows.
    3. *Errors.* Decide, from what the first two find in `examples/`, whether
       a call that a known condition shows always fails becomes a compile
       error.

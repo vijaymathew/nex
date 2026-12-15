@@ -48,7 +48,8 @@
      :lambda-types (:lambda-types result)
      :refinement-sites (:refinement-sites result)
      :call-sites (:call-sites result)
-     :purity (:purity result)}))
+     :purity (:purity result)
+     :effects (:effects result)}))
 
 (defn- run-interpreted
   [source-id ast program-args skip-contracts?]
@@ -286,8 +287,9 @@
    call that breaks a precondition is not a type error;
    {:extra-source text} adds TEXT, Nex declarations, after the file's own
    (nex.check.compiled's wrapper functions); {:call-sites? true} also gives
-   :call-sites, the calls `nex verify` checks, and :purity, what it needs to
-   know which functions are pure (nex.typechecker/type-check)."
+   :call-sites, the calls `nex verify` checks, :purity, what it needs to
+   know which functions are pure, and :effects, what it needs to know where
+   something may change (nex.typechecker/type-check)."
   [file-path opts]
   (let [source-id (.getCanonicalPath (io/file file-path))
         source (cond-> (slurp source-id)
@@ -295,7 +297,7 @@
         ;; `console` and `program` (see nex.predeclared), declared before
         ;; the program's first statement.
         ast (predeclared/add (parser/ast source))
-        {:keys [module-ast lambda-types refinement-sites call-sites purity]} (type-check-ast! source-id ast opts)]
+        {:keys [module-ast lambda-types refinement-sites call-sites purity effects]} (type-check-ast! source-id ast opts)]
     ;; The interpreter loads interned files itself, so it gets the program's
     ;; own AST (with its lambdas' inferred types and refinement-site checks,
     ;; the latter found by value in the merged program the checker saw),
@@ -308,7 +310,8 @@
               (tc/apply-inferred-lambda-types lambda-types))
      :module-ast module-ast
      :call-sites call-sites
-     :purity purity}))
+     :purity purity
+     :effects effects}))
 
 (defn eval-file
   "Parse and evaluate a Nex file. opts: {:interpret? bool} to force the
