@@ -605,7 +605,14 @@
    or by Z3, is so, in words."
   [{:keys [reason arguments condition params model run]}]
   (let [read (filter #(contains? arguments %) (sc/names-read condition))
-        values (str/join "; " (map #(describe-argument % (get arguments %)) read))]
+        values (str/join "; " (map #(describe-argument % (get arguments %)) read))
+        ;; The values Z3 found that break it, and what a run with them did.
+        found (when (seq model)
+                (str "; Z3 finds it fails when " (model-text model)
+                     (if (= :failed (:result run))
+                       (str ", and " (failed-text run))
+                       (run-text run))))
+        base
     (case (:why reason)
       :unreached "this call is never reached"
       :never-holds (cond
@@ -640,14 +647,10 @@
       :no-effects "it was checked, but nex verify was not told what may change it"
       :not-shown (str "nothing here shows that " (or (source (:condition reason)) "it")
                       " holds; an `if` or a `require` that checks it would prove the call")
-      :too-wide (str (if (seq read) values "the values here are not enough to decide it")
-                     (when (seq model)
-                       (str "; Z3 finds it fails when " (model-text model)
-                            (if (= :failed (:result run))
-                              (str ", and " (failed-text run))
-                              (run-text run)))))
+      :too-wide (if (seq read) values "the values here are not enough to decide it")
       :z3 "proved by Z3"
-      nil)))
+      nil)]
+    (when base (str base found))))
 
 (defn- plural [n word] (str n " " word (when (not= 1 n) "s")))
 
@@ -674,6 +677,7 @@
       :division (str "`" text "` divides by a number other than 0"
                      (when (= "/" (:operator node)) ", and is not MIN / -1")
                      (phase-text phase))
+      :index (str "`" text "` is within the string" (phase-text phase))
       text)))
 
 (defn- line-of [node] (or (:dbg/line node) 0))

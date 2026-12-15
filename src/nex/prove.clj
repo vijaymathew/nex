@@ -17,6 +17,7 @@
      :invariant-kept     and again after each pass of its body
      :variant-bound      a loop's variant is not negative where a pass starts
      :variant-decreases  and is smaller where the next pass starts
+     :index     a position given to `char_at` or `substring` is in the string
 
    Each obligation is stated with only what is known *before* it runs: the
    precondition, the path condition, and what earlier code made true. Code
@@ -44,6 +45,13 @@
    - `result` starts as its type's default, `old e` is e's value when the
      routine starts.
 
+   A String is a Z3 string, and its `length`, `index_of`, `contains`,
+   `starts_with`, `ends_with`, `substring` and `char_at` are Z3's, which
+   count characters as Nex does. A Char is a string of one character, and
+   is ordered as Z3 orders strings, by code point; its code itself is never
+   translated, since Z3's characters stop at U+2FFFF (see
+   nex.smt/char-literal).
+
    A part of an expression that cannot be translated (a field, a feature
    call, a `Real`) is a value nothing is known of, when its sort is known;
    otherwise the expression is not translated. This only ever weakens what
@@ -55,7 +63,8 @@
 ;; ---------------------------------------------------------------------------
 ;; Terms
 
-(def ^:private default-value {:int "0" :bool "false" :str "\"\""})
+(def ^:private default-value
+  {:int "0" :bool "false" :str "\"\"" :char (smt/char-literal 0)})
 
 (defn- conj-all [parts]
   (let [parts (remove #(or (nil? %) (= "true" %)) parts)]
@@ -218,6 +227,37 @@
         (or result {:sort :void :term "true"}))
       {:opaque node})))
 
+(def ^:private string-features
+  #{"index_of" "contains" "starts_with" "ends_with" "char_at" "substring"})
+
+(defn- string-feature
+  "NODE, a call of a feature of the String S (translated), as Z3's: nil when
+   it is not one of those followed. `char_at` and `substring` raise for a
+   position outside the string: an obligation (:index)."
+  [ctx st {:keys [method args] :as node} s guard mode]
+  (let [as (mapv #(expression ctx st % guard mode) args)
+        bad (some #(when (or (nil? (:sort %)) (:opaque %)) %) as)
+        [a b] (map :term as)
+        t (:term s)
+        value (fn [sort term] (apply with-opaque {:sort sort :term term} s as))]
+    (do
+      (if bad
+        {:opaque (or (:opaque bad) node)}
+        (case [method (mapv :sort as)]
+          ["index_of" [:str]] (value :int (str "(str.indexof " t " " a " 0)"))
+          ["contains" [:str]] (value :bool (str "(str.contains " t " " a ")"))
+          ["starts_with" [:str]] (value :bool (str "(str.prefixof " a " " t ")"))
+          ["ends_with" [:str]] (value :bool (str "(str.suffixof " a " " t ")"))
+          ["char_at" [:int]]
+          (do (check! ctx mode guard (str "(and (<= 0 " a ") (< " a " (str.len " t ")))")
+                      {:kind :index :node node})
+              (value :char (str "(str.at " t " " a ")")))
+          ["substring" [:int :int]]
+          (do (check! ctx mode guard (str "(and (<= 0 " a ") (<= " a " " b ") (<= " b " (str.len " t ")))")
+                      {:kind :index :node node})
+              (value :str (str "(str.substr " t " " a " " b ")")))
+          {:opaque node})))))
+
 (defn- binary
   [ctx st {:keys [operator left right] :as node} guard mode]
   (case operator
@@ -242,8 +282,16 @@
             (let [eq (str "(= " lt " " rt ")")]
               {:sort :bool :term (if (= "=" operator) eq (negate eq))}))
           ("<" "<=" ">" ">=")
-          (when (= :int ls rs)
-            {:sort :bool :term (str "(" operator " " lt " " rt ")")})
+          (cond
+            (= :int ls rs)
+            {:sort :bool :term (str "(" operator " " lt " " rt ")")}
+            ;; Chars, by code point
+            (= :char ls rs)
+            {:sort :bool :term (case operator
+                                 "<" (str "(str.< " lt " " rt ")")
+                                 "<=" (str "(str.<= " lt " " rt ")")
+                                 ">" (str "(str.< " rt " " lt ")")
+                                 ">=" (str "(str.<= " rt " " lt ")"))})
           ("+" "-" "*")
           (cond
             (= :int ls rs)
@@ -282,6 +330,9 @@
       :string (if-let [lit (and (string? (:value node)) (smt/string-literal (:value node)))]
                 {:sort :str :term lit}
                 {:opaque node})
+      :char (if-let [lit (smt/char-literal (:value node))]
+              {:sort :char :term lit}
+              {:opaque node})
       :old (let [old-st (assoc st :store (:old st))]
              (expression ctx old-st (:expr node) guard mode))
       (:identifier :call)
@@ -294,7 +345,23 @@
           (if-let [term (get (:store st) name)]
             {:sort (get (:sorts st) name) :term term}
             (if (= :call (:type node)) (call ctx st node guard mode) {:opaque node}))
-          (if (= :call (:type node)) (call ctx st node guard mode) {:opaque node})))
+          (if-let [target (and (= :call (:type node)) (:target node))]
+            ;; The compiled code runs a call's target before its arguments,
+            ;; the interpreter after them: what the target's own checks
+            ;; showed is not assumed while the arguments are translated, so
+            ;; a proof holds in either order.
+            (let [assumes (:assumes ctx)
+                  before @assumes
+                  s (expression ctx st (if (string? target) {:type :identifier :name target} target)
+                                guard mode)
+                  shown (subvec @assumes (count before))]
+              (reset! assumes before)
+              (let [r (if (and (= :str (:sort s)) (string-features (:method node)))
+                        (string-feature ctx st node s guard mode)
+                        (call ctx st node guard mode))]
+                (swap! assumes into shown)
+                r))
+            (if (= :call (:type node)) (call ctx st node guard mode) {:opaque node}))))
       :unary (case (:operator node)
                "not" (let [e (bool-or-fresh ctx st (:expr node) guard mode)]
                        (with-opaque {:sort :bool :term (negate (:term e))} e))
@@ -597,7 +664,7 @@
      :facts (vec (mapcat (fn [p] (smt/range-facts (:name p) (:range p))) params))
      :params (mapv :name params)}))
 
-(def ^:private sort-name {:int "Int" :bool "Bool" :str "String"})
+(def ^:private sort-name {:int "Int" :bool "Bool" :str "String" :char "String"})
 
 (defn query
   "OBLIGATION of a routine whose obligations are PROVED (obligations), as a
@@ -614,6 +681,8 @@
                (str "(assert (int64 " (smt/symbol-for n) "))"))
              (for [[n sort] (sort-by key decls) :when (= :str sort)]
                (str "(assert " (smt/string-length-limit (smt/symbol-for n)) ")"))
+             (for [[n sort] (sort-by key decls) :when (= :char sort)]
+               (str "(assert (= (str.len " (smt/symbol-for n) ") 1))"))
              (for [f facts] (str "(assert " f ")"))
              (for [a assumes] (str "(assert " a ")"))
              [(str "(assert " guard ")")

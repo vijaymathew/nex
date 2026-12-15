@@ -10,7 +10,8 @@ conditions](#known-conditions), step 5, strings in ranges, the first part
 of step 6, Z3 as a second prover (`src/nex/smt.clj`, `src/nex/z3.clj`), and
 step 7, proving routines without loops (`src/nex/prove.clj`), the
 installers and `nex verify` getting Z3 (`src/nex/z3_install.clj`),
-step 8, loops, and step 9, running what Z3 finds (`src/nex/confirm.clj`).
+step 8, loops, step 9, running what Z3 finds (`src/nex/confirm.clj`), and
+the first part of step 10, strings in proofs.
 This
 proposal covers the steps after them.
 
@@ -682,7 +683,8 @@ parameters and locals, with `if`, loops, `assert`, calls and recursion.
 
 **Strings** never change, so a string is simply a value. Stage B covers `=`,
 `length`, emptiness and `char_at`. The meaning of `length` must match Nex's own
-for characters outside the basic set.
+for characters outside the basic set. (Done in step 10a, with `index_of`,
+`contains`, `starts_with`, `ends_with` and `substring` too: see the Plan.)
 
 **Arrays** add two questions. The first is indexes: `xs.get(i)` gets the
 obligation that `i` is in bounds. The second is statements about every element:
@@ -1048,8 +1050,8 @@ Each step can be merged on its own.
       not translated, since Nex orders them by UTF-16 units.
       `src/nex/z3.clj` finds Z3 (`NEX_Z3`, then `~/.nex/z3/bin`, then the
       `PATH`), and asks every obligation the ranges leave unknown in one
-      run of Z3, each between `push` and `pop`, with a limit on Z3's work
-      (`rlimit`) and its random seed fixed. `unsat` proves the call; for
+      run of Z3, each from a `(reset)` (step 10a: first between `push` and
+      `pop`), with a limit on Z3's work (`rlimit`) and its random seed fixed. `unsat` proves the call; for
       `sat`, the values Z3 gives are shown in the reason, and step 9 runs
       them to confirm a failure. A clause that names a field of the
       callee, or anything but its parameters, is not read with the
@@ -1167,8 +1169,54 @@ Each step can be merged on its own.
    not use it, as it is a call of another function), 6 do not finish, and
    for 383 nothing is run: 257 of these are asserts in `main` functions that
    use `console`, which `nex check` does not run either.
-10. **Stage B:** strings, then array indexes, then `all` and `any` with pure
-    functions, then `across ... after`.
+10. **Stage B,** in four parts:
+
+    1. **Strings in proofs.** *Done.* In a routine's body and in a call's
+       precondition, a String's `index_of`, `contains`, `starts_with`,
+       `ends_with`, `substring` and `char_at` are Z3's, which count
+       characters as Nex does: `"a😀b".index_of("b")` is 2 in both.
+       `char_at` and `substring` raise for a position outside the string,
+       so each call of one is an obligation, a new kind, `:index`; a run
+       confirms it when it raises `Index_Out_Of_Bounds` at that call.
+       A `Char` is a string of one character in Z3. Nex orders `Char`s by
+       code point, as Z3 orders strings, so `<` and its kin are Z3's too.
+       Z3's characters stop at U+2FFFF, though Nex's go to U+10FFFF; a
+       `Char`'s code is never translated, and a literal is only translated
+       up to U+2F000, which leaves room above every literal for the
+       characters Z3 lacks, in the same order. So a proof holds for text
+       with any characters; the tests run every proof on strings that hold
+       U+30000. A `Char` parameter, local or result is followed; `result`
+       starts as the character with code 0.
+
+       Three things found on the way changed what was there before:
+
+       - **The two backends run a call's parts in a different order:** the
+         compiled code runs the target before the arguments, the
+         interpreter after them. So a proof no longer lets the checks in a
+         call's target show what its arguments need, or the other way
+         round. That a target is now followed at all also brings the
+         overflow checks in it into the proof.
+       - **Z3 now answers each query from a `(reset)`, not inside a
+         `push`.** After a push, Z3 uses its incremental solver, which
+         gave up on a String query after 33 seconds that it answers in
+         0.02 from a reset. Across the examples this also proves more
+         that has nothing to do with strings: 240 overflow checks instead
+         of 160, 67 postconditions instead of 57.
+       - **A query over a String's features has a work limit of 1 million,
+         not 5.** Z3's string solver spends from 10 to 110 seconds on 5
+         million units for a query it cannot decide, while every string
+         query it decided in the tests needed under 1.4 million. Of 318
+         such queries, the smaller limit kept every proof and lost one set
+         of failing values, and cut the time from 320 seconds to 60.
+
+       Across `examples/` and `lib/`, 132 obligations of `char_at` and
+       `substring` are proved and 64 are not; `nex verify` takes 103
+       seconds, as before. What the examples need most next is arrays: of
+       the routines `nex verify` does not follow at all, 142 take one.
+    2. **Array indexes:** `get`, `put` and `length`, and what a call may
+       change.
+    3. **`all` and `any`** with pure functions.
+    4. **`across ... after`.**
 
 After step 10, look at what is still unknown in real programs before designing
 stage C.

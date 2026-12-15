@@ -21,6 +21,20 @@
   "Z3's work limit for each query."
   5000000)
 
+(def string-rlimit
+  "Z3's work limit for a query that uses a String feature beyond its
+   length. Z3's string solver can take tens of seconds over a limit as
+   large as rlimit for a query it cannot decide, while those it decides
+   have needed well under this."
+  1000000)
+
+(defn- query-rlimit
+  "The work limit for the query with SCRIPT."
+  [script]
+  (if (re-find #"\(str\.(indexof|substr|at|contains|prefixof|suffixof) " script)
+    string-rlimit
+    rlimit))
+
 (def ^:private batch-seconds
   "How long a whole batch may run before Z3 is stopped."
   300)
@@ -150,23 +164,28 @@
 
 (defn batch-script
   "The SMT-LIB for QUERIES (nex.smt/query), each asked on its own after a
-   marker, with the values of the names it reads asked for after it."
+   marker, with the values of the names it reads asked for after it.
+
+   Each query starts from a `(reset)`, not inside a `push`: after a push,
+   Z3 uses its incremental solver, which can give up after many seconds on
+   a String query that it answers at once from a reset. Each sets its own
+   work limit (query-rlimit)."
   [queries]
   (str/join
    "\n"
    (concat
-    [smt/preamble]
     (for [[i {:keys [script names]}] (map-indexed vector queries)]
       (str/join
        "\n"
        (concat
-        ["(push 1)"
+        ["(reset)"
+         (str "(set-option :rlimit " (query-rlimit script) ")")
+         smt/preamble
          script
          (str "(echo \"" (marker i) "\")")
          "(check-sat)"]
         (when (seq names)
-          [(str "(get-value (" (str/join " " (map smt/symbol-for names)) "))")])
-        ["(pop 1)"])))
+          [(str "(get-value (" (str/join " " (map smt/symbol-for names)) "))")]))))
     ["(exit)"])))
 
 (defn read-answers

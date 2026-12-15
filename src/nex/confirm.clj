@@ -46,12 +46,17 @@
 
 (defn- argument
   "The value of a parameter of KIND, V being Z3's (nil when it gave none:
-   any value does then), as nex.check.gen renders it."
+   any value does then), as nex.check.gen renders it; nil for one it
+   cannot render, as a Char outside the Basic Multilingual Plane."
   [kind v]
   (case kind
     :int {:t :int :v (long (if (integer? v) v 0))}
     :bool {:t :bool :v (boolean v)}
     :str {:t :str :v (if (string? v) v "")}
+    :char (let [cp (if (and (string? v) (= 1 (.codePointCount ^String v 0 (count v))))
+                     (.codePointAt ^String v 0)
+                     (int \a))]
+            (when (<= cp 0xFFFF) {:t :char :v (char cp)}))
     nil))
 
 (defn- chain [^Throwable t]
@@ -144,6 +149,11 @@
      (and (= :fail (:status outcome))
           (case kind
             :overflow (and (= "Arithmetic_Overflow" (:class outcome)) (same-node? node operation))
+            ;; `char_at` or `substring` given a position outside the string:
+            ;; the innermost call in the text the failure passed through
+            :index (and (= "Index_Out_Of_Bounds" (:class outcome))
+                        (same-node? node (:node (first (filter #(and (= :call (:what %)) (:dbg/line (:node %)))
+                                                               notes)))))
             :division (and (#{"Division_by_Zero" "Arithmetic_Overflow"} (:class outcome))
                            (same-node? node operation))
             :ensure (clause? "Postcondition")

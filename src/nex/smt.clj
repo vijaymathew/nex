@@ -18,9 +18,14 @@
    - `/` rounds toward zero in Nex, not in SMT-LIB, and `%` takes the sign
      of what is divided. Both raise for a zero divisor, and `/` for
      `MIN / -1`.
-   - A String's `length` counts characters, as Z3's `str.len` does. Z3's
-     characters go up to U+2FFFF; a literal with a larger one is not
-     translated.
+   - A String's `length` counts characters, as Z3's `str.len` does, and so
+     do its `index_of`, `substring` and `char_at`, which are Z3's too, as
+     are `contains`, `starts_with` and `ends_with`. `char_at` and
+     `substring` raise for a position outside the string. Z3's characters
+     go up to U+2FFFF; a literal with a larger one is not translated.
+   - A Char is a String of one character, ordered by code point, as Nex
+     orders Chars and Z3 strings; its code is never translated (see
+     char-literal).
    - A part of a condition this cannot translate (a feature call, a name
      whose type it does not know, a `Real`) is never guessed at: a fact
      with one is left out, which only weakens the query, and a condition to
@@ -79,6 +84,21 @@
                            cps))
            "\""))))
 
+(def ^:private max-char-literal
+  "The largest Char literal translated. A Char is a String of one character
+   in Z3, compared as Z3 compares strings, by code point; Z3's characters end
+   at U+2FFFF, but Nex's at U+10FFFF. A proof stays true for text with larger
+   characters as long as there is room above every literal for them, in the
+   same order: this leaves 4095 places."
+  0x2F000)
+
+(defn char-literal
+  "The Char with code point CP as a one-character SMT-LIB string, or nil
+   when it is too large to translate (max-char-literal)."
+  [cp]
+  (when (and (integer? cp) (<= 0 cp max-char-literal))
+    (string-literal (String. (Character/toChars (int cp))))))
+
 (defn- conj-all
   "The conjunction of the terms in PARTS, leaving out nil (true)."
   [parts]
@@ -125,10 +145,19 @@
 
           ("<" "<=" ">" ">=")
           ;; Strings are ordered by Java's UTF-16 units in Nex, which Z3
-          ;; does not follow.
-          (when (= :int ls rs)
+          ;; does not follow; Chars by code point, which it does.
+          (cond
+            (= :int ls rs)
             (t :bool (str "(" (comparison-ops operator) " " lt " " rt ")")
-               (conj-all [(:safe l) (:safe r)])))
+               (conj-all [(:safe l) (:safe r)]))
+            (= :char ls rs)
+            (t :bool (case operator
+                       "<" (str "(str.< " lt " " rt ")")
+                       "<=" (str "(str.<= " lt " " rt ")")
+                       ">" (str "(str.< " rt " " lt ")")
+                       ">=" (str "(str.<= " rt " " lt ")"))
+               (conj-all [(:safe l) (:safe r)]))
+            :else nil)
 
           ("+" "-" "*")
           (cond
@@ -147,6 +176,25 @@
                             (str "(not (= " rt " 0))")
                             (when (= "/" operator) (str "(int64 " term ")"))]))))
           nil)))))
+
+(defn- translate-string-feature
+  "NODE, a call of a feature of the String S (translated) with ARGS
+   (translated), or nil when it is not one followed."
+  [{:keys [method]} s args]
+  (let [[a b] (map :term args)
+        st (:term s)
+        safe (conj-all (cons (:safe s) (map :safe args)))]
+    (case [method (mapv :sort args)]
+      ["index_of" [:str]] (t :int (str "(str.indexof " st " " a " 0)") safe)
+      ["contains" [:str]] (t :bool (str "(str.contains " st " " a ")") safe)
+      ["starts_with" [:str]] (t :bool (str "(str.prefixof " a " " st ")") safe)
+      ["ends_with" [:str]] (t :bool (str "(str.suffixof " a " " st ")") safe)
+      ["char_at" [:int]] (t :char (str "(str.at " st " " a ")")
+                            (conj-all [safe (str "(<= 0 " a ")") (str "(< " a " (str.len " st "))")]))
+      ["substring" [:int :int]] (t :str (str "(str.substr " st " " a " (- " b " " a "))")
+                                   (conj-all [safe (str "(<= 0 " a ")") (str "(<= " a " " b ")")
+                                              (str "(<= " b " (str.len " st "))")]))
+      nil)))
 
 (defn translate
   "NODE, a Nex expression, as {:sort :term :safe} (see t), or nil when it
@@ -169,14 +217,21 @@
       :string (let [v (:value node)]
                 (when-let [lit (and (string? v) (string-literal v))]
                   (t :str lit nil)))
+      :char (when-let [lit (char-literal (:value node))]
+              (t :char lit nil))
       (:identifier :call)
       (if-let [target (ranges/length-target node)]
         (let [s (translate ctx target)]
           (when (= :str (:sort s))
             (t :int (str "(str.len " (:term s) ")") (:safe s))))
-        (let [name (ranges/bound-name node)]
+        (if-let [name (ranges/bound-name node)]
           (when-let [sort (get (:sorts ctx) name)]
-            (t sort (symbol-for name) nil))))
+            (t sort (symbol-for name) nil))
+          (when-let [target (and (= :call (:type node)) (:target node))]
+            (let [s (translate ctx (if (string? target) {:type :identifier :name target} target))
+                  args (map #(translate ctx %) (:args node))]
+              (when (and (= :str (:sort s)) (every? some? args))
+                (translate-string-feature node s args))))))
       :unary (let [e (translate ctx (:expr node))]
                (case (:operator node)
                  "not" (when (= :bool (:sort e))

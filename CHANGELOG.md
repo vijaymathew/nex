@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **`nex verify` proves code over strings and characters.** A String's
+  `index_of`, `contains`, `starts_with`, `ends_with`, `substring` and
+  `char_at` are followed in a routine's body and in a call's precondition,
+  counting characters as Nex does. Each `char_at` and `substring` is
+  checked to be within its string, and a run confirms one that is not.
+  Routines with `Char` parameters are proved, and `Char`s compare by code.
+  The parts of a call are proved without relying on each other, since the
+  compiled code and the interpreter run them in a different order. Z3 now
+  answers each question afresh, which proves more overall (240 overflow
+  checks in the examples instead of 160), and a question about a String's
+  features has a smaller limit on Z3's work, since one Z3 cannot answer
+  could take over a minute.
 - **`nex verify` runs what Z3 finds.** When Z3 finds values that break an
   obligation of a routine, or a call's precondition, the free function it
   is in is run with them, as `nex check --interpret` runs a call; the

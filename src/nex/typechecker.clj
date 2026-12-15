@@ -3642,6 +3642,14 @@
       "String" :str
       nil)))
 
+(defn- prove-kind
+  "The kind of value nex.prove follows a value of type T as: type-kind's,
+   or :char for a Char."
+  [env t]
+  (or (type-kind env t)
+      (when (and (or (string? t) (map? t)) (= "Char" (expand-type-aliases env t)))
+        :char)))
+
 (defn- fact-kind
   "The kind of range NAME can have facts of, as ENV sees it: :int for an
    Integer local or parameter, :bool for a Boolean one, :str for a String
@@ -8499,7 +8507,7 @@
                  (when *expression-types* (record-let-type! env stmt))
                  (when (and *routine-locals* (string? (:name stmt)))
                    (swap! *routine-locals* update (:name stmt) (fnil conj #{})
-                          (type-kind env (env-lookup-var env (:name stmt)))))
+                          (prove-kind env (env-lookup-var env (:name stmt)))))
                  r)
           ;; A bare-statement call is the one place a Void-returning call is
           ;; legitimate — its result is discarded, not used as a value — so
@@ -9146,7 +9154,7 @@
    file being verified rather than one it interns."
   [env class-name method locals]
   (when-not (:declaration-only? method)
-    (let [kind-of #(when (some? %) (type-kind env %))]
+    (let [kind-of #(when (some? %) (prove-kind env %))]
       (swap! *routines* conj
              {:name (or (:function-name method) (:name method))
               :class class-name
@@ -9156,7 +9164,8 @@
                               (let [k (kind-of type)]
                                 {:name name
                                  :kind k
-                                 :range (when k (or (refinement-range env type k) (ranges/any-of k)))}))
+                                 :range (when (#{:int :bool :str} k)
+                                          (or (refinement-range env type k) (ranges/any-of k)))}))
                             (:params method))
               :result (kind-of (:return-type method))
               :require (:require method)

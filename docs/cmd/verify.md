@@ -159,7 +159,9 @@ practice, when something that rules them out is not known at the call. So
 variable; the copy Nex installs, in `~/.nex/z3/bin`; `z3` on the `PATH`.
 Without it, only the values and conditions are used, and the report says
 so. Each question has a limit on Z3's count of its own work, not on time,
-so that a slow machine gets the same answers as a fast one.
+so that a slow machine gets the same answers as a fast one. The limit is
+smaller for a question about a `String`'s features beyond its length:
+Z3 can spend a minute on one it cannot answer.
 
 ### Where Z3 comes from
 
@@ -195,7 +197,8 @@ contract, for every input its precondition allows. Each of these is an
 *obligation*:
 
 - each operation that may raise: an `Integer` result that does not fit in
-  64 bits, a division by 0, and `MIN / -1`;
+  64 bits, a division by 0, `MIN / -1`, and a position given to `char_at`
+  or `substring` that is outside the string;
 - each `assert`;
 - each clause of the `ensure`, where the body ends. A postcondition that
   overflows fails too, though `result` is right.
@@ -224,13 +227,34 @@ judged the same way: the proof says the result is right *if* the routine
 returns, not that it does.
 
 A routine is proved when each of its parameters is an `Integer`, a
-`Boolean` or a `String`, and it has no `rescue`. What `nex verify` does not
-follow yet is reported instead of guessed at:
+`Boolean`, a `String` or a `Char`, and it has no `rescue`. What `nex
+verify` does not follow yet is reported instead of guessed at:
 
-- a value read from an object, a feature call other than a string's
-  `length`, or a `Real`: the reason names it;
+- a value read from an object, a `Real`, or a feature call other than
+  these of a `String`: `length`, `index_of`, `contains`, `starts_with`,
+  `ends_with`, `substring` and `char_at`. The reason names it;
 - a block with a `rescue`: what it asks is not checked, and what it
   assigns is not known after it.
+
+`length`, `index_of`, `substring` and `char_at` count characters, as Nex
+does, even one such as 😀 that Java holds as two. `Char`s are compared by
+their code, as Nex compares them.
+
+```nex
+function first_word(text: String): String
+  require
+    has_space: text.contains(" ")
+  do
+    result := text.substring(0, text.index_of(" "))
+  ensure
+    shorter: result.length < text.length
+    prefix: text.starts_with(result)
+  end
+```
+
+Here the call of `substring` is proved to be within `text`, and both
+postconditions hold. Without `has_space`, `index_of` may give -1, and
+`nex verify` runs `first_word("")`, which raises.
 
 Every proof is checked by the tests against running the routine for each
 input in small ranges.
