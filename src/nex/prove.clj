@@ -17,7 +17,8 @@
      :invariant-kept     and again after each pass of its body
      :variant-bound      a loop's variant is not negative where a pass starts
      :variant-decreases  and is smaller where the next pass starts
-     :index     a position given to `char_at` or `substring` is in the string
+     :index     a position given to `char_at` or `substring` is in the string,
+                or to an array's `get`, `set`, `add_at` or `remove` in the array
 
    Each obligation is stated with only what is known *before* it runs: the
    precondition, the path condition, and what earlier code made true. Code
@@ -52,6 +53,10 @@
    translated, since Z3's characters stop at U+2FFFF (see
    nex.smt/char-literal).
 
+   An array of Integers, Booleans, Strings or Chars is followed too: see
+   Arrays below. A call that may change an array, as nex.verify's effects
+   tell, makes what every array holds unknown.
+
    A part of an expression that cannot be translated (a field, a feature
    call, a `Real`) is a value nothing is known of, when its sort is known;
    otherwise the expression is not translated. This only ever weakens what
@@ -65,6 +70,37 @@
 
 (def ^:private default-value
   {:int "0" :bool "false" :str "\"\"" :char (smt/char-literal 0)})
+
+(def ^:private max-length
+  "The most elements an array can hold: Java's limit."
+  "2147483647")
+
+(defn- array-kind
+  "K, when SORT is [:array k], an array of values of kind k."
+  [sort]
+  (when (and (vector? sort) (= :array (first sort))) (second sort)))
+
+(defn- sort-name
+  "SORT as Z3's: an array is a reference, an Int; what the arrays of
+   element kind k hold, [:elems k], maps each to its contents, [:contents
+   k], a map from position to element; :lengths maps each to its length."
+  [sort]
+  (if (vector? sort)
+    (case (first sort)
+      :array "Int"
+      :contents (str "(Array Int " (sort-name (second sort)) ")")
+      :elems (str "(Array Int (Array Int " (sort-name (second sort)) "))"))
+    ({:int "Int" :bool "Bool" :str "String" :char "String" :lengths "(Array Int Int)"} sort)))
+
+(defn- value-facts
+  "What holds of every value TERM of kind KIND: an Integer fits in 64 bits,
+   a String in Java's limit, a Char is one character."
+  [kind term]
+  (case kind
+    :int [(str "(int64 " term ")")]
+    :str [(smt/string-length-limit term)]
+    :char [(str "(= (str.len " term ") 1)")]
+    []))
 
 (defn- conj-all [parts]
   (let [parts (remove #(or (nil? %) (= "true" %)) parts)]
@@ -94,8 +130,12 @@
 ;; CTX holds what the whole routine shares, in atoms: :decls {symbol sort}
 ;; for the fresh values; :assumes, what holds, each term already guarded by
 ;; the path condition it holds on; :obligations; :unfollowed, the statements
-;; not followed; :fresh, a counter. And, fixed: :contracts, {function name
-;; routine} of the free functions whose contracts calls may use.
+;; not followed; :fresh, a counter; :heap, what the arrays hold (see Arrays);
+;; :refs, {k [term]}, every array of kind k known so far. And, fixed:
+;; :contracts, {function name routine} of the free functions whose contracts
+;; calls may use; :changes?, whether a call node may change something;
+;; :chaotic, true when nothing an array holds can be known at any point
+;; (see obligations).
 ;;
 ;; A state ST is {:store {name term} :sorts {name sort} :path term}; a store
 ;; holds only the variables followed.
@@ -104,12 +144,17 @@
   "A new value of SORT nothing is known of, but what ORIGIN says: where it
    came from, {:opaque node}, {:unfollowed statement}, {:call name},
    {:loop node :name n :invariant? b}, the value of n after some passes of
-   a loop, or {:element name}, an element an `across` gives."
+   a loop, {:element name}, an element an `across` gives, or {:changed
+   node}, what the arrays hold after NODE may have changed them. With no
+   ORIGIN, a value that hides nothing: a new array."
   [ctx sort origin]
-  (let [n (str "nex#" (swap! (:fresh ctx) inc))]
+  (let [n (str "nex#" (swap! (:fresh ctx) inc))
+        sym (smt/symbol-for n)]
     (swap! (:decls ctx) assoc n sort)
-    (swap! (:origins ctx) assoc (smt/symbol-for n) origin)
-    {:sort sort :term (smt/symbol-for n)}))
+    (when origin (swap! (:origins ctx) assoc sym origin))
+    (when-let [k (array-kind sort)]
+      (swap! (:refs ctx) update k (fnil conj []) sym))
+    {:sort sort :term sym}))
 
 (defn- origins-in
   "Where the fresh values TERM reads came from (fresh!), in the order they
@@ -133,10 +178,12 @@
   "{symbol {:name n :at at}} for each value in TERM that is a loop's
    variable (havoc), so that Z3 can be asked what it is."
   [ctx term]
-  (let [origins @(:origins ctx)]
+  (let [origins @(:origins ctx)
+        decls @(:decls ctx)]
     (into {} (keep (fn [sym]
                      (let [o (get origins sym)]
-                       (when (:loop o)
+                       (when (and (:loop o)
+                                  (#{:int :bool :str :char} (get decls (subs sym 1 (dec (count sym))))))
                          [(subs sym 1 (dec (count sym))) (select-keys o [:name :at])]))))
           (distinct (re-seq #"\|nex#\d+\|" term)))))
 
@@ -179,9 +226,247 @@
     (assume! ctx guard goal)))
 
 ;; ---------------------------------------------------------------------------
-;; Expressions
+;; Arrays
+;;
+;; An array is a reference: an Int that says which array it is, so that two
+;; names may name one array. What the arrays of element kind k hold is a
+;; variable of the state, named "#elems:k", a map from each array to its
+;; contents, a map from position to element; their lengths are another,
+;; "#length:k". These "heap" variables are in a state's :store with the
+;; others, so that `if`, loops and `old` treat them as they treat the
+;; others. Changing an array gives them new values, so a change made
+;; through one name is seen through every other. A new array is a new
+;; reference, unlike every array known so far: it did not exist before.
+;;
+;; While an expression is translated, the heap variables are in the
+;; context's :heap atom: the order of what an expression changes is the
+;; program's, left to right, but for a call's target and arguments, whose
+;; order the backends differ on (call-with-target). A statement takes them
+;; from its state and puts them back (with-heap).
+;;
+;; A call that may change something (:changes?) makes what every array
+;; holds unknown; one that changes nothing does not, nor does `get`.
 
 (declare expression)
+
+(defn- with-opaque [result & parts]
+  (if-let [o (some :opaque parts)] (assoc result :opaque o) result))
+
+(defn- elems-name [k] (str "#elems:" (name k)))
+(defn- length-name [k] (str "#length:" (name k)))
+
+(defn heap-name?
+  "Whether NAME is one of the heap variables, not a variable of the
+   program."
+  [name]
+  (and (string? name) (str/starts-with? name "#")))
+
+(defn- heap-sort [name]
+  (if (str/starts-with? name "#elems:") [:elems (keyword (subs name 7))] :lengths))
+
+(defn- heap-of
+  "The heap variables of state ST, {name term}."
+  [st]
+  (into {} (filter (comp heap-name? key)) (:store st)))
+
+(defn- with-heap
+  "Run F, with the context's heap ST's: [what it returns, ST with the heap
+   it left]."
+  [ctx st f]
+  (reset! (:heap ctx) (heap-of st))
+  (let [v (f)]
+    [v (update st :store merge @(:heap ctx))]))
+
+(defn- in-state
+  "Run F with the context's heap ST's: for a condition, which changes no
+   array (a routine where one may is :chaotic)."
+  [ctx st f]
+  (reset! (:heap ctx) (heap-of st))
+  (f))
+
+(declare writes?)
+
+(defn- changes?
+  "Whether the call or `create` NODE may change something, an array
+   among them. What a `fn` literal does is the routine's it is written in,
+   not the call's it is given to, though the call may run it: so a call
+   with one that may change an array may too."
+  [ctx node]
+  (or ((or (:changes? ctx) (constantly true)) node)
+      (boolean (some #(and (map? %) (= :anonymous-function (:type %))
+                           (writes? ctx (dissoc % :type) false))
+                     (:args node)))))
+
+(defn- fresh-heap!
+  "Forget what every array holds and how long it is: NODE may have changed
+   them."
+  [ctx node]
+  (doseq [n (keys @(:heap ctx))]
+    (swap! (:heap ctx) assoc n (:term (fresh! ctx (heap-sort n) {:changed node})))))
+
+(defn- followed?
+  "Whether arrays of element kind K are followed in this routine."
+  [ctx k]
+  (contains? @(:heap ctx) (elems-name k)))
+
+(def ^:private array-writers
+  "The features that change an array."
+  #{"set" "add" "add_at" "remove"})
+
+(def ^:private array-makers
+  "The features that make a new array."
+  #{"reverse" "clone" "take" "drop" "concat" "sort" "slice" "take_last" "drop_last"})
+
+(defn- writes?
+  "Whether running NODES (expressions or statements) may change what an
+   array holds, or, with MAKES?, make a new one: as far as can be told
+   before they are translated, erring towards yes. A `fn` literal's body
+   runs only when it is called."
+  [ctx nodes makes?]
+  (letfn [(walk [n]
+            (cond
+              (map? n) (case (:type n)
+                         :anonymous-function false
+                         :array-literal (or makes? (boolean (some walk (:elements n))))
+                         :create (or makes? (changes? ctx n) (boolean (some walk (:args n))))
+                         :call (or (contains? array-writers (:method n))
+                                   (and makes? (contains? array-makers (:method n)))
+                                   (and (not (contains? array-makers (:method n))) (changes? ctx n))
+                                   (boolean (some walk (vals n))))
+                         (boolean (some walk (vals n))))
+              (sequential? n) (boolean (some walk n))
+              :else false))]
+    (walk nodes)))
+
+(defn- length-of
+  "The length of the array R, of element kind K, as NODE reads it where
+   GUARD holds: only there is the heap one the program reaches, so only
+   there is the length one an array can have."
+  [ctx k r node guard]
+  (let [t (if (:chaotic ctx)
+            (:term (fresh! ctx :int {:opaque node}))
+            (str "(select " (get @(:heap ctx) (length-name k)) " " r ")"))]
+    (assume! ctx guard (str "(<= 0 " t " " max-length ")"))
+    t))
+
+(defn- contents-of
+  "What the array R, of element kind K, holds, as NODE reads it."
+  [ctx k r node]
+  (if (:chaotic ctx)
+    (:term (fresh! ctx [:contents k] {:opaque node}))
+    (str "(select " (get @(:heap ctx) (elems-name k)) " " r ")")))
+
+(defn- write!
+  "The array R, of element kind K, now holds CONTENTS, and is LEN long
+   (either nil: as before)."
+  [ctx k r contents len]
+  (when-not (:chaotic ctx)
+    (when contents
+      (swap! (:heap ctx) update (elems-name k) #(str "(store " % " " r " " contents ")")))
+    (when len
+      (swap! (:heap ctx) update (length-name k) #(str "(store " % " " r " " len ")")))))
+
+(defn- allocate!
+  "A new array of element kind K, LEN long, holding CONTENTS."
+  [ctx k len contents]
+  (let [others (get @(:refs ctx) k)
+        r (:term (fresh! ctx [:array k] nil))]
+    (doseq [o others]
+      (assume! ctx "true" (str "(not (= " r " " o "))")))
+    (write! ctx k r contents len)
+    {:sort [:array k] :term r}))
+
+(defn- empty-contents [k]
+  (str "((as const (Array Int " (sort-name k) ")) " (default-value k) ")"))
+
+(defn- shifted
+  "The contents whose element at each position j is ELEMENT's (a term over
+   |#j|)."
+  [element]
+  (str "(lambda ((|#j| Int)) " element ")"))
+
+(defn- array-literal
+  "NODE, `[a, b, ...]`, a new array, of element kind KIND when it is `[]`."
+  [ctx st node guard mode kind]
+  (let [es (mapv #(expression ctx st % guard mode) (:elements node))
+        k (or kind (some #(when (#{:int :bool :str :char} (:sort %)) (:sort %)) es))]
+    (if (and k (followed? ctx k) (every? #(or (nil? (:sort %)) (= k (:sort %))) es))
+      (let [terms (mapv #(if (= k (:sort %)) (:term %) (:term (fresh! ctx k {:opaque node}))) es)]
+        (apply with-opaque
+               (allocate! ctx k (str (count terms))
+                          (reduce (fn [c [i t]] (str "(store " c " " i " " t ")"))
+                                  (empty-contents k) (map-indexed vector terms)))
+               es))
+      {:opaque node})))
+
+(defn- empty-array? [node]
+  (and (map? node) (= :array-literal (:type node)) (empty? (:elements node))))
+
+(defn- array-feature
+  "NODE, a call of a feature of the array S (translated), of element kind
+   K, with its arguments translated to AS, as Z3's: nil when it is not one
+   of those followed. A position outside the array raises: an obligation
+   (:index)."
+  [ctx {:keys [method] :as node} s k as guard mode]
+  (let [r (:term s)
+        term-of (fn [i sort]
+                  (let [e (get as i)]
+                    (if (and (= sort (:sort e)) (:term e))
+                      (:term e)
+                      (:term (fresh! ctx sort {:opaque (or (:opaque e) (get (:args node) i))})))))
+        value (fn [sort term] (apply with-opaque {:sort sort :term term} s as))
+        void {:sort :void :term "true"}
+        n (delay (length-of ctx k r node guard))
+        c (delay (contents-of ctx k r node))
+        within (fn [goal] (check! ctx mode guard goal {:kind :index :node node :in :array}))
+        clamp (fn [a] (str "(ite (<= " a " 0) 0 (ite (>= " a " " @n ") " @n " " a "))"))]
+    (case [method (count as)]
+      ["length" 0] (value :int @n)
+      ["is_empty" 0] (value :bool (str "(= " @n " 0)"))
+      ["get" 1] (let [i (term-of 0 :int)]
+                  (within (str "(and (<= 0 " i ") (< " i " " @n "))"))
+                  (let [v (str "(select " @c " " i ")")]
+                    ;; only where the read runs: a value stored on another
+                    ;; path may not be one
+                    (doseq [f (value-facts k v)] (assume! ctx guard f))
+                    (value k v)))
+      ["set" 2] (let [i (term-of 0 :int) v (term-of 1 k)]
+                  (within (str "(and (<= 0 " i ") (< " i " " @n "))"))
+                  (write! ctx k r (str "(store " @c " " i " " v ")") nil)
+                  void)
+      ["add" 1] (let [v (term-of 0 k)]
+                  (write! ctx k r (str "(store " @c " " @n " " v ")") (str "(+ " @n " 1)"))
+                  void)
+      ["add_at" 2] (let [i (term-of 0 :int) v (term-of 1 k)]
+                     (within (str "(and (<= 0 " i ") (<= " i " " @n "))"))
+                     (write! ctx k r (shifted (str "(ite (< |#j| " i ") (select " @c " |#j|) (ite (= |#j| " i ") "
+                                                   v " (select " @c " (- |#j| 1))))"))
+                             (str "(+ " @n " 1)"))
+                     void)
+      ["remove" 1] (let [i (term-of 0 :int)]
+                     (within (str "(and (<= 0 " i ") (< " i " " @n "))"))
+                     (write! ctx k r (shifted (str "(ite (< |#j| " i ") (select " @c " |#j|) (select " @c " (+ |#j| 1)))"))
+                             (str "(- " @n " 1)"))
+                     void)
+      ["reverse" 0] (value [:array k] (:term (allocate! ctx k @n (shifted (str "(select " @c " (- (- " @n " 1) |#j|))")))))
+      ["clone" 0] (value [:array k] (:term (allocate! ctx k @n @c)))
+      ["sort" 0] (value [:array k] (:term (allocate! ctx k @n (:term (fresh! ctx [:contents k] nil)))))
+      ["take" 1] (let [a (term-of 0 :int)]
+                   (value [:array k] (:term (allocate! ctx k (clamp a) @c))))
+      ["drop" 1] (let [a (term-of 0 :int) m (clamp a)]
+                   (value [:array k] (:term (allocate! ctx k (str "(- " @n " " m ")")
+                                                       (shifted (str "(select " @c " (+ |#j| " m "))"))))))
+      ["concat" 1] (when (= [:array k] (:sort (first as)))
+                     (let [r2 (:term (first as))
+                           n2 (length-of ctx k r2 node guard)
+                           c2 (contents-of ctx k r2 node)]
+                       (value [:array k] (:term (allocate! ctx k (str "(+ " @n " " n2 ")")
+                                                           (shifted (str "(ite (< |#j| " @n ") (select " @c " |#j|) (select "
+                                                                         c2 " (- |#j| " @n ")))")))))))
+      nil)))
+
+;; ---------------------------------------------------------------------------
+;; Expressions
 
 (defn- bool-or-fresh
   "NODE translated as a Boolean, or else a fresh Boolean (with :opaque, the
@@ -192,40 +477,60 @@
       e
       (assoc (fresh! ctx :bool {:opaque (or (:opaque e) node)}) :opaque (or (:opaque e) node)))))
 
-(defn- with-opaque [result & parts]
-  (if-let [o (some :opaque parts)] (assoc result :opaque o) result))
-
 (defn- call-contract
-  "Assume, where GUARD holds and the call of ROUTINE with argument terms
-   ARGS runs, its precondition and postcondition, its result being RESULT
-   (a term, or nil)."
-  [ctx routine args result guard]
+  "Assume, where GUARD holds and the call NODE of ROUTINE with argument
+   terms ARGS runs, its precondition and postcondition, its result being
+   RESULT (a term, or nil). The precondition is of the arrays as they are
+   before the call; the postcondition, of them after it, which are unknown
+   when CHANGES?. A contract that may itself change an array is not used."
+  [ctx node routine args result guard changes?]
   (let [store (into {} (map (fn [p a] [(:name p) (:term a)]) (:params routine) args))
         sorts (into {} (map (fn [p a] [(:name p) (:sort a)]) (:params routine) args))
         st {:store (cond-> store result (assoc "result" (:term result)))
             :sorts (cond-> sorts result (assoc "result" (:sort result)))
             :path guard
-            :old store}
-        sub-ctx (assoc ctx :contracts {})]
-    (doseq [{:keys [condition]} (concat (:require routine) (:ensure routine))
-            :when condition]
-      (let [e (expression sub-ctx st condition guard :assume)]
-        ;; A clause with a part nothing is known of says nothing.
-        (when (and (= :bool (:sort e)) (not (:opaque e)))
-          (assume! ctx guard (:term e)))))))
+            :old (merge store @(:heap ctx))}
+        sub-ctx (assoc ctx :contracts {})
+        assume-all! (fn [clauses]
+                      (when-not (writes? ctx (map :condition clauses) false)
+                        (doseq [{:keys [condition]} clauses
+                                :when condition]
+                          (let [e (expression sub-ctx st condition guard :assume)]
+                            ;; A clause with a part nothing is known of says nothing.
+                            (when (and (= :bool (:sort e)) (not (:opaque e)))
+                              (assume! ctx guard (:term e)))))))]
+    (assume-all! (:require routine))
+    (when (or changes? (writes? ctx (map :condition (concat (:require routine) (:ensure routine))) false))
+      (fresh-heap! ctx node))
+    (assume-all! (:ensure routine))))
 
-(defn- call
-  [ctx st node guard mode]
-  (let [routine (and (nil? (:target node)) (get (:contracts ctx) (:method node)))
-        args (mapv #(expression ctx st % guard mode) (:args node))]
+(defn- finish-call
+  "The call NODE, its arguments translated to ARGS, run: judged by ROUTINE's
+   contract when it has one that fits them."
+  [ctx node routine args guard]
+  (let [changes? (changes? ctx node)]
     (if (and routine
              (= (count args) (count (:params routine)))
              (every? (fn [[p a]] (and (:sort a) (= (:kind p) (:sort a))))
                      (map vector (:params routine) args)))
       (let [result (when-let [k (:result routine)] (fresh! ctx k {:call (:name routine)}))]
-        (call-contract ctx routine args result guard)
+        (call-contract ctx node routine args result guard changes?)
         (or result {:sort :void :term "true"}))
-      {:opaque node})))
+      (do (when changes? (fresh-heap! ctx node))
+          {:opaque node}))))
+
+(defn- call
+  "NODE, a call with no target: of a free function, judged by its contract."
+  [ctx st node guard mode]
+  (let [routine (and (nil? (:target node)) (get (:contracts ctx) (:method node)))
+        args (vec (map-indexed
+                   (fn [i a]
+                     (let [k (array-kind (:kind (get (:params routine) i)))]
+                       (if (and k (empty-array? a))
+                         (array-literal ctx st a guard mode k)
+                         (expression ctx st a guard mode))))
+                   (:args node)))]
+    (finish-call ctx node routine args guard)))
 
 (def ^:private string-features
   #{"index_of" "contains" "starts_with" "ends_with" "char_at" "substring"})
@@ -234,9 +539,8 @@
   "NODE, a call of a feature of the String S (translated), as Z3's: nil when
    it is not one of those followed. `char_at` and `substring` raise for a
    position outside the string: an obligation (:index)."
-  [ctx st {:keys [method args] :as node} s guard mode]
-  (let [as (mapv #(expression ctx st % guard mode) args)
-        bad (some #(when (or (nil? (:sort %)) (:opaque %)) %) as)
+  [ctx {:keys [method] :as node} s as guard mode]
+  (let [bad (some #(when (or (nil? (:sort %)) (:opaque %)) %) as)
         [a b] (map :term as)
         t (:term s)
         value (fn [sort term] (apply with-opaque {:sort sort :term term} s as))]
@@ -250,13 +554,51 @@
           ["ends_with" [:str]] (value :bool (str "(str.suffixof " a " " t ")"))
           ["char_at" [:int]]
           (do (check! ctx mode guard (str "(and (<= 0 " a ") (< " a " (str.len " t ")))")
-                      {:kind :index :node node})
+                      {:kind :index :node node :in :string})
               (value :char (str "(str.at " t " " a ")")))
           ["substring" [:int :int]]
           (do (check! ctx mode guard (str "(and (<= 0 " a ") (<= " a " " b ") (<= " b " (str.len " t ")))")
-                      {:kind :index :node node})
+                      {:kind :index :node node :in :string})
               (value :str (str "(str.substr " t " " a " (- " b " " a "))")))
           {:opaque node})))))
+
+(defn- call-with-target
+  "NODE, a call with a target. The compiled code runs a call's target
+   before its arguments, the interpreter after them. So what the target's
+   own checks showed is not assumed while the arguments are translated;
+   and when the arguments may change an array, the target is translated
+   with nothing known of what the arrays hold, as are the arguments when
+   the target changed one. The call itself runs after both."
+  [ctx st node guard mode]
+  (let [heap (:heap ctx)
+        assumes (:assumes ctx)
+        target (:target node)
+        pre @heap
+        _ (when (writes? ctx (:args node) false) (fresh-heap! ctx node))
+        before-target @heap
+        before @assumes
+        s (expression ctx st (if (string? target) {:type :identifier :name target} target) guard mode)
+        shown (subvec @assumes (count before))
+        target-wrote? (not= before-target @heap)
+        after-target @heap
+        _ (reset! assumes before)
+        _ (if target-wrote? (fresh-heap! ctx node) (reset! heap pre))
+        before-args @heap
+        as (mapv #(expression ctx st % guard mode) (:args node))
+        _ (cond
+            (and target-wrote? (not= before-args @heap)) (fresh-heap! ctx node)
+            target-wrote? (reset! heap after-target)
+            :else nil)
+        _ (swap! assumes into shown)
+        k (array-kind (:sort s))]
+    (or (cond
+          (and (= :str (:sort s)) (= "length" (:method node)) (empty? as))
+          (with-opaque {:sort :int :term (str "(str.len " (:term s) ")")} s)
+          (and (= :str (:sort s)) (string-features (:method node)))
+          (string-feature ctx node s as guard mode)
+          (and k (followed? ctx k))
+          (array-feature ctx node s k as guard mode))
+        (finish-call ctx node nil as guard))))
 
 (defn- binary
   [ctx st {:keys [operator left right] :as node} guard mode]
@@ -265,7 +607,10 @@
     (let [l (bool-or-fresh ctx st left guard mode)
           ;; the right side runs only where the left does not decide
           r-guard (conj-all [guard (if (= "or" operator) (negate (:term l)) (:term l))])
-          r (bool-or-fresh ctx st right r-guard mode)]
+          before @(:heap ctx)
+          r (bool-or-fresh ctx st right r-guard mode)
+          ;; the right side may not have run
+          _ (when (not= before @(:heap ctx)) (fresh-heap! ctx node))]
       (with-opaque {:sort :bool
                     :term (str "(" ({"and" "and" "or" "or" "implies" "=>"} operator) " "
                                (:term l) " " (:term r) ")")}
@@ -278,7 +623,8 @@
         {:opaque (or (:opaque l) (:opaque r) node)}
         (case operator
           ("=" "/=")
-          (when (= ls rs)
+          ;; arrays are equal when what they hold is
+          (when (and (= ls rs) (not (array-kind ls)))
             (let [eq (str "(= " lt " " rt ")")]
               {:sort :bool :term (if (= "=" operator) eq (negate eq))}))
           ("<" "<=" ">" ">=")
@@ -333,35 +679,34 @@
       :char (if-let [lit (smt/char-literal (:value node))]
               {:sort :char :term lit}
               {:opaque node})
-      :old (let [old-st (assoc st :store (:old st))]
-             (expression ctx old-st (:expr node) guard mode))
+      :old (let [old-st (assoc st :store (:old st))
+                 saved @(:heap ctx)]
+             ;; and what the arrays held then
+             (swap! (:heap ctx) merge (heap-of old-st))
+             (try (expression ctx old-st (:expr node) guard mode)
+                  (finally (reset! (:heap ctx) saved))))
       (:identifier :call)
-      (if-let [target (ranges/length-target node)]
-        (let [s (expression ctx st target guard mode)]
-          (if (= :str (:sort s))
-            (with-opaque {:sort :int :term (str "(str.len " (:term s) ")")} s)
-            {:opaque node}))
-        (if-let [name (ranges/bound-name node)]
-          (if-let [term (get (:store st) name)]
-            {:sort (get (:sorts st) name) :term term}
-            (if (= :call (:type node)) (call ctx st node guard mode) {:opaque node}))
-          (if-let [target (and (= :call (:type node)) (:target node))]
-            ;; The compiled code runs a call's target before its arguments,
-            ;; the interpreter after them: what the target's own checks
-            ;; showed is not assumed while the arguments are translated, so
-            ;; a proof holds in either order.
-            (let [assumes (:assumes ctx)
-                  before @assumes
-                  s (expression ctx st (if (string? target) {:type :identifier :name target} target)
-                                guard mode)
-                  shown (subvec @assumes (count before))]
-              (reset! assumes before)
-              (let [r (if (and (= :str (:sort s)) (string-features (:method node)))
-                        (string-feature ctx st node s guard mode)
-                        (call ctx st node guard mode))]
-                (swap! assumes into shown)
-                r))
-            (if (= :call (:type node)) (call ctx st node guard mode) {:opaque node}))))
+      (if-let [name (ranges/bound-name node)]
+        (if-let [term (get (:store st) name)]
+          {:sort (get (:sorts st) name) :term term}
+          (if (= :call (:type node)) (call ctx st node guard mode) {:opaque node}))
+        (cond
+          (and (= :call (:type node)) (:target node)) (call-with-target ctx st node guard mode)
+          (= :call (:type node)) (call ctx st node guard mode)
+          :else {:opaque node}))
+      :array-literal (array-literal ctx st node guard mode nil)
+      :create (let [as (mapv #(expression ctx st % guard mode) (:args node))
+                    [n v] as
+                    k (:sort v)]
+                (if (and (= "Array" (:class-name node)) (= "filled" (:constructor node)) (= 2 (count as))
+                         (= :int (:sort n)) (#{:int :bool :str :char} k) (followed? ctx k))
+                  ;; it raises for a negative size
+                  (do (assume! ctx guard (str "(>= " (:term n) " 0)"))
+                      (apply with-opaque
+                             (allocate! ctx k (:term n) (str "((as const (Array Int " (sort-name k) ")) " (:term v) ")"))
+                             as))
+                  (do (when (changes? ctx node) (fresh-heap! ctx node))
+                      {:opaque node})))
       :unary (case (:operator node)
                "not" (let [e (bool-or-fresh ctx st (:expr node) guard mode)]
                        (with-opaque {:sort :bool :term (negate (:term e))} e))
@@ -376,16 +721,24 @@
                              (check! ctx mode guard (str "(int64 " term ")") {:kind :overflow :node node})
                              {:sort :int :term term})
                            {:opaque (or (:opaque e) node)}))))
-               {:opaque node})
+               (do (when (writes? ctx node false) (fresh-heap! ctx node))
+                   {:opaque node}))
       :binary (or (binary ctx st node guard mode) {:opaque node})
       :when (let [c (bool-or-fresh ctx st (:condition node) guard mode)
+                  heap (:heap ctx)
+                  before @heap
                   a (expression ctx st (:consequent node) (conj-all [guard (:term c)]) mode)
-                  b (expression ctx st (:alternative node) (conj-all [guard (negate (:term c))]) mode)]
+                  after-a @heap
+                  _ (reset! heap before)
+                  b (expression ctx st (:alternative node) (conj-all [guard (negate (:term c))]) mode)
+                  ;; only one of them ran
+                  _ (when (or (not= before after-a) (not= before @heap)) (fresh-heap! ctx node))]
               (if (and (:sort a) (= (:sort a) (:sort b)) (not (:opaque a)) (not (:opaque b)))
                 (with-opaque {:sort (:sort a) :term (str "(ite " (:term c) " " (:term a) " " (:term b) ")")} c)
                 {:opaque (or (:opaque a) (:opaque b) node)}))
       (:paren :parenthesized) (expression ctx st (:expr node) guard mode)
-      {:opaque node})))
+      (do (when (writes? ctx node false) (fresh-heap! ctx node))
+          {:opaque node}))))
 
 ;; ---------------------------------------------------------------------------
 ;; Statements
@@ -467,7 +820,7 @@
 
 (defn- if-statement
   [ctx st {:keys [condition then elseif] :as node}]
-  (let [c (bool-or-fresh ctx st condition (:path st) :check)
+  (let [[c st] (with-heap ctx st #(bool-or-fresh ctx st condition (:path st) :check))
         then-st (block ctx (assoc st :path (conj-all [(:path st) (:term c)])) then)
         else-st (assoc st :path (conj-all [(:path st) (negate (:term c))]))
         else-st (if (seq elseif)
@@ -477,12 +830,19 @@
                   (block ctx else-st (:else node)))]
     (merge-states ctx then-st else-st)))
 
+(defn- changed-names
+  "The variables of ST that STMTS may change: those they assign, and what
+   the arrays hold when they may change it."
+  [ctx st stmts]
+  (cond-> (filterv #(contains? (:store st) %) (sort (assigned-names stmts)))
+    (writes? ctx stmts true) (into (sort (keys (heap-of st))))))
+
 (defn- unfollowed
-  "ST after STMT, a statement not followed: each variable it may assign is
+  "ST after STMT, a statement not followed: each variable it may change is
    forgotten, and it is reported."
   [ctx st stmt]
-  (let [names (filter #(contains? (:store st) %) (sort (assigned-names [stmt])))]
-    (swap! (:unfollowed ctx) conj {:node stmt :forgotten names})
+  (let [names (changed-names ctx st [stmt])]
+    (swap! (:unfollowed ctx) conj {:node stmt :forgotten (vec (remove heap-name? names))})
     (forget ctx st names stmt)))
 
 (defn- synthetic?
@@ -516,7 +876,7 @@
   [ctx st invariant]
   (doseq [{:keys [condition]} invariant
           :when condition]
-    (let [e (bool-or-fresh ctx st condition (:path st) :assume)]
+    (let [e (in-state ctx st #(bool-or-fresh ctx st condition (:path st) :assume))]
       (assume! ctx (:path st) (:term e)))))
 
 (defn- oblige-invariant!
@@ -525,7 +885,7 @@
   (doseq [{:keys [condition label]} (:invariant node)
           :when condition]
     (at ctx condition kind
-      (let [e (bool-or-fresh ctx st condition (:path st) :check)]
+      (let [e (in-state ctx st #(bool-or-fresh ctx st condition (:path st) :check))]
         (oblige! ctx (:path st) (:term e)
                  {:kind kind :node condition :label label :loop node :opaque (:opaque e)})))))
 
@@ -534,14 +894,14 @@
   [ctx st {:keys [init invariant variant until body] :as node}]
   (let [st0 (statements ctx st init)
         _ (oblige-invariant! ctx st0 node :invariant-entry)
-        names (filterv #(contains? (:store st0) %) (sort (assigned-names body)))
+        names (changed-names ctx st0 body)
         invariant? (boolean (seq invariant))
         ;; A pass, from any state where a pass can start.
         start (havoc ctx st0 names node invariant? :pass)
         _ (assume-invariant! ctx start invariant)
-        until-start (bool-or-fresh ctx start until (:path start) :check)
+        until-start (in-state ctx start #(bool-or-fresh ctx start until (:path start) :check))
         pass (assoc start :path (conj-all [(:path start) (negate (:term until-start))]))
-        v (when variant (int-or-fresh ctx pass variant (:path pass) :check))
+        v (when variant (in-state ctx pass #(int-or-fresh ctx pass variant (:path pass) :check)))
         _ (when v
             (oblige! ctx (:path pass) (str "(>= " (:term v) " 0)")
                      {:kind :variant-bound :node variant :loop node :opaque (:opaque v)}))
@@ -549,22 +909,30 @@
     (oblige-invariant! ctx end node :invariant-kept)
     (when (and v (not= "false" (:path end)))
       ;; Where another pass starts, the variant is smaller.
-      (let [until-end (bool-or-fresh ctx end until (:path end) :assume)
+      (let [until-end (in-state ctx end #(bool-or-fresh ctx end until (:path end) :assume))
             again (assoc end :path (conj-all [(:path end) (negate (:term until-end))]))
-            v2 (int-or-fresh ctx again variant (:path again) :assume)]
+            v2 (in-state ctx again #(int-or-fresh ctx again variant (:path again) :assume))]
         (oblige! ctx (:path again) (str "(< " (:term v2) " " (:term v) ")")
                  {:kind :variant-decreases :node variant :loop node
                   :opaque (or (:opaque v) (:opaque v2))})))
     (swap! (:loops ctx) conj {:node node
                               ;; what is still there after the loop
-                              :names (vec (remove #(or (synthetic? %) ((declared-names init) %)) names))
+                              :names (vec (remove #(or (synthetic? %) (heap-name? %) ((declared-names init) %)) names))
                               :invariant? invariant?
                               :variant? (some? variant)})
     ;; After the loop: the invariant holds, and so does `until`.
     (let [after (havoc ctx st0 names node invariant? :after)]
       (assume-invariant! ctx after invariant)
-      (assume! ctx (:path after) (:term (bool-or-fresh ctx after until (:path after) :assume)))
+      (assume! ctx (:path after) (:term (in-state ctx after #(bool-or-fresh ctx after until (:path after) :assume))))
       (restore-scope st after (declared-names init)))))
+
+(defn- value-of
+  "NODE, the value a variable of KIND is given, translated in ST: `[]` is a
+   new array of the variable's element kind."
+  [ctx st node kind mode]
+  (if (and (array-kind kind) (empty-array? node))
+    (array-literal ctx st node (:path st) mode (array-kind kind))
+    (expression ctx st node (:path st) mode)))
 
 (declare statement*)
 
@@ -585,27 +953,31 @@
                                      (:term (fresh! ctx kind {:element (:name stmt)})))
                            [:sorts (:name stmt)] kind)
                  (set-var ctx st (:name stmt) nil nil)))
-             (let [e (expression ctx st (:value stmt) (:path st) :check)]
-               (set-var ctx st (:name stmt) (get (:locals ctx) (:name stmt)) e)))
+             (let [kind (get (:locals ctx) (:name stmt))
+                   [e st] (with-heap ctx st #(value-of ctx st (:value stmt) kind :check))]
+               (set-var ctx st (:name stmt) kind e)))
       :assign (if (string? (:target stmt))
                 (let [n (:target stmt)
+                      kind (when (contains? (:store st) n) (get-in st [:sorts n]))
                       ;; `repeat`'s count goes up by 1 only while it is below
                       ;; an Integer, so that cannot overflow.
-                      e (expression ctx st (:value stmt) (:path st)
-                                    (if (synthetic? n) :assume :check))]
-                  (set-var ctx st n (when (contains? (:store st) n) (get-in st [:sorts n])) e))
+                      [e st] (with-heap ctx st #(value-of ctx st (:value stmt) kind
+                                                          (if (synthetic? n) :assume :check)))]
+                  (set-var ctx st n kind e))
                 ;; a field or an element: not followed
-                (do (expression ctx st (:value stmt) (:path st) :check) st))
+                (second (with-heap ctx st #(expression ctx st (:value stmt) (:path st) :check))))
       :if (if-statement ctx st stmt)
-      :raise (do (expression ctx st (:value stmt) (:path st) :check)
-                 (assoc st :path "false"))
-      :assert (do (doseq [{:keys [condition] :as a} (:assertions stmt)
-                          :when condition]
-                    (let [e (bool-or-fresh ctx st condition (:path st) :check)]
-                      (oblige! ctx (:path st) (:term e)
-                               {:kind :assert :node condition :label (:label a) :opaque (:opaque e)})))
-                  st)
-      :call (do (expression ctx st stmt (:path st) :check) st)
+      :raise (-> (second (with-heap ctx st #(expression ctx st (:value stmt) (:path st) :check)))
+                 (assoc :path "false"))
+      :assert (reduce (fn [st {:keys [condition] :as a}]
+                        (if condition
+                          (let [[e st] (with-heap ctx st #(bool-or-fresh ctx st condition (:path st) :check))]
+                            (oblige! ctx (:path st) (:term e)
+                                     {:kind :assert :node condition :label (:label a) :opaque (:opaque e)})
+                            st)
+                          st))
+                      st (:assertions stmt))
+      :call (second (with-heap ctx st #(expression ctx st stmt (:path st) :check)))
       :loop (loop-statement ctx st stmt)
       :scoped-block (if (:rescue stmt)
                       (unfollowed ctx st stmt)
@@ -626,35 +998,64 @@
        (every? :kind params)
        (empty? rescue)))
 
+(defn- contract-writes?
+  "Whether a clause of ROUTINE's contract, or of a loop's in its body, may
+   change an array."
+  [ctx routine]
+  (writes? ctx (concat (map :condition (concat (:require routine) (:ensure routine)))
+                       (for [n (tree-seq coll? seq (:body routine))
+                             :when (and (map? n) (= :loop (:type n)))
+                             part (concat [(:until n) (:variant n)] (map :condition (:invariant n)))]
+                         part))
+           false))
+
 (defn obligations
   "The obligations of ROUTINE, as {:obligations [...] :unfollowed [...]
    :loops [...] :decls {symbol sort} :facts [term]}: each obligation with
    :kind, :node, :guard, :goal and :assumes; each loop with :node, :names
-   (what it assigns), :invariant? and :variant?. CONTRACTS: {name routine} of the free
-   functions calls may be judged by."
-  [routine contracts]
-  (let [ctx {:decls (atom {}) :assumes (atom []) :obligations (atom []) :unfollowed (atom [])
+   (what it assigns), :invariant? and :variant?. CONTRACTS: {name routine}
+   of the free functions calls may be judged by. OPTS: :changes?, whether
+   a call or `create` node may change something (else every one may);
+   :chaotic?, true when something may change an array at any time, as a
+   task can, so that nothing it holds can be known."
+  ([routine contracts] (obligations routine contracts {}))
+  ([routine contracts opts]
+  (let [params (:params routine)
+        kinds (set (keep array-kind (concat (map :kind params) [(:result routine)] (vals (:locals routine)))))
+        heap0 (into {} (for [k (sort kinds) n [(elems-name k) (length-name k)]] [n (smt/symbol-for n)]))
+        ctx {:decls (atom {}) :assumes (atom []) :obligations (atom []) :unfollowed (atom [])
              :loops (atom []) :fresh (atom 0) :origins (atom {}) :contracts contracts
              :line (atom (:line routine)) :phase (atom nil)
-             :locals (:locals routine)}
-        params (:params routine)
-        entry (into {} (map (fn [p] [(:name p) (smt/symbol-for (:name p))]) params))
-        st {:store (cond-> entry (:result routine) (assoc "result" (default-value (:result routine))))
-            :sorts (cond-> (into {} (map (fn [p] [(:name p) (:kind p)]) params))
+             :locals (:locals routine)
+             :heap (atom heap0) :refs (atom {}) :changes? (:changes? opts)}
+        ;; A contract that changes an array: what any holds is known nowhere.
+        ctx (assoc ctx :chaotic (boolean (or (:chaotic? opts) (contract-writes? ctx routine))))
+        entry (merge (into {} (map (fn [p] [(:name p) (smt/symbol-for (:name p))]) params)) heap0)
+        _ (doseq [p params] (swap! (:decls ctx) assoc (:name p) (:kind p)))
+        _ (doseq [[n _] heap0] (swap! (:decls ctx) assoc n (heap-sort n)))
+        _ (doseq [p params :when (array-kind (:kind p))]
+            (swap! (:refs ctx) update (array-kind (:kind p)) (fnil conj []) (smt/symbol-for (:name p))))
+        ;; `result` starts as its type's default: an array, a new empty one
+        result (when-let [k (:result routine)]
+                 (if-let [ek (array-kind k)]
+                   (:term (allocate! ctx ek "0" (empty-contents ek)))
+                   (default-value k)))
+        st {:store (cond-> (merge entry @(:heap ctx)) result (assoc "result" result))
+            :sorts (cond-> (merge (into {} (map (fn [p] [(:name p) (:kind p)]) params))
+                                  (into {} (map (fn [[n _]] [n (heap-sort n)]) heap0)))
                      (:result routine) (assoc "result" (:result routine)))
             :path "true"
             :old entry}]
-    (doseq [p params] (swap! (:decls ctx) assoc (:name p) (:kind p)))
     ;; The precondition held, or the routine did not run.
     (doseq [{:keys [condition]} (:require routine)
             :when condition]
-      (let [e (expression ctx st condition "true" :assume)]
+      (let [e (in-state ctx st #(expression ctx st condition "true" :assume))]
         (when (= :bool (:sort e)) (assume! ctx "true" (:term e)))))
     (let [end (statements ctx st (:body routine))]
       (doseq [{:keys [condition label]} (:ensure routine)
               :when condition]
         (at ctx condition nil
-          (let [e (bool-or-fresh ctx end condition (:path end) :check)]
+          (let [e (in-state ctx end #(bool-or-fresh ctx end condition (:path end) :check))]
             (oblige! ctx (:path end) (:term e)
                      {:kind :ensure :node condition :label label :opaque (:opaque e)})))))
     {:obligations @(:obligations ctx)
@@ -662,20 +1063,60 @@
      :loops @(:loops ctx)
      :decls @(:decls ctx)
      :facts (vec (mapcat (fn [p] (smt/range-facts (:name p) (:range p))) params))
-     :params (mapv :name params)}))
+     :params (mapv :name params)
+     :arrays (into {} (keep (fn [p] (when-let [k (array-kind (:kind p))] [(:name p) k]))) params)})))
 
-(def ^:private sort-name {:int "Int" :bool "Bool" :str "String" :char "String"})
+(def shown-elements
+  "How many of an array parameter's elements Z3 is asked for: a run can
+   only be given an array that short."
+  8)
+
+(defn array-value-name
+  "The name Z3 gives the length of the array parameter P (I nil), or its
+   element at I."
+  [p i]
+  (str p "#" (if i i "length")))
+
+(defn- array-values
+  "For each array parameter, of ARRAYS ({name kind}): {:names [...] :defines
+   [...] :small [...]}, the names of its length and first elements as Z3's
+   values, their definitions, and what keeps them small for a run."
+  [arrays]
+  (let [parts (for [[p k] (sort-by key arrays)
+                    :let [len (array-value-name p nil)
+                          contents (str "(select " (smt/symbol-for (elems-name k)) " " (smt/symbol-for p) ")")]]
+                {:names (into [p len] (map #(array-value-name p %) (range shown-elements)))
+                 :defines (into [(str "(define-fun " (smt/symbol-for len) " () Int (select "
+                                      (smt/symbol-for (length-name k)) " " (smt/symbol-for p) "))")]
+                                (for [i (range shown-elements)]
+                                  (str "(define-fun " (smt/symbol-for (array-value-name p i)) " () "
+                                       (sort-name k) " (select " contents " " i "))")))
+                 :small (into [(str "(<= " (smt/symbol-for len) " " shown-elements ")")]
+                              (when (= :int k)
+                                (for [i (range shown-elements)
+                                      :let [x (smt/symbol-for (array-value-name p i))]]
+                                  (str "(<= (- 1000) " x " 1000)"))))})]
+    {:names (vec (mapcat :names parts))
+     :defines (vec (mapcat :defines parts))
+     :small (vec (mapcat :small parts))}))
 
 (defn query
   "OBLIGATION of a routine whose obligations are PROVED (obligations), as a
-   query for nex.z3/check: {:script :names}."
-  [{:keys [decls facts params]} {:keys [guard goal assumes loop-values]}]
-  {:names (into (vec params) (sort (keys loop-values)))
+   query for nex.z3/check: {:script :names :small}, SMALL what keeps the
+   values of the names small enough for a run, beyond each Integer's
+   bounds."
+  [{:keys [decls facts params arrays]} {:keys [guard goal assumes loop-values]}]
+  (let [av (array-values arrays)]
+  {:names (-> (vec (remove #(contains? arrays %) params))
+              (into (:names av))
+              (into (sort (keys loop-values))))
+   :small (:small av)
    :script (str/join
             "\n"
             (concat
              (for [[n sort] (sort-by key decls)]
                (str "(declare-const " (smt/symbol-for n) " " (sort-name sort) ")"))
+             (:defines av)
              ;; Every Integer fits in 64 bits, and every String in Java's limit.
              (for [[n sort] (sort-by key decls) :when (= :int sort)]
                (str "(assert (int64 " (smt/symbol-for n) "))"))
@@ -686,4 +1127,4 @@
              (for [f facts] (str "(assert " f ")"))
              (for [a assumes] (str "(assert " a ")"))
              [(str "(assert " guard ")")
-              (str "(assert " (negate goal) ")")]))})
+              (str "(assert " (negate goal) ")")]))}))

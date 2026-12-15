@@ -3644,11 +3644,19 @@
 
 (defn- prove-kind
   "The kind of value nex.prove follows a value of type T as: type-kind's,
-   or :char for a Char."
+   :char for a Char, or [:array k] for an Array (not detachable) of a type
+   of kind k but an array."
   [env t]
   (or (type-kind env t)
-      (when (and (or (string? t) (map? t)) (= "Char" (expand-type-aliases env t)))
-        :char)))
+      (when (or (string? t) (map? t))
+        (let [e (expand-type-aliases env t)]
+          (cond
+            (= "Char" e) :char
+            ;; an array literal's type has :type-params
+            (and (map? e) (= "Array" (:base-type e)) (not (:detachable e))
+                 (= 1 (count (or (:type-args e) (:type-params e)))))
+            (let [k (prove-kind env (first (or (:type-args e) (:type-params e))))]
+              (when (keyword? k) [:array k])))))))
 
 (defn- fact-kind
   "The kind of range NAME can have facts of, as ENV sees it: :int for an
@@ -7188,6 +7196,8 @@
                      (try (constructor-effect env (:class-name expr) (:constructor expr))
                           (catch Exception _ unknown-effect)))
                    unknown-effect)]
+    ;; kept for nex.prove, which needs every call's
+    (.put ^java.util.IdentityHashMap (:described *effects*) expr effect)
     (note-routine-effect! (if (:local? effect) (dissoc effect :changes) effect))
     (log-event! {:effect (dissoc effect :local?) :line (:dbg/line expr)})))
 
@@ -12364,7 +12374,10 @@
                                                      {:changes #{"calls a comparator a Min_Heap was made with"}
                                                       :outside #{"calls a comparator a Min_Heap was made with"}}
                                                      {}))
-                                     :spawn? @(:spawn? *effects*)})))))
+                                     :spawn? @(:spawn? *effects*)
+                                     ;; what each call and `create` node may do,
+                                     ;; by identity (record-call-effect!)
+                                     :described (:described *effects*)})))))
 
 (defn apply-inferred-lambda-types
   "AST with every `fn` literal named in LAMBDA-TYPES (type-check's

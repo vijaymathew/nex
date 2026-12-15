@@ -197,8 +197,9 @@ contract, for every input its precondition allows. Each of these is an
 *obligation*:
 
 - each operation that may raise: an `Integer` result that does not fit in
-  64 bits, a division by 0, `MIN / -1`, and a position given to `char_at`
-  or `substring` that is outside the string;
+  64 bits, a division by 0, `MIN / -1`, a position given to `char_at`
+  or `substring` that is outside the string, and one given to an array's
+  `get`, `set`, `add_at` or `remove` that is outside the array;
 - each `assert`;
 - each clause of the `ensure`, where the body ends. A postcondition that
   overflows fails too, though `result` is right.
@@ -227,12 +228,14 @@ judged the same way: the proof says the result is right *if* the routine
 returns, not that it does.
 
 A routine is proved when each of its parameters is an `Integer`, a
-`Boolean`, a `String` or a `Char`, and it has no `rescue`. What `nex
-verify` does not follow yet is reported instead of guessed at:
+`Boolean`, a `String`, a `Char`, or an `Array` of one of these, and it has
+no `rescue`. What `nex verify` does not follow yet is reported instead of
+guessed at:
 
 - a value read from an object, a `Real`, or a feature call other than
   these of a `String`: `length`, `index_of`, `contains`, `starts_with`,
-  `ends_with`, `substring` and `char_at`. The reason names it;
+  `ends_with`, `substring` and `char_at`, and of an array (see
+  [Arrays](#arrays)). The reason names it;
 - a block with a `rescue`: what it asks is not checked, and what it
   assigns is not known after it.
 
@@ -258,6 +261,53 @@ postconditions hold. Without `has_space`, `index_of` may give -1, and
 
 Every proof is checked by the tests against running the routine for each
 input in small ranges.
+
+### Arrays
+
+An array of `Integer`s, `Boolean`s, `String`s or `Char`s is followed:
+its `length`, `is_empty`, `get`, `set`, `add`, `add_at` and `remove`, the
+new arrays `reverse`, `clone`, `take`, `drop`, `concat` and `sort` make
+(what `sort` puts where is not followed), `[a, b]`, and `create
+Array.filled`.
+
+```nex
+function push(xs: Array[Integer], v: Integer)
+  do
+    xs.add(v)
+  ensure
+    longer: xs.length = old xs.length + 1
+    last: xs.get(xs.length - 1) = v
+  end
+```
+
+Both postconditions of `push` are proved, and so is that `xs.get(...)` is
+within the array.
+
+An array is shared, not copied: after `let ys := xs`, a change made
+through `ys` is seen through `xs`. Two parameters may be one array too,
+and `nex verify` takes that into account:
+
+```text
+  aliasing, line 31
+    line 38   FAILED  still_one: xs.get(0) = 1
+              aliasing(xs, xs) where xs is [0] breaks it
+```
+
+Here `aliasing` sets `xs.get(0)` to 1 and then `ys.get(0)` to 2, which is
+not 1 when `xs` and `ys` are one array. A new array, such as `[1, 2]`, is
+none of those there were before it.
+
+A call that may change something may change any array: after it, what
+every array holds and how long it is are unknown, beyond what the
+callee's `ensure` says. Whether a call may change something is worked out
+as it is for a checked condition on an object (see [What it
+proves](#what-it-proves)): `print` and a function that changes nothing do
+not. A program that starts tasks may have any array changed at
+any time, so there nothing any array holds is known.
+
+`=` on two arrays compares what they hold, which is not followed yet: it
+is neither proved nor relied on. When an array parameter is given to a
+run, Z3 is asked for one of at most 8 elements.
 
 ### Loops
 

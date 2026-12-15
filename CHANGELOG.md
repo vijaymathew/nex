@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **`nex verify` proves code over arrays.** A routine with `Array`
+  parameters, locals or result of `Integer`, `Boolean`, `String` or `Char`
+  is proved. Its `length`, `is_empty`, `get`, `set`, `add`, `add_at` and
+  `remove` are followed, as are the new arrays `[a, b]`, `create
+  Array.filled`, `reverse`, `clone`, `take`, `drop`, `concat` and `sort`
+  make. Each position given to `get`, `set`, `add_at` or `remove` is
+  checked to be within the array, and a run with Z3's array confirms one
+  that is not: `min_element([])`. An array is shared, so a change made
+  through one name is seen through every other, and two parameters may be
+  one array: `aliasing(xs, xs) where xs is [0] breaks it`. A call that may
+  change something forgets what every array holds, beyond what its
+  `ensure` says; `print`, and a function that changes nothing, do not.
 - **`nex verify` proves code over strings and characters.** A String's
   `index_of`, `contains`, `starts_with`, `ends_with`, `substring` and
   `char_at` are followed in a routine's body and in a call's precondition,

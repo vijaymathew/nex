@@ -11,7 +11,7 @@ of step 6, Z3 as a second prover (`src/nex/smt.clj`, `src/nex/z3.clj`), and
 step 7, proving routines without loops (`src/nex/prove.clj`), the
 installers and `nex verify` getting Z3 (`src/nex/z3_install.clj`),
 step 8, loops, step 9, running what Z3 finds (`src/nex/confirm.clj`), and
-the first part of step 10, strings in proofs.
+the first two parts of step 10, strings and arrays in proofs.
 This
 proposal covers the steps after them.
 
@@ -687,7 +687,9 @@ for characters outside the basic set. (Done in step 10a, with `index_of`,
 `contains`, `starts_with`, `ends_with` and `substring` too: see the Plan.)
 
 **Arrays** add two questions. The first is indexes: `xs.get(i)` gets the
-obligation that `i` is in bounds. The second is statements about every element:
+obligation that `i` is in bounds. (Done in step 10b, with `set`, `add`,
+`add_at`, `remove` and what calls may change: see the Plan.) The second is
+statements about every element:
 
 ```nex
 function none_above(xs: Array[Integer], limit: Integer): Boolean
@@ -1213,8 +1215,73 @@ Each step can be merged on its own.
        `substring` are proved and 64 are not; `nex verify` takes 103
        seconds, as before. What the examples need most next is arrays: of
        the routines `nex verify` does not follow at all, 142 take one.
-    2. **Array indexes:** `get`, `put` and `length`, and what a call may
-       change.
+    2. **Array indexes.** *Done.* An array of Integers, Booleans, Strings
+       or Chars is a reference, an Int, and what the arrays of each kind
+       hold is part of the state: a map from reference to contents, and
+       one from reference to length. These are variables of the state like
+       the others, so `if`, loops and `old` treat them the same way.
+       Changing an array (`set`, `add`, `add_at`, `remove`) gives them new
+       values, so a change made through one name is seen through every
+       other, and two parameters may be one array; a run is then given one
+       array for both. A new array (`[a, b]`, `create Array.filled`,
+       `reverse`, `clone`, `take`, `drop`, `concat`, `sort`, and `result`
+       at the start) is a new reference, unlike every one known before it.
+       Each position given to `get`, `set`, `add_at` or `remove` is an
+       `:index` obligation. (The method that writes is `set`, not `put`.)
+
+       What a call may change is what [state
+       conditions](#known-conditions) already use: the type checker's note
+       on each call and `create`, settled over the routines it calls. A
+       call that may change something makes what every array holds
+       unknown, beyond what its `ensure` says; `print`, and a function
+       that changes nothing, do not. In a program that starts tasks,
+       nothing an array holds is known anywhere, and nor is it in a
+       routine whose contract or loop conditions may change an array.
+
+       Five things needed care:
+
+       - **The order of a call's target and arguments.** The backends
+         differ on it (step 10a). When the arguments may change an array,
+         the target is translated with nothing known of what the arrays
+         hold, and so are the arguments when the target changed one.
+         Likewise, after the right side of `and`, `or` or `implies`, or a
+         branch of `when`, that changed an array, nothing is known of what
+         they hold: it may not have run.
+       - **Facts hold only where they are read.** That a length is not
+         negative and not above Java's limit, and that an element fits its
+         type, are assumed only where the code that reads them runs: a
+         heap made on another path, as by `remove` on an empty array, need
+         not be one the program reaches.
+       - **`=` on two arrays compares what they hold.** It is not
+         translated, so that two equal new arrays are not taken to be
+         one.
+       - **The type checker gives an array literal's type `:type-params`,
+         not `:type-args`.** Both are read, so that `let ys := [0]` is
+         followed.
+       - **A `fn` literal's effects are its routine's, not the call's.**
+         The type checker counts what `xs.map(fn (x) => pop(ys))` may do
+         where the `fn` is written, so the note on the `map` call says it
+         changes nothing. That serves state conditions, which read the
+         log in order, but not a proof, which reads each call alone: a
+         call given a `fn` literal that may change an array may change
+         one too. A test that gave `map` such a `fn` found it, and the
+         random test now gives `map` one too.
+
+       Across `examples/` and `lib/`, 754 routines are proved instead of
+       680, and 244 positions are proved within their string or array
+       instead of 132; more overflow checks are proved too (337 instead of
+       240), since the routines that take arrays are proved now. Two
+       functions of the book's chapter 9 fail on an empty array, and a run
+       confirms both: `maximum([])` and `min_element([])` read
+       `arr.get(0)` with no precondition. `nex verify` takes 111 seconds
+       instead of 107.
+
+       Three parts of the order rules above cannot be seen today, since
+       no expression changes an array in place but by making a new one,
+       and what a call's target showed is set aside while its arguments
+       are translated: what the arrays hold after the target changed
+       them, and after `and`, `or` or `when`. They are kept for features
+       that would.
     3. **`all` and `any`** with pure functions.
     4. **`across ... after`.**
 
@@ -1523,7 +1590,9 @@ Two things make arrays harder than numbers:
   reason stage B will leave more unknown than stage A.
 - **Two names for one array.** A Nex array is shared, not copied, so the model
   above is too simple once an array has been passed on or stored. It is then
-  described as an object, as below.
+  described as an object, as below. (Step 10b does so for every array: an
+  array is a reference, and what the arrays hold is a map from reference
+  to contents, `(Array Int (Array Int Int))` for arrays of Integers.)
 
 ### Objects
 

@@ -22,7 +22,8 @@
             [nex.check.model :as model]
             [nex.check.run :as run]
             [nex.interpreter :as interp]
-            [nex.parser :as parser]))
+            [nex.parser :as parser]
+            [nex.prove :as prove]))
 
 (def timeout-ms
   "How long a run may take. Z3's values can make a loop run for ever."
@@ -58,6 +59,18 @@
                      (int \a))]
             (when (<= cp 0xFFFF) {:t :char :v (char cp)}))
     nil))
+
+(defn- array-argument
+  "The array parameter P, of element kind K, as Z3's VALUES give it
+   (nex.prove/query): {:value v}, or {:why w} when it cannot be run."
+  [p k values]
+  (let [len (get values (prove/array-value-name p nil) 0)]
+    (if (and (integer? len) (<= 0 len prove/shown-elements))
+      (let [items (mapv #(argument k (get values (prove/array-value-name p %))) (range len))]
+        (if (some nil? items)
+          {:why (str p " holds a value nex verify does not run")}
+          {:value {:t :array :items items}}))
+      {:why (str "Z3's " p " is too long to run")})))
 
 (defn- chain [^Throwable t]
   (take-while some? (iterate #(.getCause ^Throwable %) t)))
@@ -110,16 +123,37 @@
    see run-text; or {:skipped why} when it is not run."
   [runner name values]
   (let [params (get-in runner [:params name])
-        args (mapv #(argument (:kind %) (get values (:name %))) params)]
+        args (mapv (fn [{:keys [kind] :as p}]
+                     (if-let [k (and (vector? kind) (= :array (first kind)) (second kind))]
+                       (array-argument (:name p) k values)
+                       (when-let [v (argument kind (get values (:name p)))] {:value v})))
+                   params)]
     (cond
       (nil? params) {:skipped "it is not a function of the program"}
+      (some :why args) {:skipped (:why (first (filter :why args)))}
       (some nil? args) {:skipped (str name " has a parameter of a type nex verify does not run")}
       (get-in runner [:effects name]) {:skipped (str name " is not run, since it "
                                                      (get-in runner [:effects name]))}
       :else
-      (let [text (str name "(" (str/join ", " (map gen/render args)) ")")]
+      (let [;; Array parameters Z3 made one array are given one array.
+            refs (mapv (fn [p a] (when (= :array (:t (:value a))) (get values (:name p)))) params args)
+            shared (into {} (keep (fn [[ref is]]
+                                    (when (and (some? ref) (< 1 (count is)))
+                                      [ref (:name (get params (first is)))])))
+                         (group-by refs (range (count params))))
+            lets (distinct (for [[i ref] (map-indexed vector refs)
+                                 :when (contains? shared ref)]
+                             [(get shared ref) (gen/render (:value (get args i)))]))
+            call (str name "(" (str/join ", " (map-indexed (fn [i a] (or (get shared (get refs i))
+                                                                           (gen/render (:value a))))
+                                                           args))
+                      ")")
+            text (str/join "\n" (concat (for [[n v] lets] (str "let " n " := " v)) [call]))
+            shown (if (seq lets)
+                    (str call " where " (str/join " and " (for [[n v] lets] (str n " is " v))))
+                    call)]
         (or (get @(:runs runner) text)
-            (let [r (run-text runner name text)]
+            (let [r (assoc (run-text runner name text) :shown shown)]
               (swap! (:runs runner) assoc text r)
               r))))))
 
@@ -185,7 +219,7 @@
   (if (:skipped run)
     {:result :skipped :why (:skipped run)}
     (let [{:keys [status kind message]} (:outcome run)]
-      (cond-> {:text (:text run)
+      (cond-> {:text (or (:shown run) (:text run))
                :result (cond
                          broke? :failed
                          (= :ok status) :ok
