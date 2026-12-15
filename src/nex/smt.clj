@@ -58,7 +58,7 @@
   [name]
   (str "|" name "|"))
 
-(defn- int-literal [v]
+(defn int-literal [v]
   (if (neg? v) (str "(- " (- (biginteger v)) ")") (str v)))
 
 (def ^:private max-z3-char 0x2FFFF)
@@ -212,6 +212,15 @@
            (str "(<= " term " " (int-literal hi) ")")]
           (for [v (sort excluded)] (str "(not (= " term " " (int-literal v) "))"))))
 
+(def ^:private max-string-length
+  "The most characters a Nex string holds: a Java string's limit."
+  Integer/MAX_VALUE)
+
+(defn string-length-limit
+  "The fact that String TERM is no longer than a Nex string can be."
+  [term]
+  (str "(<= (str.len " term ") " max-string-length ")"))
+
 (defn range-facts
   "Facts that the variable NAME has a value in range R."
   [name r]
@@ -226,6 +235,7 @@
                (when (every? some? lits)
                  [(str "(or " (str/join " " (map #(str "(= " x " " % ")") lits)) " false)")]))
              (concat (int-bounds (str "(str.len " x ")") (:length r))
+                     [(string-length-limit x)]
                      (keep (fn [s] (when-let [lit (string-literal s)]
                                      (str "(not (= " x " " lit "))")))
                            (sort (:excluded r)))))

@@ -48,6 +48,18 @@
    nex.verify turns them into obligations."
   nil)
 
+(def ^:dynamic *routines*
+  "nil, or, while `nex verify` type-checks a program, an atom of a vector
+   holding each routine with a body, as record-routine! describes it, so
+   that nex.prove can prove its body against its contract."
+  nil)
+
+(def ^:dynamic *routine-locals*
+  "While *routines* is on and a routine's body is checked, an atom of
+   {name #{kind}}: the kind of range (type-kind) of each `let` in it, nil
+   for a type nex.prove does not follow."
+  nil)
+
 (def ^:dynamic *call-node*
   "While *call-sites* is on, the innermost call or `create` being checked, so
    that a call site knows where it is."
@@ -8482,6 +8494,9 @@
           :assign (check-assignment env stmt)
           :let (let [r (check-let env stmt)]
                  (when *expression-types* (record-let-type! env stmt))
+                 (when (and *routine-locals* (string? (:name stmt)))
+                   (swap! *routine-locals* update (:name stmt) (fnil conj #{})
+                          (type-kind env (env-lookup-var env (:name stmt)))))
                  r)
           ;; A bare-statement call is the one place a Void-returning call is
           ;; legitimate — its result is discarded, not used as a value — so
@@ -9118,6 +9133,36 @@
            (finally (doseq [id @*retry-spans*] (close-span! id)))))
     (thunk)))
 
+(defn- record-routine!
+  "For nex.prove, note METHOD of class CLASS-NAME (a free function's own
+   class for one), checked in ENV, with LOCALS ({name #{kind}}, from
+   *routine-locals*): its name; whether it is a :function or a :method; its
+   parameters, each with its kind of range (type-kind) and the values its
+   type allows (a refinement's, or else every value); the kind of its
+   result; its contract, body and rescue; and :entry?, whether it is in the
+   file being verified rather than one it interns."
+  [env class-name method locals]
+  (when-not (:declaration-only? method)
+    (let [kind-of #(when (some? %) (type-kind env %))]
+      (swap! *routines* conj
+             {:name (or (:function-name method) (:name method))
+              :class class-name
+              :kind (if (:function-name method) :function :method)
+              :entry? (nil? *checking-source-file*)
+              :params (mapv (fn [{:keys [name type]}]
+                              (let [k (kind-of type)]
+                                {:name name
+                                 :kind k
+                                 :range (when k (or (refinement-range env type k) (ranges/any-of k)))}))
+                            (:params method))
+              :result (kind-of (:return-type method))
+              :require (:require method)
+              :ensure (:ensure method)
+              :body (:body method)
+              :rescue (:rescue method)
+              :locals (into {} (map (fn [[n ks]] [n (when (= 1 (count ks)) (first ks))])) locals)
+              :line (or (:dbg/line method) (some :dbg/line (:body method)))}))))
+
 (defn check-method
   "Check a method definition. A free function's body is checked as its own
    for purity (*current-function*) and effects (*current-routine*); a
@@ -9136,8 +9181,13 @@
         (swap! (:notes *effects*) update *current-routine* #(or % {})))
       (binding [*fresh-locals* (if (and *effects* (not (:closure? method)))
                                  (fresh-locals [(:body method) (:rescue method)] (:params method))
-                                 *fresh-locals*)]
-        (with-retry-spans #(check-method* env class-name method))))))
+                                 *fresh-locals*)
+                *routine-locals* (if (and *routines* (not (:closure? method)))
+                                   (atom {})
+                                   *routine-locals*)]
+        (with-retry-spans #(check-method* env class-name method))
+        (when (and *routines* (not (:closure? method)))
+          (record-routine! env class-name method @*routine-locals*))))))
 
 (defn- check-method*
   [env class-name {:keys [name params return-type require body ensure rescue] :as method}]
@@ -12284,6 +12334,7 @@
                                             (:functions ast))
                                   (java.util.HashMap.))
              *call-sites* (when (:call-sites? opts) (atom []))
+             *routines* (when (:call-sites? opts) (atom []))
              *purity* (when (:call-sites? opts) (atom {}))
              *effects* (when (:call-sites? opts)
                          {:log (atom []) :notes (atom {})
@@ -12294,7 +12345,7 @@
                     :lambda-types @*inferred-lambda-types*
                     :extension-calls *extension-calls*
                     :refinement-sites *refinement-sites*)
-       *call-sites* (assoc :call-sites @*call-sites* :purity @*purity*
+       *call-sites* (assoc :call-sites @*call-sites* :purity @*purity* :routines @*routines*
                            :effects {:log @(:log *effects*)
                                      :notes (assoc @(:notes *effects*) [:heap-comparators]
                                                    (if @(:comparator? *effects*)

@@ -98,7 +98,8 @@
 (deftest string-ranges-as-facts
   (is (= ["(or (= |s| \"\") (= |s| \"ab\") false)"]
          (smt/range-facts "s" (r/string-values ["ab" ""]))))
-  (is (= ["(<= 1 (str.len |s|))" "(<= (str.len |s|) 9223372036854775807)" "(not (= |s| \"ab\"))"]
+  (is (= ["(<= 1 (str.len |s|))" "(<= (str.len |s|) 9223372036854775807)" "(<= (str.len |s|) 2147483647)"
+          "(not (= |s| \"ab\"))"]
          (smt/range-facts "s" (r/string-range (r/int-range 1 Long/MAX_VALUE) ["ab"]))))
   (is (= ["(<= (- 3) |n|)" "(<= |n| 3)" "(not (= |n| 0))"]
          (smt/range-facts "n" (r/without (r/int-range -3 3) 0)))))

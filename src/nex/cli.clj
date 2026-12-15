@@ -239,14 +239,14 @@ For more information, visit: https://github.com/vijaymathew/nex"))
       (when-not (.isFile file)
         (fail! (str "Error: no such file: " path)))
       ;; A file that does not parse or type-check cannot be verified.
-      (let [calls (try (verify (.getPath file) (assoc opts :display-path path))
+      (let [{:keys [calls routines]} (try (verify (.getPath file) (assoc opts :display-path path))
                        (catch Exception e
                          (binding [*out* *err*]
                            (println (str "Error: " (or (ex-message e) e))))
                          (flush)
                          (System/exit 2)))]
         (flush)
-        (System/exit (exit-status calls (:strict? opts)))))))
+        (System/exit (exit-status calls routines (:strict? opts)))))))
 
 (defn- cmd-eval [[code]]
   (when (nil? code)

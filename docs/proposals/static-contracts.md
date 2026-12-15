@@ -6,7 +6,9 @@ uses the range evaluator (`src/nex/ranges.clj`) and facts that the type
 checker holds (`src/nex/typechecker.clj`). So is step 3: `nex verify` for
 calls (`src/nex/verify.clj`), with the extra facts proofs need, and the
 first two parts of step 4, value and state [known
-conditions](#known-conditions), and step 5, strings in ranges. This
+conditions](#known-conditions), step 5, strings in ranges, the first part
+of step 6, Z3 as a second prover (`src/nex/smt.clj`, `src/nex/z3.clj`), and
+step 7, proving routines without loops (`src/nex/prove.clj`). This
 proposal covers the steps after them.
 
 ## Summary
@@ -1061,6 +1063,33 @@ Each step can be merged on its own.
    2. *Getting Z3 to users:* the installers, and `nex verify` on its first
       run (see [Installing Z3](#installing-z3)).
 7. **Stage A without loops:** postconditions, overflow, division and calls.
+   *Done.* `src/nex/prove.clj` runs each routine's body symbolically: each
+   variable holds an SMT-LIB term over the parameters, and a path
+   condition says which inputs reach the code. An obligation is asked of
+   Z3 with only what is known before it runs, in Nex's order: the
+   precondition, the path, what earlier code made true. Code that raises
+   ends its path. A call of a free function is judged by its contract,
+   where the call runs. After an `if`, a variable the branches leave
+   different gets a new value, equal to each branch's on its path: Z3 5.5.0
+   could not decide `(= (ite c s "B") "")` on strings in a minute, but
+   decides the same with a new value at once. A Nex string is no longer
+   than 2³¹ − 1 characters, Java's limit, and Z3 is told so. A statement
+   not followed yet, such as a loop, forgets what it assigns and is
+   reported. When an obligation is not proved and depends on a value
+   nothing is known of, the reason says where that value came from, not
+   the values Z3 found. A routine is proved when its parameters are
+   `Integer`, `Boolean` or `String` and it has no `rescue`; `old` of a
+   field, and fields, are values nothing is known of until stage C.
+
+   Across `examples/` and `lib/`, 656 of 3,247 routines are proved this
+   way, with 849 obligations, in a minute. 182 are proved. Of the rest, 30
+   come with values from Z3 that break them: 28 overflows, such as
+   `position + velocity` with no bound on either, and 2 divisions by 0
+   (`is_divisor(n, i)` with `i` 0). 115 depend on what a function returns
+   beyond its postcondition, and 522 on something not followed: an object,
+   a feature call, or one of 427 loops. The tests check each proof
+   against running the routine with the interpreter for every input in
+   small ranges, over 120 routines made at random.
 8. **Stage A with loops:** invariants, variants, the report for loops without an
    invariant, and `invariant` in `repeat` and `across`.
 9. **Failing inputs:** run what Z3 suggests, with the machinery of `nex check`.
