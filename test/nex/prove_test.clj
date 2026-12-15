@@ -57,8 +57,19 @@
   (is (= [] (kinds "function f(a: Integer) require big: a + 1 > 0 do end" "f"))))
 
 (deftest what-is-not-followed
-  (testing "a loop: what it assigns is forgotten, and it is reported"
+  (testing "a block with a rescue: what it assigns is forgotten, and it is reported"
     (let [{:keys [unfollowed]} (obligations-of "function f(n: Integer): Integer
+  do
+    do
+      result := n
+    rescue
+      result := 0
+    end
+  end" "f")]
+      (is (= 1 (count unfollowed)))
+      (is (= ["result"] (:forgotten (first unfollowed))))))
+  (testing "a loop is followed, and what it assigns is noted"
+    (let [{:keys [unfollowed loops] :as p} (obligations-of "function f(n: Integer): Integer
   do
     from
       let i := 0
@@ -67,8 +78,37 @@
       result := result + 2
     end
   end" "f")]
-      (is (= 1 (count unfollowed)))
-      (is (= ["result"] (:forgotten (first unfollowed))))))
+      (is (empty? unfollowed))
+      (is (= [{:names ["result"] :invariant? false :variant? false}]
+             (map #(dissoc % :node) loops))
+          "a name the loop declares is gone after it")
+      (is (= ["line 3: this loop has no invariant, so after it nothing is known of result but that `until` holds"
+              "line 3: this loop has no variant, so nothing shows it ends"]
+             (v/loop-notes p)))))
+  (testing "what a loop asks"
+    (is (= [:invariant-entry :overflow :variant-bound :overflow :invariant-kept :variant-decreases]
+           (kinds "function f(n: Integer): Integer
+  require
+    small: n >= 0 and n < 100
+  do
+    from
+      let i := 0
+    invariant
+      bounded: i <= n
+    variant
+      n - i
+    until i >= n do
+      i := i + 1
+    end
+  end" "f"))
+        "the variant's own `n - i` is asked once, where a pass starts"))
+  (testing "a repeat's own count of passes asks nothing"
+    (is (= [] (kinds "function f(n: Integer) do repeat n do print(1) end end" "f"))))
+  (testing "a repeat and an across say nothing of a variant: they cannot have one"
+    (is (= ["line 1: this loop has no invariant, so after it nothing is known of result but that `until` holds"]
+           (v/loop-notes (obligations-of "function f(n: Integer): Integer do repeat n do result := 1 end end" "f"))))
+    (is (= ["line 1: this loop has no invariant, so after it nothing is known of result but that `until` holds"]
+           (v/loop-notes (obligations-of "function f(n: Integer): Integer do across \"ab\" as c do result := 1 end end" "f")))))
   (testing "a routine with a rescue is not proved"
     (is (not (prove/in-scope? (first (routines "function f(a: Integer): Integer do result := a rescue retry end"))))))
   (testing "nor one with a parameter of a type not followed"
@@ -217,8 +257,111 @@ function twice(x: Integer): Integer
     (testing "a negative literal"
       (is (= [[:overflow :proved] [:ensure :proved]]
              (proved "function f(): Integer do result := -(5) ensure negative: result = 0 - 5 end" "f" path))))
-    (testing "a loop forgets what it assigns"
-      (is (= [[:ensure :unknown]]
+    (testing "a loop, through its invariant and variant"
+      (is (= [[:overflow :proved] [:overflow :proved] [:invariant-entry :proved] [:invariant-entry :proved]
+              [:variant-bound :proved]
+              [:overflow :proved] [:overflow :proved]
+              [:overflow :proved] [:overflow :proved] [:invariant-kept :proved] [:invariant-kept :proved]
+              [:variant-decreases :proved]
+              [:overflow :proved] [:overflow :proved] [:overflow :proved] [:ensure :proved]]
+             (proved "function quotient(a, b: Integer): Integer
+  require
+    not_negative: a >= 0
+    positive: b > 0
+  do
+    from
+      let left := a
+    invariant
+      split: a = result * b + left
+      enough: left >= 0
+    variant
+      left
+    until
+      left < b
+    do
+      left := left - b
+      result := result + 1
+    end
+  ensure
+    close: result * b <= a and a - result * b < b
+  end" "quotient" path))
+          "`left - b` needs `enough`, which a pass may assume"))
+    (testing "after a loop, `until` holds"
+      (is (= [[:overflow :proved] [:ensure :proved]]
+             (proved "function count_up(n: Integer): Integer
+  do
+    let i := 0
+    from
+    until i >= n do
+      i := i + 1
+    end
+    result := i
+  ensure
+    at_least: result >= n
+  end" "count_up" path))))
+    (testing "a loop may make no passes"
+      (is (= [[:invariant-entry :proved] [:overflow :proved] [:invariant-kept :proved] [:ensure :unknown]]
+             (proved "function f(n: Integer): Integer
+  do
+    let i := 0
+    from
+    invariant
+      not_negative: i >= 0
+    until i >= n do
+      i := i + 1
+    end
+    result := i
+  ensure
+    some: result >= 1
+  end" "f" path))))
+    (testing "a variant need not decrease on the last pass"
+      (is (= [[:invariant-entry :proved] [:overflow :proved] [:variant-bound :proved]
+              [:overflow :proved] [:invariant-kept :proved] [:variant-decreases :proved]]
+             (proved "function f() do
+    from
+      let i := 0
+    invariant
+      not_negative: i >= 0
+    variant
+      when i >= 3 then 50 else 3 - i end
+    until i >= 3 do
+      i := i + 1
+    end
+  end" "f" path))))
+    (testing "why an obligation in a loop is not proved"
+      (let [[why] (reasons "function f(n: Integer): Integer
+  require
+    small: n >= 0 and n <= 10
+  do
+    from
+      let i := 0
+    invariant
+      not_negative: result >= 0
+    until i >= n do
+      i := i + 1
+      result := result + i
+    end
+  end" "f" path)]
+        (is (re-find #"^Z3 finds it fails when n is -?\d+; where a pass starts, i is -?\d+, result is \d+, unless the invariant of the loop at line 5 says too little$" why)
+            "with the state a pass starts in, which the invariant allows"))
+      (is (= ["it depends on `i` after some passes of the loop at line 1, which has no invariant: add one that says what each pass keeps true"]
+             (reasons "function f(n: Integer): Integer do from let i := 0 until i = n do i := i + 1 end end" "f" path)))
+      (let [[why] (reasons "function f(n: Integer): Integer
+  require
+    small: n >= 0 and n <= 10
+  do
+    let i := 0
+    repeat n
+    invariant
+      bounded: i <= n
+    do
+      i := i + 1
+    end
+  end" "f" path)]
+        (is (str/includes? why "the count of passes is")
+            "repeat's own count, which the invariant cannot name")))
+    (testing "after a loop with no invariant, only `until` is known"
+      (is (= [[:overflow :proved] [:ensure :unknown]]
              (proved "function f(n: Integer): Integer
   do
     from
@@ -286,27 +429,49 @@ end" "get" path))))))
 (def ^:private int-leaf
   (gen/elements ["a" "b" "x" "result" "0" "1" "2" "-1" "-2" "9223372036854775807"]))
 
-(defn- int-expr [depth]
+(def ^:private loop-leaf
+  "In a loop's invariant and variant, its count of passes `k` too."
+  (gen/one-of [int-leaf (gen/return "k")]))
+
+(defn- int-expr
+  ([depth] (int-expr depth int-leaf))
+  ([depth leaf]
   (if (zero? depth)
-    int-leaf
-    (let [sub (int-expr (dec depth))]
-      (gen/frequency [[2 int-leaf]
+    leaf
+    (let [sub (int-expr (dec depth) leaf)]
+      (gen/frequency [[2 leaf]
                       [4 (gen/let [op (gen/elements ["+" "-" "*" "/" "%"]) l sub r sub]
                            (str "(" l " " op " " r ")"))]
                       ;; `(- e)`: `--` would start a comment
-                      [1 (gen/fmap #(str "(- " % ")") sub)]]))))
+                      [1 (gen/fmap #(str "(- " % ")") sub)]])))))
 
-(defn- condition [depth]
-  (let [ints (int-expr 1)
+(defn- condition
+  ([depth] (condition depth int-leaf))
+  ([depth leaf]
+  (let [ints (int-expr 1 leaf)
         compare (gen/let [op (gen/elements ["=" "/=" "<" "<=" ">" ">="]) l ints r ints]
                   (str "(" l " " op " " r ")"))]
     (if (zero? depth)
       compare
-      (let [sub (condition (dec depth))]
+      (let [sub (condition (dec depth) leaf)]
         (gen/frequency [[3 compare]
                         [2 (gen/let [op (gen/elements ["and" "or" "implies"]) l sub r sub]
                              (str "(" l " " op " " r ")"))]
-                        [1 (gen/fmap #(str "(not " % ")") sub)]])))))
+                        [1 (gen/fmap #(str "(not " % ")") sub)]]))))))
+
+(defn- a-loop
+  "A loop of at most 3 passes, counted in `k`, with BODY, and an invariant
+   and a variant made at random. A body that never assigns `k` cannot keep
+   it from ending."
+  [body]
+  (gen/let [invariant (gen/one-of [(condition 1 loop-leaf)
+                                   (gen/return "k >= 0 and k <= 3")
+                                   (gen/let [c (condition 0 loop-leaf)] (str "k <= 3 and " c))])
+            variant (gen/one-of [(int-expr 1 loop-leaf) (gen/return "3 - k")])
+            stop (gen/one-of [(gen/return "k >= 3") (gen/let [c (condition 0 loop-leaf)] (str "k >= 3 or " c))])
+            body body]
+    (str "from\nlet k := 0\ninvariant\ni: " invariant "\nvariant\n" variant
+         "\nuntil " stop " do\n" body "\nk := k + 1\nend")))
 
 (defn- statements [depth]
   (let [assign (gen/let [target (gen/elements ["x" "result"]) e (int-expr 2)]
@@ -317,6 +482,8 @@ end" "get" path))))))
                  assign
                  (gen/frequency
                   [[4 assign]
+                   ;; Loops only at the top, so `k` is never declared twice.
+                   [(if (= 2 depth) 2 0) (a-loop (statements (dec depth)))]
                    [2 (gen/let [c (condition 1) t (statements (dec depth)) e (statements (dec depth))]
                         (str "if " c " then\n" t "\nelse\n" e "\nend"))]
                    [1 (gen/let [c (condition 1)]
@@ -359,8 +526,8 @@ end" "get" path))))))
 
 (deftest z3-proofs-hold-when-run
   (with-z3 [path]
-    (let [cases (gen/sample routine-gen 120)
-          counted (atom {:ensure 0 :safe 0})]
+    (let [cases (map #(gen/generate routine-gen 30 %) (range 200))
+          counted (atom {:ensure 0 :safe 0 :invariant 0 :variant 0})]
       (doseq [{:keys [ranges source]} cases
               :let [r (tc/type-check (p/ast source) {:call-sites? true})]
               :when (:success r)]
@@ -368,7 +535,20 @@ end" "get" path))))))
               os (:obligations proof)
               safe? (every? #(= :proved (:result %)) (filter #(#{:overflow :division} (:kind %)) os))
               ensured? (every? #(= :proved (:result %)) (filter #(= :ensure (:kind %)) os))
+              proved-all? (fn [kinds]
+                            (let [these (filter #(kinds (:kind %)) os)]
+                              (and (seq these) (every? #(= :proved (:result %)) these))))
               outcomes (run-for-each-input source ranges)]
+          ;; An operation that overflows raises before any check it could
+          ;; hide, so these need not wait for `safe?`.
+          (when (proved-all? #{:invariant-entry :invariant-kept})
+            (swap! counted update :invariant inc)
+            (doseq [o outcomes]
+              (is (not (re-find #"(?i)loop invariant" o)) [source o])))
+          (when (proved-all? #{:variant-bound :variant-decreases})
+            (swap! counted update :variant inc)
+            (doseq [o outcomes]
+              (is (not (re-find #"(?i)variant must" o)) [source o])))
           (when safe?
             (swap! counted update :safe inc)
             (doseq [o outcomes]
@@ -379,4 +559,6 @@ end" "get" path))))))
               (is (not (re-find #"(?i)postcondition" o)) [source o])))))
       (testing "and enough are proved for this to test something"
         (is (< 20 (:safe @counted)) @counted)
-        (is (< 10 (:ensure @counted)) @counted)))))
+        (is (< 10 (:ensure @counted)) @counted)
+        (is (< 5 (:invariant @counted)) @counted)
+        (is (< 5 (:variant @counted)) @counted)))))

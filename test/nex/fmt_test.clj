@@ -396,3 +396,30 @@
   (testing "`extend` as an ordinary name is left alone"
     (formats-to (lines "let extend := 3" "print(extend)")
                 (lines "let extend := 3" "print(extend)"))))
+
+(deftest loop-invariants
+  (testing "in `repeat` and `across`, laid out as in `from`"
+    (formats-to (lines "repeat n"
+                       "    invariant"
+                       "  counted: result >= 0"
+                       "      do"
+                       "result := result + 1"
+                       "end"
+                       "across xs as x"
+                       "invariant"
+                       "not_negative: total >= 0"
+                       "do"
+                       "total := total + x"
+                       "end")
+                (lines "repeat n"
+                       "invariant"
+                       "  counted: result >= 0"
+                       "do"
+                       "  result := result + 1"
+                       "end"
+                       "across xs as x"
+                       "invariant"
+                       "  not_negative: total >= 0"
+                       "do"
+                       "  total := total + x"
+                       "end"))))

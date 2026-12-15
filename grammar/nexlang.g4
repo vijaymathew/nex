@@ -356,12 +356,15 @@ loopStatement
     : FROM block invariantClause? variantClause? UNTIL expression DO block rescueClause? END
     ;
 
+// An invariant is checked as in a `from` loop: before each pass, and after
+// the body. In an `across` it cannot name the element: that is bound in the
+// body.
 repeatStatement
-    : REPEAT expression DO block rescueClause? END
+    : REPEAT expression invariantClause? DO block rescueClause? END
     ;
 
 acrossStatement
-    : ACROSS expression AS IDENTIFIER DO block rescueClause? END
+    : ACROSS expression AS IDENTIFIER invariantClause? DO block rescueClause? END
     ;
 
 withStatement

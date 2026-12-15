@@ -252,6 +252,16 @@
     {:count (:right until)
      :body (vec (butlast body))}))
 
+(defn- loop-invariant
+  "The `invariant` clause of the loop STMT at LEVEL, or nil."
+  [stmt level]
+  (when (:invariant stmt)
+    (str (indent level) "invariant\n"
+         (str/join "\n" (map #(str (indent (inc level))
+                                   (when (:label %) (str (:label %) ": "))
+                                   (format-expression (or (:condition %) (:expr %))))
+                             (:invariant stmt))))))
+
 (defn format-statements
   "STMTS, one per line, at indentation LEVEL."
   [stmts level]
@@ -303,23 +313,26 @@
                               (format-statements (:else stmt) (inc level))])
                            [(str ind "end")]))
         :loop (if-let [{:keys [collection name body]} (across-loop stmt)]
-                (str/join "\n" [(str ind "across " (format-expression collection) " as " name " do")
-                                (format-statements body (inc level))
-                                (str ind "end")])
+                (str/join "\n" (remove nil?
+                                       [(str ind "across " (format-expression collection) " as " name
+                                             (if (:invariant stmt) "" " do"))
+                                        (loop-invariant stmt level)
+                                        (when (:invariant stmt) (str ind "do"))
+                                        (format-statements body (inc level))
+                                        (str ind "end")]))
                 (if-let [{:keys [count body]} (repeat-loop stmt)]
-                  (str/join "\n" [(str ind "repeat " (format-expression count) " do")
-                                  (format-statements body (inc level))
-                                  (str ind "end")])
+                  (str/join "\n" (remove nil?
+                                         [(str ind "repeat " (format-expression count)
+                                               (if (:invariant stmt) "" " do"))
+                                          (loop-invariant stmt level)
+                                          (when (:invariant stmt) (str ind "do"))
+                                          (format-statements body (inc level))
+                                          (str ind "end")]))
                   (str/join "\n"
                             (remove nil?
                                     [(str ind "from")
                                      (when (seq (:init stmt)) (format-statements (:init stmt) (inc level)))
-                                     (when (:invariant stmt)
-                                       (str (indent (inc level)) "invariant\n"
-                                            (str/join "\n" (map #(str (indent (+ level 2))
-                                                                      (when (:label %) (str (:label %) ": "))
-                                                                      (format-expression (or (:condition %) (:expr %))))
-                                                                (:invariant stmt)))))
+                                     (loop-invariant stmt level)
                                      (when (:variant stmt)
                                        (str (indent (inc level)) "variant\n"
                                             (str (indent (+ level 2)) (format-expression (:variant stmt)))))
@@ -460,7 +473,7 @@
    :do #{"ensure" "rescue"}
    :if #{"then" "elseif" "else"}
    :loop #{"invariant" "variant" "until" "do" "rescue"}
-   :block-loop #{"do" "rescue"}
+   :block-loop #{"invariant" "do" "rescue"}
    :case #{"else"}
    :select #{"when" "timeout" "else"}})
 

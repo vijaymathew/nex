@@ -3088,6 +3088,7 @@
 (defn- handle-repeat-statement
   [[_ _repeat-kw count-expr & rest]]
   (let [cleaned (remove #(#{"do" "end"} %) rest)
+        invariant-clause (first (filter #(and (sequential? %) (= :invariantClause (first %))) cleaned))
         body-block (first (filter #(and (sequential? %) (= :block (first %))) cleaned))
         rescue-clause (first (filter #(and (sequential? %) (= :rescueClause (first %))) cleaned))
         counter-name "__repeat_i__"
@@ -3106,7 +3107,7 @@
                               rescue)]
     {:type :loop
      :init init'
-     :invariant nil
+     :invariant (when invariant-clause (transform-node invariant-clause))
      :variant nil
      :until until'
      :body (conj (vec body')
@@ -3120,6 +3121,7 @@
 (defn- handle-across-statement
   [[_ _across-kw collection-expr _as-kw alias-name & rest]]
   (let [cleaned (remove #(#{"do" "end"} %) rest)
+        invariant-clause (first (filter #(and (sequential? %) (= :invariantClause (first %))) cleaned))
         body-block (first (filter #(and (sequential? %) (= :block (first %))) cleaned))
         rescue-clause (first (filter #(and (sequential? %) (= :rescueClause (first %))) cleaned))
         cursor-name (str "__across_c_" (swap! next-fn-id inc) "__")
@@ -3152,7 +3154,7 @@
                               rescue)]
     {:type :loop
      :init init'
-     :invariant nil
+     :invariant (when invariant-clause (transform-node invariant-clause))
      :variant nil
      :until until'
      :body (vec (concat

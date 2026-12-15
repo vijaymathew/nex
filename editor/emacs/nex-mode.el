@@ -237,7 +237,7 @@
     (do "ensure" "rescue")
     (if "then" "elseif" "else")
     (loop "invariant" "variant" "until" "do" "rescue")
-    (block-loop "do" "rescue")
+    (block-loop "invariant" "do" "rescue")
     (case "else")
     (select "when" "timeout" "else"))
   "For each kind of block, the words that start one of its clauses.")

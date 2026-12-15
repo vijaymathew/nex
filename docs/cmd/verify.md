@@ -225,11 +225,74 @@ follow yet is reported instead of guessed at:
 
 - a value read from an object, a feature call other than a string's
   `length`, or a `Real`: the reason names it;
-- a loop: what it asks is not checked, and what it assigns is not known
-  after it. Loops come next.
+- a block with a `rescue`: what it asks is not checked, and what it
+  assigns is not known after it.
 
 Every proof is checked by the tests against running the routine for each
 input in small ranges.
+
+### Loops
+
+A loop may make any number of passes, so its invariant stands for them.
+`nex verify` asks:
+
+- that the invariant holds when the loop starts, and again after a pass
+  that starts in any state where it holds and `until` is false;
+- that the variant is not negative where a pass starts, and is smaller
+  where the next one starts.
+
+After the loop, what the loop assigns is known only through the invariant
+and `until`. So the invariant must say what the code after the loop
+needs:
+
+```nex
+function quotient(a, b: Integer): Integer
+  require
+    not_negative: a >= 0
+    positive: b > 0
+  do
+    from
+      let left := a
+    invariant
+      split: a = result * b + left
+      enough: left >= 0
+    variant
+      left
+    until
+      left < b
+    do
+      left := left - b
+      result := result + 1
+    end
+  ensure
+    close: result * b <= a and a - result * b < b
+  end
+```
+
+Every obligation of `quotient` is proved, `left - b` too, since `enough`
+holds where a pass starts. When an invariant says too little, the reason
+gives the state a pass starts in, which the invariant allows but no real
+pass may reach:
+
+```text
+    line 36   `x + y` fits in an Integer
+              Z3 finds it fails when a is 1, b is 1; where a pass starts,
+              x is 4611686018427387905, y is 4611686018427387903, unless
+              the invariant of the loop at line 30 says too little
+```
+
+A loop without an invariant is checked as one whose invariant is `true`,
+and noted, with a `from` loop without a variant:
+
+```text
+    line 43: this loop has no invariant, so after it nothing is known of i but that `until` holds
+    line 43: this loop has no variant, so nothing shows it ends
+```
+
+`repeat` and `across` take an invariant too, but no variant. A `repeat`'s
+count of passes has no name, so its invariant cannot say how many passes
+have been made; the reason shows it as *the count of passes*. Use `from`
+when the invariant needs it.
 
 ## Why a call is unknown
 

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **`repeat` and `across` take an invariant**, written before `do` as in
+  `from`, and checked the same way: before each pass and after it.
+- **`nex verify` proves loops.** Each loop's invariant must hold when it
+  starts and after each pass, and its variant must be non-negative and
+  decrease; after the loop, the invariant and `until` are what is known of
+  what it assigns. A loop without an invariant is still checked, and noted.
+  When an invariant says too little, the reason shows the state a pass
+  starts in that it allows.
+
 - **Nex gets Z3 for `nex verify`.** The installers download Z3 5.5.0 into
   `~/.nex/z3` (`--no-z3` or `-NoZ3` skips it), and `nex verify` does the
   first time it runs when there is none. The download is checked against a
