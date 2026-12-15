@@ -46,6 +46,7 @@ Options go to the script block form:
 | `-InstallDir DIR` | install somewhere else |
 | `-InstallDeps` | install Java with `winget` without asking |
 | `-NoModifyPath` | leave your `PATH` alone |
+| `-NoZ3` | do not download Z3 (see below) |
 | `-Uninstall` | remove Nex and its `PATH` entry |
 
 With the one-line form, set `$env:NEX_VERSION`, `$env:NEX_INSTALL_DIR` or
@@ -171,6 +172,11 @@ The installation script will:
      (`scripts/package-release.sh` builds both)
    - Executable: `/usr/local/bin/nex`, a link to `/usr/local/lib/nex/bin/nex`
 5. **Verify** - Run a test program with the installed `nex`.
+6. **Get Z3** - Download Z3, which [`nex verify`](docs/cmd/verify.md) uses
+   to prove routines, into `~/.nex/z3` (about 40 MB), checked against a
+   checksum Nex holds. `--no-z3` skips it; `nex verify` then downloads Z3
+   the first time it runs. The Windows installer does the same, into
+   `%USERPROFILE%\.nex\z3`, and `-Uninstall` removes it.
 
 `sudo` is used only when the install directories are not writable by you, so a
 `--prefix` inside your home directory needs no administrator rights.

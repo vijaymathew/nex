@@ -62,11 +62,13 @@
                            (.write w ^String input)))
           output (future (slurp (.getInputStream p) :encoding "UTF-8"))]
       (if (.waitFor p seconds TimeUnit/SECONDS)
+        ;; A program that ends before reading its input fails the writer.
         (do @writer [(.exitValue p) @output])
         (do (.destroyForcibly p)
             (future-cancel writer)
             nil)))
-    (catch java.io.IOException _ nil)))
+    (catch java.io.IOException _ nil)
+    (catch java.util.concurrent.ExecutionException _ nil)))
 
 (defn version
   "The version Z3 at PATH says it is, as `4.13.0`, or nil."

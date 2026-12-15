@@ -8,7 +8,8 @@ calls (`src/nex/verify.clj`), with the extra facts proofs need, and the
 first two parts of step 4, value and state [known
 conditions](#known-conditions), step 5, strings in ranges, the first part
 of step 6, Z3 as a second prover (`src/nex/smt.clj`, `src/nex/z3.clj`), and
-step 7, proving routines without loops (`src/nex/prove.clj`). This
+step 7, proving routines without loops (`src/nex/prove.clj`), and the
+installers and `nex verify` getting Z3 (`src/nex/z3_install.clj`). This
 proposal covers the steps after them.
 
 ## Summary
@@ -872,10 +873,11 @@ Z3 is under the MIT license, so Nex may give it out with its own files,
 together with that license. Z3's releases have programs built for Linux, macOS
 and Windows, on x64 and arm64.
 
-- **The installer gets it.** `install.sh` and `install.ps1` download one chosen
-  release of Z3 for the user's system and put it with `nex.jar`. They check it
-  against a checksum written into the installer, as they already check Nex's
-  own release against `SHA256SUMS`. An option skips it.
+- **The installer gets it.** `install.sh` and `install.ps1` run the installed
+  `nex verify --install-z3`, which downloads one chosen release of Z3 for the
+  user's system into the user's Nex folder (`~/.nex/z3`) and checks it
+  against a checksum written into Nex. So the checksums are in one place,
+  not one copy in each installer. `--no-z3` (`-NoZ3`) skips it.
 - **Otherwise `nex verify` gets it, the first time it runs.** It downloads the
   same release, checks it against a checksum built into Nex, and keeps it in
   the user's Nex folder. People who never run `nex verify` do not download it.
@@ -886,7 +888,7 @@ and Windows, on x64 and arm64.
   warning that its answers may differ.
 - **Some systems have no built Z3**, such as Linux with musl (Alpine), or with
   an older glibc than Z3 was built for. There, `nex verify` says how to install
-  Z3 on that system, and stops.
+  Z3 on that system, and goes on with ranges only.
 
 Nex does not load Z3 into its own process, though Maven packages exist that
 would allow it, such as `tools.aqua:z3-turnkey`. Those would make every Nex
@@ -1061,7 +1063,20 @@ Each step can be merged on its own.
       Z3 gives against running the condition for every value in small
       ranges, and that `/`, `%` and overflow are as in Nex.
    2. *Getting Z3 to users:* the installers, and `nex verify` on its first
-      run (see [Installing Z3](#installing-z3)).
+      run (see [Installing Z3](#installing-z3)). *Done.*
+      `src/nex/z3_install.clj` holds Z3 5.5.0's checksum for each system
+      and downloads the build for this one into `~/.nex/z3`, with Z3's
+      license and a `VERSION` file. The builds are the release's Python
+      packages, zip files with a `z3` that runs on its own: the release's
+      own zip for Linux on x64 needs glibc 2.43, newer than Ubuntu 24.04
+      has, and the package needs 2.27. `nex verify --install-z3` does
+      only that; both installers run it, with an option to skip it, and
+      `nex verify` runs it when `NEX_Z3` names no Z3 and Nex's copy is
+      missing or another version. A failure never stops `nex verify`: it
+      goes on with ranges, or with a Z3 on the `PATH`. The tests download
+      nothing: a zip made by the test stands in, read from a `file:` URL.
+      Each real build was checked once by hand: its checksum, and what it
+      holds; the one for Linux on x64 was run.
 7. **Stage A without loops:** postconditions, overflow, division and calls.
    *Done.* `src/nex/prove.clj` runs each routine's body symbolically: each
    variable holds an SMT-LIB term over the parameters, and a path

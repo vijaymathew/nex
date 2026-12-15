@@ -190,6 +190,15 @@ function f(a, b: Integer)
                 (fn [path] (is (= [:unknown] (map :result (verified related path)))))))
     (testing "a Z3 that cannot be run changes nothing"
       (is (= [:unknown] (map :result (verified related "/no/such/z3")))))
+    (testing "nor one that ends without reading what it is asked"
+      (let [file (java.io.File/createTempFile "z3-quits" ".sh")]
+        (try
+          (spit file "#!/bin/sh\nexit 3\n")
+          (.setExecutable file true)
+          (is (nil? (z3/check (.getPath file) (repeat 2000 {:script (apply str (repeat 200 ";"))})))
+              "more than a pipe holds, so writing it fails")
+          (is (= [:unknown] (map :result (verified related (.getPath file)))))
+          (finally (.delete file)))))
     (testing "a call ranges prove is not asked"
       (stand-in "sat" "((|a| 5))"
                 (fn [path]

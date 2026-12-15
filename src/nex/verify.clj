@@ -31,7 +31,8 @@
             [nex.ranges :as ranges]
             [nex.smt :as smt]
             [nex.static-contracts :as sc]
-            [nex.z3 :as z3]))
+            [nex.z3 :as z3]
+            [nex.z3-install :as z3-install]))
 
 ;; ---------------------------------------------------------------------------
 ;; Obligations
@@ -696,7 +697,8 @@
   [path opts]
   (let [{:keys [call-sites routines purity effects]} (nex-eval/prepare-file path {:call-sites? true})
         z3 (when-not (:no-z3? opts) (z3/find-z3))
-        z3-path (when (and z3 (z3/version (:path z3))) (:path z3))
+        z3-version (when z3 (z3/version (:path z3)))
+        z3-path (when z3-version (:path z3))
         calls (verify-call-sites call-sites purity effects z3-path)
         proofs (prove-routines routines z3-path)
         shown (or (:display-path opts) path)]
@@ -706,6 +708,10 @@
                         (nil? z3-path) :failed))
     (when (seq proofs)
       (print-routines shown proofs (:all? opts)))
+    (when (and z3-version (not= z3-version z3-install/version))
+      (println)
+      (println (str "This used Z3 " z3-version ", at " (:path z3) ". Nex is tested with Z3 "
+                    z3-install/version ",\nand another version may prove more or less.")))
     {:calls calls :routines proofs}))
 
 (def usage
@@ -721,11 +727,16 @@ body of each routine against its contract.
 Each call is proved, unknown (with the reason), or failed: it can never
 meet its precondition.
 
+The first time it runs, it downloads Z3 into Nex's own folder, unless
+NEX_Z3 names a Z3 to use.
+
 Options:
-  --all       List the proved calls too
-  --strict    Exit with status 1 when a call or an obligation of a routine
-              is not proved
-  --no-z3     Do not use Z3, even when it is found")
+  --all         List the proved calls too
+  --strict      Exit with status 1 when a call or an obligation of a
+                routine is not proved
+  --no-z3       Do not use Z3, and do not download it
+  --install-z3  Only download Z3 into Nex's own folder (the installers
+                run this)")
 
 (defn parse-args
   "[path opts] from the command line, or throws with a message."

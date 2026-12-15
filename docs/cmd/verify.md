@@ -157,6 +157,33 @@ Without it, only the values and conditions are used, and the report says
 so. Each question has a limit on Z3's count of its own work, not on time,
 so that a slow machine gets the same answers as a fast one.
 
+### Where Z3 comes from
+
+Nex uses one release of Z3, 5.5.0, so that everyone gets the same answers.
+The installers download it, and so does `nex verify` the first time it
+runs, unless `NEX_Z3` names a Z3 or `--no-z3` is given:
+
+```text
+$ nex verify report.nex
+Getting Z3 5.5.0 for nex verify (40 MB, once)...
+Installed Z3 in /home/ada/.nex/z3
+report.nex: 3 calls with preconditions
+...
+```
+
+The download is checked against a checksum that Nex holds, and is not used
+if it does not match. It goes in `~/.nex/z3`, with Z3's license. `nex
+verify --install-z3` downloads it and does nothing else.
+
+There is a build of Z3 for Linux (x64 with glibc 2.27 or later, arm64 with
+glibc 2.38 or later), macOS 13 or later, and Windows, on x64 and arm64. On
+other systems, such as Alpine Linux, which uses musl, `nex verify` says so
+and uses only values and conditions. Install Z3 another way there, such as
+`apk add z3`, and `nex verify` finds it on the `PATH`.
+
+When the Z3 used is not 5.5.0, the report ends by saying so, since
+another version may prove more or less.
+
 ## Proving routines
 
 With Z3, `nex verify` also checks the body of each routine against its
@@ -256,8 +283,9 @@ not verified.
 | Option | Meaning |
 |---|---|
 | `--all` | List the proved calls too |
-| `--strict` | Exit with status 1 when a call is not proved |
-| `--no-z3` | Do not use Z3, even when it is found |
+| `--strict` | Exit with status 1 when a call or an obligation of a routine is not proved |
+| `--no-z3` | Do not use Z3, and do not download it |
+| `--install-z3` | Only download Z3 into `~/.nex/z3`, then stop (the installers run this) |
 | `--help` | Show the options |
 
 `--classpath ENTRIES` works as for [`nex FILE`](run.md).

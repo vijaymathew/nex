@@ -2,7 +2,7 @@
 set -e
 
 # Nex Language Installation Script
-# Usage: ./install.sh [--install-deps] [--prefix DIR]
+# Usage: ./install.sh [--install-deps] [--prefix DIR] [--no-z3]
 #
 # Run from either of:
 #   - a prebuilt release folder (nex-<version>/, unpacked from the release
@@ -13,6 +13,7 @@ set -e
 VERSION="0.8.3"
 TARGET="jvm"
 INSTALL_DEPS=false
+NO_Z3=false
 INSTALL_PREFIX="${INSTALL_PREFIX:-/usr/local}"
 BIN_DIR="$INSTALL_PREFIX/bin"
 LIB_DIR="$INSTALL_PREFIX/lib/nex"
@@ -53,6 +54,10 @@ while [[ $# -gt 0 ]]; do
             INSTALL_DEPS=true
             shift
             ;;
+        --no-z3)
+            NO_Z3=true
+            shift
+            ;;
         --prefix)
             if [[ $# -lt 2 ]]; then
                 echo "Error: --prefix requires a directory argument."
@@ -64,7 +69,7 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --help|-h)
-            echo "Usage: ./install.sh [--install-deps] [--prefix DIR]"
+            echo "Usage: ./install.sh [--install-deps] [--prefix DIR] [--no-z3]"
             exit 0
             ;;
         *)
@@ -82,7 +87,7 @@ echo ""
 # Validate target
 if [[ "$TARGET" != "jvm" ]]; then
     echo "Error: Invalid target '$TARGET'. The only supported target is 'jvm'."
-    echo "Usage: ./install.sh [--install-deps] [--prefix DIR]"
+    echo "Usage: ./install.sh [--install-deps] [--prefix DIR] [--no-z3]"
     exit 1
 fi
 
@@ -455,6 +460,28 @@ verify_installation() {
     echo ""
 }
 
+# Z3 lets `nex verify` prove routines. Nex downloads it into the user's Nex
+# folder (~/.nex/z3) and checks it against a checksum Nex holds; without it,
+# `nex verify` would download it the first time it runs.
+install_z3() {
+    [[ "$NO_Z3" == true ]] && return
+    echo "Installing Z3 for nex verify (--no-z3 skips this)..."
+
+    # Run as the user who ran the installer, so Z3 goes in their home folder.
+    local runner=() status
+    if [[ $EUID -eq 0 && -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]]; then
+        runner=(sudo -u "$SUDO_USER" -H)
+    fi
+    "${runner[@]}" "$BIN_DIR/nex" verify --install-z3 2>&1 | sed 's/^/  /'
+    status="${PIPESTATUS[0]}"
+    if [[ "$status" -eq 0 ]]; then
+        echo "  ✓ Z3 installed"
+    else
+        echo "  Z3 was not installed; nex verify will try again the first time it runs."
+    fi
+    echo ""
+}
+
 # Main installation
 main() {
     choose_sudo
@@ -464,6 +491,7 @@ main() {
     install_files
     install_executable
     verify_installation
+    install_z3
 
     echo "╔════════════════════════════════════════════════════════════╗"
     echo "║          Nex Language Installed Successfully!              ║"
