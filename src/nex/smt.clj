@@ -1,0 +1,272 @@
+(ns nex.smt
+  "Nex conditions in SMT-LIB, the language Z3 reads
+   (docs/proposals/static-contracts.md, step 6).
+
+   An obligation becomes a *query*: the facts known where a call is made,
+   then the opposite of the condition to prove. Z3 is asked whether any
+   values make all of them true. `unsat` means none do, so the condition
+   holds for every value the facts allow; `sat` gives values that break it,
+   which may be impossible in practice when a fact was left out.
+
+   The translation must never claim more than is true:
+
+   - Z3's integers have no limit, but each Nex `Integer` fits in 64 bits,
+     and an operation whose result does not raises. So each operation's
+     result must fit, as part of the condition to prove (its *safe* part).
+     `and`, `or`, `implies` and `when` run their other sides only when
+     needed, and so the safe part asks only that what runs not raise.
+   - `/` rounds toward zero in Nex, not in SMT-LIB, and `%` takes the sign
+     of what is divided. Both raise for a zero divisor, and `/` for
+     `MIN / -1`.
+   - A String's `length` counts characters, as Z3's `str.len` does. Z3's
+     characters go up to U+2FFFF; a literal with a larger one is not
+     translated.
+   - A part of a condition this cannot translate (a feature call, a name
+     whose type it does not know, a `Real`) is never guessed at: a fact
+     with one is left out, which only weakens the query, and a condition to
+     prove with one is not sent at all.
+
+   Names are written as quoted symbols, `|count|`, so that no Nex name can
+   clash with a word of SMT-LIB."
+  (:require [clojure.string :as str]
+            [nex.ranges :as ranges]))
+
+(def ^:private MIN Long/MIN_VALUE)
+(def ^:private MAX Long/MAX_VALUE)
+
+(def preamble
+  "What every query begins with: 64-bit bounds, and Nex's `/` and `%`."
+  (str/join
+   "\n"
+   ["(set-option :produce-models true)"
+    "(set-option :smt.random_seed 0)"
+    "(set-logic ALL)"
+    (str "(define-fun nex-min () Int (- " (- (biginteger MIN)) "))")
+    (str "(define-fun nex-max () Int " MAX ")")
+    "(define-fun int64 ((x Int)) Bool (and (<= nex-min x) (<= x nex-max)))"
+    ;; rounds toward zero
+    "(define-fun nex-div ((x Int) (y Int)) Int"
+    "  (ite (= (>= x 0) (> y 0)) (div (abs x) (abs y)) (- (div (abs x) (abs y)))))"
+    ;; the sign of x
+    "(define-fun nex-mod ((x Int) (y Int)) Int (- x (* y (nex-div x y))))"]))
+
+;; ---------------------------------------------------------------------------
+;; Terms
+
+(defn symbol-for
+  "Nex name NAME as an SMT-LIB symbol."
+  [name]
+  (str "|" name "|"))
+
+(defn- int-literal [v]
+  (if (neg? v) (str "(- " (- (biginteger v)) ")") (str v)))
+
+(def ^:private max-z3-char 0x2FFFF)
+
+(defn string-literal
+  "Nex string S as an SMT-LIB string literal, or nil when S has a character
+   Z3 cannot hold. Every character but printable ASCII is written
+   `\\u{...}`, and so is `\\`, which would otherwise start an escape."
+  [^String s]
+  (let [cps (.toArray (.codePoints s))]
+    (when (every? #(<= % max-z3-char) cps)
+      (str "\""
+           (apply str (map (fn [cp]
+                             (cond
+                               (= cp 34) "\"\""
+                               (and (<= 32 cp 126) (not= cp 92)) (str (char cp))
+                               :else (format "\\u{%x}" cp)))
+                           cps))
+           "\""))))
+
+(defn- conj-all
+  "The conjunction of the terms in PARTS, leaving out nil (true)."
+  [parts]
+  (let [parts (remove nil? parts)]
+    (case (count parts)
+      0 nil
+      1 (first parts)
+      (str "(and " (str/join " " parts) ")"))))
+
+(defn- implies [a b]
+  (when b (str "(=> " a " " b ")")))
+
+(defn- t
+  "A translated part: its SORT (:int, :bool or :str), its TERM, and SAFE, a
+   term that holds when evaluating it raises nothing (nil: always)."
+  [sort term safe]
+  {:sort sort :term term :safe safe})
+
+(def ^:private comparison-ops {"<" "<" "<=" "<=" ">" ">" ">=" ">="})
+
+(declare translate)
+
+(defn- translate-binary
+  [ctx {:keys [operator left right]}]
+  (let [l (translate ctx left)
+        r (translate ctx right)]
+    (when (and l r)
+      (let [ls (:sort l) rs (:sort r)
+            lt (:term l) rt (:term r)]
+        (case operator
+          ("and" "or" "implies")
+          (when (= :bool ls rs)
+            (t :bool
+               (str "(" ({"and" "and" "or" "or" "implies" "=>"} operator) " " lt " " rt ")")
+               ;; the right side runs only when the left does not decide
+               (conj-all [(:safe l)
+                          (implies (if (= "or" operator) (str "(not " lt ")") lt) (:safe r))])))
+
+          ("=" "/=")
+          (when (= ls rs)
+            (let [eq (str "(= " lt " " rt ")")]
+              (t :bool (if (= "=" operator) eq (str "(not " eq ")"))
+                 (conj-all [(:safe l) (:safe r)]))))
+
+          ("<" "<=" ">" ">=")
+          ;; Strings are ordered by Java's UTF-16 units in Nex, which Z3
+          ;; does not follow.
+          (when (= :int ls rs)
+            (t :bool (str "(" (comparison-ops operator) " " lt " " rt ")")
+               (conj-all [(:safe l) (:safe r)])))
+
+          ("+" "-" "*")
+          (cond
+            (= :int ls rs)
+            (let [term (str "(" operator " " lt " " rt ")")]
+              (t :int term (conj-all [(:safe l) (:safe r) (str "(int64 " term ")")])))
+            (and (= "+" operator) (= :str ls rs))
+            (t :str (str "(str.++ " lt " " rt ")") (conj-all [(:safe l) (:safe r)]))
+            :else nil)
+
+          ("/" "%")
+          (when (= :int ls rs)
+            (let [term (str "(" (if (= "/" operator) "nex-div" "nex-mod") " " lt " " rt ")")]
+              (t :int term
+                 (conj-all [(:safe l) (:safe r)
+                            (str "(not (= " rt " 0))")
+                            (when (= "/" operator) (str "(int64 " term ")"))]))))
+          nil)))))
+
+(defn translate
+  "NODE, a Nex expression, as {:sort :term :safe} (see t), or nil when it
+   has a part this cannot translate. CTX: :sorts, {name sort} for each name
+   that may be read; :known, {condition-key value} of conditions whose value
+   is known, written as that value."
+  [ctx node]
+  (cond
+    (not (map? node)) nil
+
+    (and (:known ctx) (contains? (:known ctx) (ranges/condition-key node)))
+    (t :bool (str (get (:known ctx) (ranges/condition-key node))) nil)
+
+    :else
+    (case (:type node)
+      :integer (let [v (:value node)]
+                 (when (and (integer? v) (<= MIN v MAX)) (t :int (int-literal v) nil)))
+      :boolean (let [v (:value node)]
+                 (when (boolean? v) (t :bool (str v) nil)))
+      :string (let [v (:value node)]
+                (when-let [lit (and (string? v) (string-literal v))]
+                  (t :str lit nil)))
+      (:identifier :call)
+      (if-let [target (ranges/length-target node)]
+        (let [s (translate ctx target)]
+          (when (= :str (:sort s))
+            (t :int (str "(str.len " (:term s) ")") (:safe s))))
+        (let [name (ranges/bound-name node)]
+          (when-let [sort (get (:sorts ctx) name)]
+            (t sort (symbol-for name) nil))))
+      :unary (let [e (translate ctx (:expr node))]
+               (case (:operator node)
+                 "not" (when (= :bool (:sort e))
+                         (t :bool (str "(not " (:term e) ")") (:safe e)))
+                 "-" (when (= :int (:sort e))
+                       (let [term (str "(- " (:term e) ")")]
+                         (t :int term (conj-all [(:safe e) (str "(int64 " term ")")]))))
+                 nil))
+      :binary (translate-binary ctx node)
+      :when (let [c (translate ctx (:condition node))
+                  a (translate ctx (:consequent node))
+                  b (translate ctx (:alternative node))]
+              (when (and (= :bool (:sort c)) a b (= (:sort a) (:sort b)))
+                (t (:sort a) (str "(ite " (:term c) " " (:term a) " " (:term b) ")")
+                   (conj-all [(:safe c)
+                              (when (or (:safe a) (:safe b))
+                                (str "(ite " (:term c) " " (or (:safe a) "true") " "
+                                     (or (:safe b) "true") ")"))]))))
+      nil)))
+
+;; ---------------------------------------------------------------------------
+;; Ranges as facts
+
+(defn sort-of
+  "The sort of a variable with range R: :int, :bool or :str, or nil."
+  [r]
+  (#{:int :bool :str} (:kind r)))
+
+(defn- int-bounds
+  "Facts that TERM is in Integer range R."
+  [term {:keys [lo hi excluded]}]
+  (concat [(str "(<= " (int-literal lo) " " term ")")
+           (str "(<= " term " " (int-literal hi) ")")]
+          (for [v (sort excluded)] (str "(not (= " term " " (int-literal v) "))"))))
+
+(defn range-facts
+  "Facts that the variable NAME has a value in range R."
+  [name r]
+  (let [x (symbol-for name)]
+    (case (:kind r)
+      :int (int-bounds x r)
+      :bool (let [vs (:values r)]
+              (when (= 1 (count vs)) [(str "(= " x " " (first vs) ")")]))
+      :str (if-let [vs (:values r)]
+             (let [lits (map string-literal (sort vs))]
+               ;; A value Z3 cannot hold leaves the fact out.
+               (when (every? some? lits)
+                 [(str "(or " (str/join " " (map #(str "(= " x " " % ")") lits)) " false)")]))
+             (concat (int-bounds (str "(str.len " x ")") (:length r))
+                     (keep (fn [s] (when-let [lit (string-literal s)]
+                                     (str "(not (= " x " " lit "))")))
+                           (sort (:excluded r)))))
+      nil)))
+
+;; ---------------------------------------------------------------------------
+;; Queries
+
+(def ^:private sort-name {:int "Int" :bool "Bool" :str "String"})
+
+(defn- symbols-in
+  "The Nex names TERM reads, from the quoted symbols in it."
+  [term]
+  (set (map second (re-seq #"\|([^|]*)\|" term))))
+
+(defn query
+  "The SMT-LIB query, without the preamble, that GOAL (a Nex condition)
+   holds and raises nothing, where each name in RANGES has a value in its
+   range and each condition in FACTS, {condition-key value}, has its value.
+   KNOWN, {condition-key value}, are written as their value wherever they
+   appear in GOAL. {:script s :names [name ...]}, the names GOAL reads, for
+   asking Z3 their values; nil when GOAL cannot be translated."
+  [{:keys [ranges goal facts known]}]
+  (let [sorts (into {} (keep (fn [[n r]] (when-let [s (sort-of r)] [n s]))) ranges)
+        g (translate {:sorts sorts :known known} goal)]
+    (when (= :bool (:sort g))
+      (let [fact-terms (keep (fn [[k v]]
+                               (let [f (translate {:sorts sorts} k)]
+                                 (when (= :bool (:sort f))
+                                   (conj-all [(:safe f) (if v (:term f) (str "(not " (:term f) ")"))]))))
+                             (sort-by pr-str facts))
+            goal-term (conj-all [(:safe g) (:term g)])
+            read (into (symbols-in goal-term) (mapcat symbols-in fact-terms))
+            names (sort (filter read (keys sorts)))]
+        {:names (vec (sort (filter (symbols-in goal-term) names)))
+         :script (str/join
+                  "\n"
+                  (concat
+                   (for [n names] (str "(declare-const " (symbol-for n) " " (sort-name (get sorts n)) ")"))
+                   (for [n names
+                         f (range-facts n (get ranges n))]
+                     (str "(assert " f ")"))
+                   (for [f fact-terms] (str "(assert " f ")"))
+                   [(str "(assert (not " goal-term "))")]))}))))

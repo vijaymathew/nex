@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **`nex verify` asks Z3 what ranges cannot prove.** When Z3 is found (in
+  `NEX_Z3`, `~/.nex/z3/bin`, or on the `PATH`), each call left unknown is
+  given to it, with what is known at the call. Z3 relates one variable to
+  another, so inside `if a < b then`, a call requiring `low <= high` of
+  `span(a, b)` is proved. When Z3 finds values for which a call fails, the
+  reason shows them. `--no-z3` turns it off. Without Z3, `nex verify` works
+  as before, and says that Z3 was not found.
+
 - **Preconditions on strings are checked.** A `String` local or parameter
   is followed as an `Integer` is: its value when it is one of a few, or
   else its length and the values it cannot be. So inside `if name /= ""

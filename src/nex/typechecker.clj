@@ -2942,6 +2942,12 @@
                                        (let [c (in-caller-terms env callee-class receiver params args condition)]
                                          {:condition c
                                           :ranges (or (range-env env (condition-names c) true) {})
+                                          ;; for Z3, the names the known conditions read too
+                                          :fact-ranges (or (range-env env (distinct (concat (condition-names c)
+                                                                                            (mapcat condition-names args)
+                                                                                            (mapcat :names (vals (known-conditions env)))))
+                                                                      true)
+                                                           {})
                                           ;; nil when it is no value condition here
                                           :functions (value-condition-functions env c)
                                           ;; nil when it is no state condition here
@@ -3992,7 +3998,7 @@
       (let [acc (reduce (fn [acc [k c]]
                           (if (or (contains? acc k) (some bound (:names c)))
                             acc
-                            (assoc acc k (select-keys c [:value :functions :state? :effect :since]))))
+                            (assoc acc k (select-keys c [:value :functions :state? :effect :since :names]))))
                         acc
                         (some-> (:conditions e) deref))]
         (if (some? (some-> (:narrowing-barrier e) deref))
