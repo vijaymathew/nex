@@ -77,21 +77,46 @@ What is known of an argument comes from the code around the call:
 - the value a `let` or an assignment gave a variable: after `let size :=
   10`, `size` is 10.
 
-A condition the code has already checked is known too, when it reads only
-numbers, characters, Booleans and strings, through operators and pure
-functions: inside `if is_cell_name(name) then`, a call that requires
-`is_cell_name(name)` is proved. It stops being known where a variable it
-reads is assigned. A function is pure when it reads no top-level variable,
-calls no routine of a class, no feature added by `extend` and no function
-value it was given, does not
-start tasks or call Java, and calls only pure functions, so that it gives
-the same answer each time for the same values.
+A condition the code has already checked is known too. Inside `if
+is_cell_name(name) then`, a call that requires `is_cell_name(name)` is
+proved, and inside `if g.has_node(n) then`, a call `g.degree(n)` whose
+method requires `has_node(n)` is proved. A method's precondition is read
+on the object the method is called on. A checked condition stops being
+known where a variable it reads is assigned, and, when it reads objects,
+fields or top-level variables, wherever something may change:
+
+- an assignment to a field or a top-level variable;
+- a call of a routine that may change something, itself or through the
+  routines it calls, including any redefinition in an heir. Changing a
+  collection that the routine made itself does not count;
+- a command of a built-in collection, such as `add`, `put` or `remove`;
+- a call of a function value, or of a feature added by `extend`.
+
+This is coarse: a change to any object stops every condition on objects,
+even one about another object. Code in a loop, or in a block that can
+`retry`, may run again, so a change later in it counts too. A program
+that starts tasks keeps no conditions on objects, since a task may change
+an object at any time.
+
+A condition that reads only numbers, characters, Booleans and strings
+stops being known only where a variable it reads is assigned, so long as
+the functions it calls are pure. A function is pure when it reads no
+top-level variable, calls no routine of a class, no feature added by
+`extend` and no function value it was given, does not start tasks or call
+Java, and calls only pure functions, so that it gives the same answer each
+time for the same values.
+
+`nex verify` relies on `equals`, `hash`, `compare` and `to_string`
+changing nothing, since collections, `print` and `+` call them where no
+call shows. It checks every one in the program, and when one may change
+something, it keeps no conditions on objects.
 
 The compiler uses the same facts to reject a call that can never meet its
 precondition, except for the last item, a `let`'s value, and for checked
 conditions. A `let`'s value is left out so that a program can still put a
-bad value in a variable to show a precondition failing when it runs. `nex verify` reports such a call as failed. So far the values of
-variables are followed only for `Integer` and `Boolean`.
+bad value in a variable to show a precondition failing when it runs.
+`nex verify` reports such a call as failed. So far the values of variables
+are followed only for `Integer` and `Boolean`.
 
 In the example above, the second call to `percent` is proved, since
 `count` is 1 or more inside the `if`.
@@ -116,6 +141,10 @@ The reason says what to do next:
 - *is_small may not give the same answer twice*: the code checked the
   condition, but a function it calls is not pure, and the reason says why,
   for example that it reads the top-level variable `limit`.
+- *it was checked, but line 36 may have changed it since*: something
+  between the check and the call may change an object, and the reason says
+  what, for example `it calls Graph.add_node, which calls add on an
+  Array`. Checking again after the change would prove the call.
 
 ## Method calls
 

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **`nex verify` knows the conditions the code has checked on objects.**
+  Inside `if g.has_node(n) then`, a call `g.degree(n)` whose method
+  requires `has_node(n)` is proved; so is one requiring
+  `m.contains_key(k)` inside `if m.contains_key(k) then`. A method's
+  precondition is read on the object it is called on. Such a condition
+  holds until something may change: an assignment to a field or a
+  top-level variable, a call of a routine that may change something (or
+  whose redefinition in an heir may), a command of a built-in collection,
+  or a call of a function value. A change later in a loop counts too. When
+  a condition no longer holds, the reason names the line and what may have
+  changed it. A program that starts tasks keeps no such conditions. Across
+  the examples, the calls proved go from 333 to 389. Compiling is
+  unchanged.
+
 - **`nex verify` knows the conditions the code has checked.** Inside `if
   is_cell_name(name) then`, after a guard, or in a routine that requires it,
   a call whose precondition is `is_cell_name(name)` is proved, and so is one

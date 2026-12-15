@@ -73,47 +73,199 @@
   (and (contains? purity f) (not (contains? impurity f))))
 
 ;; ---------------------------------------------------------------------------
+;; Effects
+;;
+;; A state condition (docs/proposals/static-contracts.md, Known conditions)
+;; stops holding wherever something may change. The type checker logs, in
+;; order, each call, `create` and assignment to a field or a top-level
+;; variable, with its effect, and notes for each routine what its body does
+;; (nex.typechecker, *effects*). Here they are settled: a routine may change
+;; something when its body does, or a routine it calls may, or one nex
+;; verify cannot see.
+
+(defn- routine-name
+  [[kind cls m]]
+  (case kind
+    :heap-comparators "a Min_Heap's comparator"
+    :function cls
+    :method (str cls "." m)
+    :constructor (str "create " cls "." m)
+    (str cls)))
+
+(defn- settle
+  "{routine reason} for each routine of NOTES whose own body has a reason
+   under K (:changes or :outside), or calls one that has, or one NOTES does
+   not hold."
+  [notes k]
+  (loop [why (into {} (keep (fn [[r n]] (when (seq (get n k)) [r (first (sort (get n k)))])))
+                   notes)]
+    (let [more (into {}
+                     (keep (fn [[r {:keys [calls]}]]
+                             (when-not (contains? why r)
+                               (when-let [g (first (filter #(or (contains? why %) (not (contains? notes %)))
+                                                           (sort-by str calls)))]
+                                 [r (str "calls " (routine-name g) ", which "
+                                         (get why g "nex verify does not follow"))]))))
+                     notes)]
+      (if (empty? more) why (recur (merge why more))))))
+
+(defn- effect-reason
+  "Why EFFECT may do K (:changes or :outside), given SETTLED (settle for
+   K) and NOTES; nil if it does not."
+  [effect k settled notes]
+  (or (first (sort (get effect k)))
+      (some (fn [r]
+              (cond
+                (contains? settled r) (str "calls " (routine-name r) ", which " (get settled r))
+                (not (contains? notes r)) (str "calls " (routine-name r) ", which nex verify does not follow")))
+            (sort-by str (:calls effect)))))
+
+(defn- span-ends
+  "{span id [start end]} of the log's spans: where code that may run again
+   starts and ends. A span not closed runs to the end of the log."
+  [log]
+  (let [starts (into {} (keep-indexed (fn [i e] (when-let [id (:span-start e)] [id i]))) log)
+        ends (into {} (keep-indexed (fn [i e] (when-let [id (:span-end e)] [id i]))) log)]
+    (into {} (map (fn [[id s]] [id [s (get ends id (count log))]])) starts)))
+
+(defn- context
+  "What prove needs, worked out once for a file: from PURITY, the type
+   checker's notes on free functions, and EFFECTS, its log and notes on what
+   may change."
+  [purity effects]
+  (let [impurity (impurity purity)
+        notes (:notes effects)
+        log (vec (:log effects))]
+    (let [changes (settle notes :changes)]
+      {:purity purity
+       :impurity impurity
+       :pure? (partial pure? purity impurity)
+       :effects (some? effects)
+       :spawn? (:spawn? effects)
+       ;; The built-in collections, print and `+` call these by
+       ;; themselves, where no call shows: nex verify relies on their
+       ;; changing nothing.
+       :implicit (first (sort-by str (for [[[kind _ m :as r] _] notes
+                                           :when (and (= :method kind)
+                                                      (#{"equals" "hash" "compare" "to_string"} m)
+                                                      (contains? changes r))]
+                                       r)))
+       :notes notes
+       :log log
+       :spans (vals (span-ends log))
+       :changes changes
+       :outside (settle notes :outside)})))
+
+(defn- what-changed
+  "Where something may change between a state condition learned at SINCE
+   and a call at POSITION, in the log: the first such event, as {:line
+   :because}, or nil. A loop or a block that can retry, started after SINCE
+   and still running at POSITION, may run its later code before POSITION
+   again, so all of it counts."
+  [{:keys [log spans changes notes]} since position]
+  (let [end (reduce (fn [end [s e]]
+                      (if (and (<= since s) (< s position) (< position e)) (max end e) end))
+                    position spans)]
+    (some (fn [i]
+            (let [{:keys [effect line]} (nth log i)]
+              (when effect
+                (when-let [r (effect-reason effect :changes changes notes)]
+                  {:line line :because r}))))
+          (range since (min end (count log))))))
+
+(defn- why-not-kept
+  "Why state condition C, known in the obligation's caller, cannot be used
+   at the call: nil when it can."
+  [{:keys [spawn? changes outside notes] :as ctx} {:keys [effect since]} position]
+  (cond
+    (not (:effects ctx)) {:why :no-effects}
+    spawn? {:why :tasks}
+    (:implicit ctx) {:why :implicit :routine (routine-name (:implicit ctx))
+                     :because (get (:changes ctx) (:implicit ctx))}
+    :else
+    (or (when-let [r (effect-reason effect :changes changes notes)]
+          {:why :changing-query :because r})
+        (when-let [r (effect-reason effect :outside outside notes)]
+          {:why :outside-query :because r})
+        (when-let [w (what-changed ctx since position)]
+          (assoc w :why :changed)))))
+
+;; ---------------------------------------------------------------------------
 ;; Proving
 
 (defn- known-values
-  "{condition-key value} of the conditions in KNOWN whose functions are all
-   pure? (by PURE?)."
-  [known pure?]
-  (into {} (keep (fn [[k {:keys [value functions]}]]
-                   (when (every? pure? functions) [k value])))
+  "{condition-key value} of the conditions in KNOWN that hold at the call
+   at POSITION: a value condition whose functions are all pure, a state
+   condition that nothing may have changed. With ALL?, every one of them."
+  [ctx known position all?]
+  (into {} (keep (fn [[k {:keys [value functions state?] :as c}]]
+                   (when (or all?
+                             (if state?
+                               (nil? (why-not-kept ctx c position))
+                               (every? (:pure? ctx) functions)))
+                     [k value])))
         known))
 
 (defn- answer-in-caller-terms
   "What the obligation's clause, read in the caller's terms, gives with
-   the conditions known there whose functions pass PURE?."
-  [{:keys [in-caller-terms known]} pure?]
-  (if in-caller-terms
-    (binding [ranges/*known* (known-values known pure?)]
-      (ranges/answer (:ranges in-caller-terms) (:condition in-caller-terms)))
-    :unknown))
+   the conditions known there that hold (known-values)."
+  ([obligation ctx] (answer-in-caller-terms obligation ctx false))
+  ([{:keys [in-caller-terms known position]} ctx all?]
+   (if in-caller-terms
+     (binding [ranges/*known* (known-values ctx known (or position 0) all?)]
+       (ranges/answer (:ranges in-caller-terms) (:condition in-caller-terms)))
+     :unknown)))
+
+(defn- why-not-proved-by-known
+  "Why the conditions known at the call do not prove the obligation, when
+   all of them together would: a function that is not pure, or a state
+   condition something may have changed. nil otherwise."
+  [{:keys [known position in-caller-terms] :as obligation} {:keys [pure? impurity] :as ctx}]
+  (when (= :true (answer-in-caller-terms obligation ctx true))
+    (let [dropped (remove (fn [[_ c]] (if (:state? c)
+                                        (nil? (why-not-kept ctx c (or position 0)))
+                                        (every? pure? (:functions c))))
+                          known)
+          [k c] (first (sort-by (comp str key) dropped))]
+      (when c
+        (if (:state? c)
+          (assoc (why-not-kept ctx c (or position 0)) :condition k)
+          (let [f (first (sort (remove pure? (:functions c))))]
+            {:why :impure :function f :because (get impurity f "is not known") :checked? true}))))))
+
+(defn- has-call?
+  "Whether NODE calls something: a query the caller could check first."
+  [node]
+  (cond
+    (map? node) (or (and (= :call (:type node)) (nil? (ranges/bound-name node)))
+                    (some has-call? (vals node)))
+    (sequential? node) (some has-call? node)
+    :else false))
 
 (defn prove
   "OBLIGATION with its :result, and for one not proved its :reason: either
    {:why :unsupported :part node}, a part of the condition nex.ranges cannot
    follow, {:why :too-wide}, when the arguments' ranges are too wide to
-   decide it, or {:why :impure :function f :because r}, when a known
-   condition would prove it but calls a function F that is not pure. A call
-   no state reaches is proved, with {:why :unreached}. A method call that
-   can never meet the declared class's precondition is unknown,
-   {:why :only-an-override}: the object's class may accept more.
+   decide it, {:why :impure :function f :because r}, when a known condition
+   would prove it but calls a function F that is not pure, {:why :not-shown
+   :condition c}, a condition the caller could check and does not, or one
+   of why-not-kept's, when a state condition would prove it but may no
+   longer hold. A call no state reaches is proved, with {:why :unreached}. A
+   method call that can never meet the declared class's precondition is
+   unknown, {:why :only-an-override}: the object's class may accept more.
 
    The clause is tried in the callee's terms, with the ranges of the
-   arguments, and in the caller's, with the conditions known there.
-   PURITY is the type checker's notes on free functions."
-  ([obligation] (prove obligation {}))
-  ([{:keys [reached? arguments condition] :as obligation} purity]
+   arguments, and in the caller's, with the conditions known there. CTX is
+   context's, from the type checker's notes on free functions and on what
+   may change."
+  ([obligation] (prove obligation (context {} nil)))
+  ([{:keys [reached? arguments condition] :as obligation} ctx]
    (if-not reached?
      (assoc obligation :result :proved :reason {:why :unreached})
      (let [env (update-vals arguments :range)
-           impurity (impurity purity)
-           pure? (partial pure? purity impurity)
+           {:keys [pure? impurity]} ctx
            by-ranges (ranges/answer env condition)
-           by-known (answer-in-caller-terms obligation pure?)]
+           by-known (answer-in-caller-terms obligation ctx)]
        (cond
          (or (= :true by-ranges) (= :true by-known))
          (assoc obligation :result :proved)
@@ -126,20 +278,22 @@
              (assoc obligation :result :failed :reason (merge {:why :never-holds} known))))
          :else
          (assoc obligation :result :unknown
-                :reason (let [functions (:functions (:in-caller-terms obligation))
+                :reason (let [{:keys [functions state] c :condition} (:in-caller-terms obligation)
                               impure (first (sort (remove pure? functions)))]
                           (cond
                             impure
                             {:why :impure :function impure :because (get impurity impure "is not known")
-                             :checked? (= :true (answer-in-caller-terms obligation (constantly true)))}
-                            ;; A value condition of pure functions that
-                            ;; nothing here shows.
-                            (seq functions)
-                            {:why :not-shown :condition (:condition (:in-caller-terms obligation))}
+                             :checked? (= :true (answer-in-caller-terms obligation ctx true))}
                             :else
-                            (if-let [part (ranges/unsupported-part (set (keys env)) condition)]
-                              {:why :unsupported :part part}
-                              {:why :too-wide})))))))))
+                            (or (why-not-proved-by-known obligation ctx)
+                                ;; A condition the caller could check, and
+                                ;; nothing here shows.
+                                (when (and (or (seq functions) (= "Boolean" (:type state)))
+                                           (has-call? c))
+                                  {:why :not-shown :condition c})
+                                (if-let [part (ranges/unsupported-part (set (keys env)) condition)]
+                                  {:why :unsupported :part part}
+                                  {:why :too-wide}))))))))))
 
 (def ^:private severity {:proved 0 :unknown 1 :failed 2})
 
@@ -148,11 +302,11 @@
 (defn results
   "The proved OBLIGATIONS, one for each clause of each call. The type
    checker may check one call more than once (a `fn` literal's body, for
-   one): a clause is then only as good as its worst result. PURITY is the
-   type checker's notes on free functions."
-  [obligations purity]
+   one): a clause is then only as good as its worst result. CTX is
+   context's."
+  [obligations ctx]
   (->> obligations
-       (map #(prove % purity))
+       (map #(prove % ctx))
        (group-by (juxt site-key :clause))
        vals
        (map #(apply max-key (comp severity :result) (reverse %)))
@@ -244,6 +398,19 @@
       :impure (str (if (:checked? reason) "it was checked here, but " "")
                    (:function reason) " may not give the same answer twice: it "
                    (:because reason))
+      :changed (str "it was checked, but "
+                    (when (:line reason) (str "line " (:line reason) " "))
+                    "may have changed it since: it " (:because reason))
+      :tasks (str "it was checked, but the program starts tasks, which may change"
+                  " an object at any time, so nex verify keeps no conditions on objects")
+      :implicit (str "it was checked, but " (:routine reason) " may change something ("
+                     (:because reason) "), and collections, print and + call it where no"
+                     " call shows, so nex verify keeps no conditions on objects")
+      :changing-query (str "it was checked, but checking it may change something: it "
+                           (:because reason))
+      :outside-query (str "it was checked, but it may not give the same answer twice: it "
+                          (:because reason))
+      :no-effects "it was checked, but nex verify was not told what may change it"
       :not-shown (str "nothing here shows that " (or (source (:condition reason)) "it")
                       " holds; an `if` or a `require` that checks it would prove the call")
       :too-wide (if (seq read) values "the values here are not enough to decide it")
@@ -295,19 +462,20 @@
 
 (defn verify-call-sites
   "The calls (calls) of CALL-SITES (nex.typechecker/record-call-site!),
-   each obligation proved, with PURITY the type checker's notes on free
-   functions."
-  ([call-sites] (verify-call-sites call-sites {}))
-  ([call-sites purity]
-   (calls (results (obligations call-sites) (or purity {})))))
+   each obligation proved, with PURITY and EFFECTS the type checker's notes
+   on free functions and on what may change."
+  ([call-sites] (verify-call-sites call-sites {} nil))
+  ([call-sites purity] (verify-call-sites call-sites purity nil))
+  ([call-sites purity effects]
+   (calls (results (obligations call-sites) (context (or purity {}) effects)))))
 
 (defn verify-file
   "Verify the calls in the Nex file at PATH, print the report, and return
    the calls (calls). Throws when the file does not parse or type-check.
    OPTS: :display-path, the name to show; :all?, list proved calls too."
   [path opts]
-  (let [{:keys [call-sites purity]} (nex-eval/prepare-file path {:call-sites? true})
-        calls (verify-call-sites call-sites purity)]
+  (let [{:keys [call-sites purity effects]} (nex-eval/prepare-file path {:call-sites? true})
+        calls (verify-call-sites call-sites purity effects)]
     (print-report (or (:display-path opts) path) calls (:all? opts))
     calls))
 
