@@ -1048,6 +1048,16 @@ Each step can be merged on its own.
       run to confirm a failure. A clause that names a field of the
       callee, or anything but its parameters, is not read with the
       arguments put in, since the name means something else in the caller.
+
+      Run with Z3 5.5.0 across `examples/` and `lib/`, 178 of the clauses
+      left unknown could be translated, and Z3 found values that break
+      every one: `start < text.length` is known, but not `start >= 0`.
+      So proved calls stay at 573. What the examples' calls lack is facts,
+      not a prover that relates them; Z3 proves such calls when the facts
+      are there (`if a < b then span(a, b)`), and its larger use is still
+      to come, in proving routines (stage A). The tests check each proof
+      Z3 gives against running the condition for every value in small
+      ranges, and that `/`, `%` and overflow are as in Nex.
    2. *Getting Z3 to users:* the installers, and `nex verify` on its first
       run (see [Installing Z3](#installing-z3)).
 7. **Stage A without loops:** postconditions, overflow, division and calls.

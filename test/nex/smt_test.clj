@@ -294,7 +294,8 @@ function g(m: Integer)
                  (gen/fmap lit (gen/elements [-2 -1 0 1 2 Long/MAX_VALUE Long/MIN_VALUE]))])
     (let [sub (int-expr (dec depth))]
       (gen/frequency [[2 (int-expr 0)]
-                      [3 (gen/let [op (gen/elements ["+" "-" "*" "/" "%"]) l sub rt sub] (bin op l rt))]]))))
+                      [3 (gen/let [op (gen/elements ["+" "-" "*" "/" "%"]) l sub rt sub] (bin op l rt))]
+                      [1 (gen/fmap (fn [e] {:type :unary :operator "-" :expr e}) sub)]]))))
 
 (defn- condition [depth]
   (let [ints (int-expr 2)]
