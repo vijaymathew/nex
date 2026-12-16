@@ -477,6 +477,9 @@
           {:keys [changes notes]} ctx]
       {:pure? (:pure? ctx)
        :chaotic? (boolean (:spawn? ctx))
+       ;; what the type checker found a call or `create` does itself
+       :effect-of (fn [node] (when described (.get ^java.util.IdentityHashMap described node)))
+       :implicit? (boolean (:implicit ctx))
        :changes? (if (:implicit ctx)
                    (constantly true)
                    (fn [node]
@@ -506,6 +509,8 @@
                                             m))
                                         {} routines)
                       :by-name (group-by :name routines))
+          ;; what each routine may change, worked out once for the file
+          opts (assoc opts :summaries (prove/summaries routines (assoc opts :classes (or (:classes (first routines)) {}))))
           proofs (vec (for [r routines
                             :when (prove/in-scope? r)
                             :let [p (prove/obligations r contracts opts)]
@@ -766,6 +771,9 @@
   (cond
     call (str "what " call " returns, beyond what its postcondition says")
     captured (str "`" captured "`, which a `fn` written here assigns, and so may change whenever it is called")
+    (and changed (prove/field-name (:name origin)) (:one? origin))
+    (str "the field `" (prove/field-name (:name origin)) "` of the object that `"
+         (or (source changed) "...") "` may change")
     (and changed (prove/field-name (:name origin)))
     (str "the field `" (prove/field-name (:name origin)) "` of every object after `"
          (or (source changed) "...") "`, which may change it")

@@ -13,8 +13,8 @@ installers and `nex verify` getting Z3 (`src/nex/z3_install.clj`),
 step 8, loops, step 9, running what Z3 finds (`src/nex/confirm.clj`), and
 step 10, stage B: strings and arrays in proofs, `all` and `any` with pure
 functions, and `across ... after` (but for `Set` and `Map` in proofs).
-Stage C, objects, is designed as step 11, and its first part, conversions,
-is done. This proposal covers the steps after them.
+Stage C, objects, is designed as step 11, and its first three parts are
+done: conversions, objects read, and what a routine may change. This proposal covers the steps after them.
 
 ## Summary
 
@@ -1672,6 +1672,40 @@ B](#what-is-still-unknown-after-stage-b).)
     3. **What a routine may change.** The summaries, the union over
        overrides, the set of what exists, and `old` of fields. After a call,
        only what it may change is forgotten.
+
+       *Done.* Each routine's summary is worked out from its body, and from
+       the summaries of what it calls, until nothing changes: a field of
+       `this`, of its i-th parameter (one it does not assign), or of any
+       object; the arrays; or anything. A call of a method takes, for each
+       class that is the receiver's or inherits from it and is not deferred,
+       every routine of that name the class declares or inherits, from any
+       parent, so which one Nex picks does not matter. Without that, a call
+       through a deferred routine, such as `Tool.run`, could only change
+       anything: that happened 560 times in the examples. A call that is no
+       routine of the program is judged by what the type checker found it
+       does: a command of an array changes the arrays; of a `Map`, a `Set`
+       or a cursor, nothing followed; anything else, a function value, a
+       call-back, or a call on elements whose `equals`, `hash` or `compare`
+       may change something, anything. A `fn` written in place that may
+       change something makes its call change anything.
+
+       After a call, a field of one object is given a new value at that
+       object only, `(store f r v)`, and the field of any object a new map.
+       A loop forgets what its body's summary says, so a loop whose body
+       calls `a.reset` keeps every field but `balance`. A new object's
+       fields start as values nothing is known of.
+
+       Across `examples/` and `lib/`, measured on `main` and on the branch
+       with the same script: 2 more postconditions proved (132), 2 more
+       `check`s (56), 2 more overflow checks (509) and 1 more position check
+       (330); Z3 gave up on 194 questions instead of 209; the routines
+       proved in full are the same 197; no proof is lost. The run takes 247
+       seconds instead of 228. Of the 84 obligations that first depended on
+       a call that forgot everything, 68 still depend first on a call. The
+       largest group is one that changes what they read: `chk.check` adds
+       to the counter `passed`, which may overflow after enough checks. The gain is
+       small by itself; it is what part 4 needs, since an invariant to
+       prove after a call is about the fields the call keeps.
     4. **Methods that change fields, constructors and class invariants**, by
        [the rules above](#class-invariants), with the invariants of objects
        passed in as parameters assumed.

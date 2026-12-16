@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **`nex verify` works out what each routine may change.** After a call,
+  only what the routine called, or anything it calls, may change is
+  forgotten: a field of the object it runs on, of an object passed to it,
+  or of any object; what the arrays hold; or anything, for a call of a
+  function value or one `nex verify` cannot see into. A method's call may
+  run any redefinition, or any implementation of a deferred routine, so it
+  may change what any of them may. After `a.reset`, `b.balance` is kept
+  when `a != b` is known, and every other field of `a` is kept. A loop
+  forgets only what its body may change.
+
 - **`nex verify` proves routines with objects.** A method of one of the
   program's own classes is proved, and so is a routine that takes,
   returns or makes such objects. Fields are known as they are assigned and
