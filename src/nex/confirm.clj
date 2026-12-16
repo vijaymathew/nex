@@ -162,9 +162,13 @@
 
 (defn- same-node?
   "Whether A and B are the same node of the program's text (see the
-   namespace's docstring)."
+   namespace's docstring). A call that is another's target has no line of
+   its own, only where its name is, kept as metadata (:nex/name-pos): so
+   two such calls written alike, as the two `n.abs` in `n.abs.to_string =
+   n.abs.to_string`, are told apart by that."
   [a b]
-  (and (some? a) (= a b)))
+  (and (some? a) (= a b)
+       (= (:nex/name-pos (meta a)) (:nex/name-pos (meta b)))))
 
 (defn breaks?
   "Whether RUN (run-function) breaks O, an obligation of a routine
@@ -174,6 +178,12 @@
         a-loop (first-note notes :loop)
         contract (:contract-type data)
         clause? #(and (= % contract) (same-node? node (:condition data)))
+        ;; the innermost call in the text the failure passed through
+        innermost-call? (fn []
+                          (let [calls (filter #(= :call (:what %)) notes)]
+                            (or (same-node? node (:node (first (filter #(:dbg/line (:node %)) calls))))
+                                ;; a call that is another's target has no line
+                                (same-node? node (:node (first calls))))))
         variant? (fn [decreases?]
                    (and (= "Variant_Violation" (:builtin-kind data))
                         (= decreases? (contains? data :previous-variant))
@@ -182,17 +192,18 @@
     (boolean
      (and (= :fail (:status outcome))
           (case kind
-            :overflow (and (= "Arithmetic_Overflow" (:class outcome)) (same-node? node operation))
-            ;; `char_at` or `substring` given a position outside the string:
-            ;; the innermost call in the text the failure passed through.
+            ;; an operator, or `abs` of the least Integer, a call: one where
+            ;; no operator raised
+            :overflow (and (= "Arithmetic_Overflow" (:class outcome))
+                           (if (= :call (:type node))
+                             (and (nil? operation) (innermost-call?))
+                             (same-node? node operation)))
+            ;; `char_at` or `substring` given a position outside the string.
             ;; An array's `slice` whose start is after its end fails in
             ;; Java's own words.
             :index (and (or (= "Index_Out_Of_Bounds" (:class outcome))
                             (and (= "slice" (:method node)) (= "Host_Exception" (:class outcome))))
-                        (let [calls (filter #(= :call (:what %)) notes)]
-                          (or (same-node? node (:node (first (filter #(:dbg/line (:node %)) calls))))
-                              ;; a call that is another's target has no line
-                              (same-node? node (:node (first calls))))))
+                        (innermost-call?))
             :division (and (#{"Division_by_Zero" "Arithmetic_Overflow"} (:class outcome))
                            (same-node? node operation))
             :ensure (clause? "Postcondition")

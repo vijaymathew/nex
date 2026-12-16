@@ -197,7 +197,8 @@ contract, for every input its precondition allows. Each of these is an
 *obligation*:
 
 - each operation that may raise: an `Integer` result that does not fit in
-  64 bits, a division by 0, `MIN / -1`, a position given to `char_at`
+  64 bits (`abs` of the least `Integer` among them), a division by 0,
+  `MIN / -1`, a position given to `char_at`
   or `substring` that is outside the string, and one given to an array's
   `get`, `set`, `add_at` or `remove` that is outside the array;
 - each `assert`;
@@ -205,17 +206,18 @@ contract, for every input its precondition allows. Each of these is an
   overflows fails too, though `result` is right.
 
 ```text
-report.nex: 3 routines, 9 obligations
-  proved   7
-  unknown  2
+report.nex: 3 routines, 4 obligations
+  proved   2
+  failed   1
+  unknown  1
 
-  average, line 27
-    line 29   `a + b` fits in an Integer
-              Z3 finds it fails when a is -9223372036854775808, b is -1
+  average, line 1
+    line 3    FAILED  `a + b` fits in an Integer
+              average(1, 9223372036854775807) breaks it
 
-  safe_name, line 40
-    line 44   named: result /= ""
-              it depends on `name.trim`, which nex verify does not follow yet
+  safe_name, line 15
+    line 21   named: result /= ""
+              it depends on `name.to_upper`, which nex verify does not follow yet
 ```
 
 What is known at each obligation is the precondition, the `if` tests that
@@ -233,9 +235,12 @@ no `rescue`. What `nex verify` does not follow yet is reported instead of
 guessed at:
 
 - a value read from an object, a `Real`, or a feature call other than
-  these of a `String`: `length`, `index_of`, `contains`, `starts_with`,
-  `ends_with`, `substring` and `char_at`, and of an array (see
-  [Arrays](#arrays)). The reason names it;
+  these: of a `String`, `length`, `index_of`, `contains`, `starts_with`,
+  `ends_with`, `substring`, `char_at`, `trim`, `to_integer` and
+  `to_string`; of an `Integer`, `to_string`, `to_integer`, `abs`, `min`
+  and `max`; of a `Char`, `to_string` and `to_integer`; of a `Boolean`,
+  `to_string`; and of an array (see [Arrays](#arrays)). The reason names
+  it;
 - a block with a `rescue`: what it asks is not checked, and what it
   assigns is not known after it.
 
@@ -258,6 +263,33 @@ function first_word(text: String): String
 Here the call of `substring` is proved to be within `text`, and both
 postconditions hold. Without `has_space`, `index_of` may give -1, and
 `nex verify` runs `first_word("")`, which raises.
+
+`to_string` of an `Integer` is its digits, with a `-` before them when it
+is negative. So `label`, in the file the report above is of, is proved:
+
+```nex
+function label(n: Integer): String
+  require
+    small: n >= 0 and n < 1000
+  do
+    result := "#" + n.to_string
+  ensure
+    short: result.length <= 4
+  end
+```
+
+`trim` removes what Nex removes: every character Java counts
+as whitespace, not only spaces. `to_integer` of a `String` is known when
+the string is digits, with or without a `-` before them, whose value fits
+in an `Integer`. Nex parses more than that (`1_000`, `0x1f`, spaces around
+the number), but what those give is not followed. A string that is no
+number makes `to_integer` raise, and that is the one raise that is not an
+obligation: Nex has no way to test a string first, so no precondition could
+meet it, and the string is most often input. Nex itself does not parse
+`"-9223372036854775808"`, the least `Integer`: it reads the digits after
+the `-` first, and as a positive number they are too large. So `n.to_string.to_integer = n` is not
+proved for every `n`. Where `n` is known to be small, as in `-1000 < n and
+n < 1000`, it is; over the whole range of `Integer`, Z3 gives up.
 
 Every proof is checked by the tests against running the routine for each
 input in small ranges.

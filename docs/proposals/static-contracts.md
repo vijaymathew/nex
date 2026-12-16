@@ -13,8 +13,8 @@ installers and `nex verify` getting Z3 (`src/nex/z3_install.clj`),
 step 8, loops, step 9, running what Z3 finds (`src/nex/confirm.clj`), and
 step 10, stage B: strings and arrays in proofs, `all` and `any` with pure
 functions, and `across ... after` (but for `Set` and `Map` in proofs).
-Stage C, objects, is designed as step 11. This proposal covers the steps
-after them.
+Stage C, objects, is designed as step 11, and its first part, conversions,
+is done. This proposal covers the steps after them.
 
 ## Summary
 
@@ -1588,6 +1588,33 @@ B](#what-is-still-unknown-after-stage-b).)
     1. **`Integer` and `String` conversions.** `to_string`, `to_integer`,
        `abs`, `max`, `min` and `trim` in proofs. Not about objects, and small;
        about 100 unknown obligations use them.
+
+       Done. An `Integer`'s `to_string` is its digits with the facts Z3
+       needs about them given at each use (how many, and their value),
+       since Z3 does not relate a number to its digits well on its own.
+       `trim` is a part of the string with whitespace on either side, as
+       Java counts whitespace; each value is made once in a routine,
+       because Z3 does badly with two splits of one string. `to_integer`
+       of a `String` is known for plain digits whose value fits, with or
+       without a `-`: Nex accepts more, and what that gives is not
+       followed. A string that is no number makes it raise, and that is
+       not an obligation, since nothing in Nex can test a string first.
+       `abs` of the least `Integer` is an overflow obligation.
+
+       Over `examples/` and `lib/`, 231 routines are proved instead of
+       215: postconditions 75 instead of 67, positions 304 instead of 288,
+       and overflow checks 399 instead of 338. There are 64 more overflow
+       obligations, since an operator one of whose operands was not
+       followed made none. Unknown obligations went from 829 to 813: most
+       of those that use a conversion also depend on a loop or an object.
+       One more is failed, and real: `grouped` in
+       `examples/coding_agent/context.nex` takes `n.abs` of any `n`.
+       Calls are unchanged.
+
+       Matching a run to an obligation compared nodes, and a call that is
+       another's target has no line of its own: two written alike, such
+       as the two `n.abs` in `n.abs.to_string = n.abs.to_string`, were
+       one. They are told apart now by where their names are written.
     2. **Objects read.** Routines that take, return or make objects are
        tried. Fields are maps, objects have classes, `==` and `!=` compare
        references, and `?T` may be `nil`, `?String` and `?Integer` among

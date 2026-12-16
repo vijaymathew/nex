@@ -81,8 +81,26 @@
                  "is_ok(x)"              ; a function call
                  "y > 0"                 ; a name with no sort
                  "x + s = t"             ; Integer and String joined
-                 "x = b"]]               ; two sorts compared
+                 "x = b"                 ; two sorts compared
+                 "x.to_string(16) = s"   ; a base is not followed
+                 "s.trim = t"]]          ; needs a fact, which a call's goal cannot hold
       (is (nil? (:sort (tr sorts src))) src))))
+
+(deftest conversions
+  (let [sorts {"x" :int "y" :int "s" :str "b" :bool "c" :char}]
+    (is (= "(nex-int-string |x|)" (:term (tr sorts "x.to_string"))))
+    (is (= "(ite |b| \"true\" \"false\")" (:term (tr sorts "b.to_string"))))
+    (is (= "(str.to_code |c|)" (:term (tr sorts "c.to_integer"))))
+    (is (= "|s|" (:term (tr sorts "s.to_string"))))
+    (is (= "(ite (< |x| |y|) |y| |x|)" (:term (tr sorts "x.max(y)"))))
+    (testing "what may raise"
+      (is (= "(int64 (abs |x|))" (:safe (tr sorts "x.abs")))
+          "`abs` of the least Integer overflows")
+      (is (= "(nex-plain-integer |s|)" (:safe (tr sorts "s.to_integer")))
+          "a String raises unless it is a plain integer, which is all that is followed"))
+    (testing "the conversions are defined only where a query uses them"
+      (is (str/includes? (smt/preamble-for "(assert (= (nex-int-string |x|) |s|))") "nex-digit-count"))
+      (is (= smt/preamble (smt/preamble-for "(assert (> |x| 0))"))))))
 
 (deftest a-query
   (let [q (smt/query {:ranges {"a" (r/int-range 0 9) "b" r/any-integer "z" (r/int-range 1 1)}
@@ -136,7 +154,7 @@
 
 (deftest a-batch-asks-each-query-on-its-own
   (let [script (z3/batch-script [{:script "(assert true)" :names ["a"]} {:script "(assert false)" :names []}])]
-    (is (str/starts-with? script (str "(reset)\n(set-option :rlimit " z3/rlimit ")\n" smt/preamble)))
+    (is (str/starts-with? script (str "(reset)\n(set-option :rlimit " z3/rlimit ")\n" smt/preamble "\n(assert true)")) "no conversions where the query uses none")
     (is (= 2 (count (re-seq #"\(reset\)" script))))
     (is (not (str/includes? script "(push")) "each query starts afresh, not inside a push")
     (is (str/includes? script "(echo \"nex-query-1\")\n(check-sat)\n(exit)")
@@ -339,6 +357,83 @@ function f(text: String)
 " path)]
           (is (str/includes? (v/reason-text c) "nothing here shows"))
           (is (str/includes? (v/reason-text c) "Z3 finds it fails when text is")))))
+    (testing "conversions"
+      (is (= [:proved :proved :proved :proved] (map :result (verified "
+function show(s: String): String
+  require
+    not_empty: s.length > 0
+  do
+    result := s
+  end
+
+function within(x, limit: Integer): Boolean
+  require
+    close: x.abs <= limit
+  do
+    result := true
+  end
+
+function pick(low, high: Integer): Integer
+  require
+    ordered: low <= high
+  do
+    result := low
+  end
+
+function caller(n: Integer, t: String): Integer
+  do
+    print(show(n.to_string))
+    print(show(true.to_string))
+    if n > -5 and n < 5 then
+      print(within(n, 5))
+    end
+    result := pick(n.min(3), n.max(3))
+  end
+" path))))
+      (testing "and a negative number's text starts with `-`"
+        (is (= [:proved] (map :result (verified "
+function negative_text(s: String): String
+  require
+    signed: s.starts_with(\"-\")
+  do
+    result := s
+  end
+
+function caller(n: Integer)
+  do
+    if n < 0 then
+      print(negative_text(n.to_string))
+    end
+  end
+" path)))))
+      (testing "and a String that is no number raises"
+        (is (= [:unknown] (map :result (verified "
+function parsed(s: String): String
+  require
+    any: s.to_integer >= 0 or s.to_integer < 0
+  do
+    result := s
+  end
+
+function caller(t: String)
+  do
+    print(parsed(t))
+  end
+" path)))))
+      (testing "and `abs` of the least Integer is not overlooked"
+        (is (= [:unknown] (map :result (verified "
+function within(x, limit: Integer): Boolean
+  require
+    close: x.abs >= 0
+  do
+    result := true
+  end
+
+function caller(n: Integer)
+  do
+    print(within(n, 5))
+  end
+" path))))))
     (testing "division rounds toward zero"
       ;; -7 / 2 is -3 in Nex, -4 in SMT-LIB's own `div`.
       (is (= [:proved] (map :result (verified "
