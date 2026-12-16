@@ -2,6 +2,7 @@
   "Evaluate Nex code snippets from the command line"
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [nex.contracts :as contracts]
             [nex.parser :as parser]
             [nex.predeclared :as predeclared]
             [nex.extend :as extend]
@@ -227,7 +228,10 @@
    warning rather than failing a valid program."
   ([source-id ast opts] (run-ast source-id ast nil opts))
   ([source-id ast module-ast {:keys [interpret? program-args skip-contracts?]}]
-  (let [program-args (or program-args [])]
+  (let [program-args (or program-args [])
+        ;; what is there only for contracts is not run without them
+        ast (cond-> ast skip-contracts? contracts/without-contract-only)
+        module-ast (cond-> module-ast (and module-ast skip-contracts?) contracts/without-contract-only)]
     (if interpret?
       (run-interpreted source-id ast program-args skip-contracts?)
       (let [{:keys [compiled compile-error]} (try-compile source-id ast module-ast skip-contracts?)]

@@ -10,9 +10,10 @@ conditions](#known-conditions), step 5, strings in ranges, the first part
 of step 6, Z3 as a second prover (`src/nex/smt.clj`, `src/nex/z3.clj`), and
 step 7, proving routines without loops (`src/nex/prove.clj`), the
 installers and `nex verify` getting Z3 (`src/nex/z3_install.clj`),
-step 8, loops, and step 9, running what Z3 finds (`src/nex/confirm.clj`).
-This
-proposal covers the steps after them.
+step 8, loops, step 9, running what Z3 finds (`src/nex/confirm.clj`), and
+step 10, stage B: strings and arrays in proofs, `all` and `any` with pure
+functions, and `across ... after` (but for `Set` and `Map` in proofs).
+This proposal covers the steps after them.
 
 ## Summary
 
@@ -682,10 +683,13 @@ parameters and locals, with `if`, loops, `assert`, calls and recursion.
 
 **Strings** never change, so a string is simply a value. Stage B covers `=`,
 `length`, emptiness and `char_at`. The meaning of `length` must match Nex's own
-for characters outside the basic set.
+for characters outside the basic set. (Done in step 10a, with `index_of`,
+`contains`, `starts_with`, `ends_with` and `substring` too: see the Plan.)
 
 **Arrays** add two questions. The first is indexes: `xs.get(i)` gets the
-obligation that `i` is in bounds. The second is statements about every element:
+obligation that `i` is in bounds. (Done in step 10b, with `set`, `add`,
+`add_at`, `remove` and what calls may change: see the Plan.) The second is
+statements about every element:
 
 ```nex
 function none_above(xs: Array[Integer], limit: Integer): Boolean
@@ -721,7 +725,9 @@ and must look inside `none_above`. This is the one exception to judging calls by
 their contract, and it needs a *pure* function: one that changes nothing, reaches
 nothing outside the program and is not recursive. Nex can work out which
 functions are pure. A contract that calls one that is not gets a report, since
-checking it could change the program's behaviour.
+checking it could change the program's behaviour. (Done in step 10c: see
+the Plan. A function that calls itself is followed one level down, the
+call inside judged by its contract, so recursion needs no exception.)
 
 #### The elements an `across` has visited
 
@@ -754,7 +760,9 @@ What can be *proved* depends on what is known about the cursor:
 | `Set`, `Map` | `seen` is exactly its elements, in an unknown order | yes |
 | any other cursor | only what the invariant says | no |
 
-The first two rows need a body that does not change the collection. In the last
+The first two rows need a body that does not change the collection. (Step
+10.4 does the first; `Set` and `Map` are not yet followed in proofs at all.)
+In the last
 row the invariant is still proved, and still useful: if it says `total >= 0`,
 that is known after the loop. But nothing connects `seen` to the object looped
 over, because that is for its class to say. A way to say it belongs to stage C.
@@ -1048,8 +1056,8 @@ Each step can be merged on its own.
       not translated, since Nex orders them by UTF-16 units.
       `src/nex/z3.clj` finds Z3 (`NEX_Z3`, then `~/.nex/z3/bin`, then the
       `PATH`), and asks every obligation the ranges leave unknown in one
-      run of Z3, each between `push` and `pop`, with a limit on Z3's work
-      (`rlimit`) and its random seed fixed. `unsat` proves the call; for
+      run of Z3, each from a `(reset)` (step 10a: first between `push` and
+      `pop`), with a limit on Z3's work (`rlimit`) and its random seed fixed. `unsat` proves the call; for
       `sat`, the values Z3 gives are shown in the reason, and step 9 runs
       them to confirm a failure. A clause that names a field of the
       callee, or anything but its parameters, is not read with the
@@ -1167,8 +1175,202 @@ Each step can be merged on its own.
    not use it, as it is a call of another function), 6 do not finish, and
    for 383 nothing is run: 257 of these are asserts in `main` functions that
    use `console`, which `nex check` does not run either.
-10. **Stage B:** strings, then array indexes, then `all` and `any` with pure
-    functions, then `across ... after`.
+10. **Stage B,** in four parts:
+
+    1. **Strings in proofs.** *Done.* In a routine's body and in a call's
+       precondition, a String's `index_of`, `contains`, `starts_with`,
+       `ends_with`, `substring` and `char_at` are Z3's, which count
+       characters as Nex does: `"a😀b".index_of("b")` is 2 in both.
+       `char_at` and `substring` raise for a position outside the string,
+       so each call of one is an obligation, a new kind, `:index`; a run
+       confirms it when it raises `Index_Out_Of_Bounds` at that call.
+       A `Char` is a string of one character in Z3. Nex orders `Char`s by
+       code point, as Z3 orders strings, so `<` and its kin are Z3's too.
+       Z3's characters stop at U+2FFFF, though Nex's go to U+10FFFF; a
+       `Char`'s code is never translated, and a literal is only translated
+       up to U+2F000, which leaves room above every literal for the
+       characters Z3 lacks, in the same order. So a proof holds for text
+       with any characters; the tests run every proof on strings that hold
+       U+30000. A `Char` parameter, local or result is followed; `result`
+       starts as the character with code 0.
+
+       Three things found on the way changed what was there before:
+
+       - **The two backends run a call's parts in a different order:** the
+         compiled code runs the target before the arguments, the
+         interpreter after them. So a proof no longer lets the checks in a
+         call's target show what its arguments need, or the other way
+         round. That a target is now followed at all also brings the
+         overflow checks in it into the proof.
+       - **Z3 now answers each query from a `(reset)`, not inside a
+         `push`.** After a push, Z3 uses its incremental solver, which
+         gave up on a String query after 33 seconds that it answers in
+         0.02 from a reset. Across the examples this also proves more
+         that has nothing to do with strings: 240 overflow checks instead
+         of 160, 67 postconditions instead of 57.
+       - **A query over a String's features has a work limit of 1 million,
+         not 5.** Z3's string solver spends from 10 to 110 seconds on 5
+         million units for a query it cannot decide, while every string
+         query it decided in the tests needed under 1.4 million. Of 318
+         such queries, the smaller limit kept every proof and lost one set
+         of failing values, and cut the time from 320 seconds to 60.
+
+       Across `examples/` and `lib/`, 132 obligations of `char_at` and
+       `substring` are proved and 64 are not; `nex verify` takes 103
+       seconds, as before. What the examples need most next is arrays: of
+       the routines `nex verify` does not follow at all, 142 take one.
+    2. **Array indexes.** *Done.* An array of Integers, Booleans, Strings
+       or Chars is a reference, an Int, and what the arrays of each kind
+       hold is part of the state: a map from reference to contents, and
+       one from reference to length. These are variables of the state like
+       the others, so `if`, loops and `old` treat them the same way.
+       Changing an array (`set`, `add`, `add_at`, `remove`) gives them new
+       values, so a change made through one name is seen through every
+       other, and two parameters may be one array; a run is then given one
+       array for both. A new array (`[a, b]`, `create Array.filled`,
+       `reverse`, `clone`, `take`, `drop`, `concat`, `sort`, and `result`
+       at the start) is a new reference, unlike every one known before it.
+       Each position given to `get`, `set`, `add_at` or `remove` is an
+       `:index` obligation. (The method that writes is `set`, not `put`.)
+
+       What a call may change is what [state
+       conditions](#known-conditions) already use: the type checker's note
+       on each call and `create`, settled over the routines it calls. A
+       call that may change something makes what every array holds
+       unknown, beyond what its `ensure` says; `print`, and a function
+       that changes nothing, do not. In a program that starts tasks,
+       nothing an array holds is known anywhere, and nor is it in a
+       routine whose contract or loop conditions may change an array.
+
+       Five things needed care:
+
+       - **The order of a call's target and arguments.** The backends
+         differ on it (step 10a). When the arguments may change an array,
+         the target is translated with nothing known of what the arrays
+         hold, and so are the arguments when the target changed one.
+         Likewise, after the right side of `and`, `or` or `implies`, or a
+         branch of `when`, that changed an array, nothing is known of what
+         they hold: it may not have run.
+       - **Facts hold only where they are read.** That a length is not
+         negative and not above Java's limit, and that an element fits its
+         type, are assumed only where the code that reads them runs: a
+         heap made on another path, as by `remove` on an empty array, need
+         not be one the program reaches.
+       - **`=` on two arrays compares what they hold.** It is not
+         translated, so that two equal new arrays are not taken to be
+         one.
+       - **The type checker gives an array literal's type `:type-params`,
+         not `:type-args`.** Both are read, so that `let ys := [0]` is
+         followed.
+       - **A `fn` literal's effects are its routine's, not the call's.**
+         The type checker counts what `xs.map(fn (x) => pop(ys))` may do
+         where the `fn` is written, so the note on the `map` call says it
+         changes nothing. That serves state conditions, which read the
+         log in order, but not a proof, which reads each call alone: a
+         call given a `fn` literal that may change an array may change
+         one too. A test that gave `map` such a `fn` found it, and the
+         random test now gives `map` one too.
+
+       Across `examples/` and `lib/`, 754 routines are proved instead of
+       680, and 244 positions are proved within their string or array
+       instead of 132; more overflow checks are proved too (337 instead of
+       240), since the routines that take arrays are proved now. Two
+       functions of the book's chapter 9 fail on an empty array, and a run
+       confirms both: `maximum([])` and `min_element([])` read
+       `arr.get(0)` with no precondition. `nex verify` takes 111 seconds
+       instead of 107.
+
+       Three parts of the order rules above cannot be seen today, since
+       no expression changes an array in place but by making a new one,
+       and what a call's target showed is set aside while its arguments
+       are translated: what the arrays hold after the target changed
+       them, and after `and`, `or` or `when`. They are kept for features
+       that would.
+    3. **`all` and `any`** with pure functions. *Done.* `all` and `any` of
+       an array or a String given a `fn` literal are Z3's `forall` and
+       `exists` over its positions. The `fn`'s body is followed once, for
+       the element at a position nothing more is known of, so that each
+       obligation in it is one for every element, and what it makes
+       `result` becomes the quantifier's body. Nex stops at the first
+       element that decides, so this may ask more than a run needs, never
+       less. A `fn` with a contract, one that may change an array, or one
+       whose `result` depends on a value made as it runs (a join after an
+       `if`, a call's result) is not followed: a quantifier cannot hold a
+       value made for one element.
+
+       A call of a pure function ([Known conditions](#known-conditions))
+       is followed into its body, wherever it is: its parameters are the
+       call's values, and what it leaves in `result` is the call's value.
+       Its own obligations are its own proof's, so here they are only
+       assumed, as is its contract; where the call runs, it returned. A
+       function is followed at most four deep, and one already being
+       followed is judged by its contract, so a recursive function is
+       unrolled once. `slice` is followed as well, a start after the end
+       being an obligation (`:index`).
+
+       Three things needed care:
+       - **A variable a `fn` assigns.** `xs.map(fn (x: Integer): Integer
+         do n := n + 1 result := x end)` changes `n` when `map` runs the
+         `fn`, and a `fn` value can run at any later call. Every proof
+         since step 7 assumed `n` kept its value, and proved a
+         postcondition the run breaks. Now no value of such a variable is
+         known anywhere in the routine.
+       - **Z3 over quantifiers.** Over arrays that change, Z3 ran for
+         minutes on a question it could not decide, far past its work
+         limit in time, and the whole batch for the file came back
+         unknown. A question with a quantifier gets a work limit of
+         300,000, about a sixteenth of the usual. Nothing proved in the
+         examples was lost, and the tests' random routines went from over
+         ten minutes to under five seconds.
+       - **What Z3 gives for a String** can be a formula, `(str.++ "A"
+         (str.power "a" 30610))`, which is now read; Z3 is first asked for
+         Strings of at most eight characters.
+
+       `slice` whose start is after its end fails in Java's words
+       (`fromIndex(2) > toIndex(1)`), as a `Host_Exception`, not an
+       `Index_Out_Of_Bounds`; a run confirms it at that call.
+
+       In the examples, the proposal's `largest` is proved, invariant
+       and all, and so are 37 assertions instead of 11, 288 positions
+       instead of 244, and 215 routines instead of 206. Two overflows
+       are newly confirmed, both real: `range3(0, -1, MIN)` and
+       `sum_of_squares` in chapter 6, found by following `max3`, `min3`
+       and `square` into their bodies. Postconditions proved stay at 67:
+       few in the examples say something of every element. `nex verify`
+       takes 127 seconds instead of 115.
+    4. **`across ... after`.** Done. `across xs as x after seen` is a
+       loop whose `init` also makes `seen := []` and whose body ends,
+       inside what a `rescue` guards, with `seen.add(x)`: a body that
+       fails adds nothing, and one that `retry` runs again adds its
+       element once. Both statements are marked as being there only for
+       contracts, and under `--skip-contracts` they are removed before
+       either backend runs, with the loop's invariant. `seen` is typed
+       `Array[T]` from the cursor's `item`, on both backends. The type
+       checker refuses it everywhere but the invariant: in the body, in a
+       `fn` the body makes, as the target of an assignment, and under a
+       name it shadows, since at run time the body would see the loop's
+       `seen`. `after` is matched as an identifier and its spelling
+       checked, like `alias`, so `let after := 3` still works.
+
+       In proofs, an `across` over an array or a `String` whose body
+       changes no array, and calls nothing that may, is followed with the
+       cursor's position: at each pass start it is between 0 and the
+       length, `seen` is exactly the elements before it, the element is
+       the one at it, and the loop ends when it reaches the length. These
+       are facts about what the run-time cursor does, assumed where each
+       pass starts, not proved by the loop. A body that only *makes*
+       arrays keeps them: a new array is distinct from every known one.
+       `Set` and `Map` are not followed in proofs at all yet, so the
+       table's second row is still to do; a `Cursor` or a class's own
+       cursor gets only what the invariant says.
+
+       The proposal's `largest` is proved with `so_far: none_above(seen,
+       result)`, and a loop that counts proves `result = xs.length`. The
+       tests check proofs of 75 random `across ... after` routines over
+       arrays and Strings by running them, two parameters being one array
+       among the inputs: 43 postconditions and 54 kept invariants proved,
+       none broken. No example uses `after`, so the examples' numbers are
+       unchanged, and so is the time (129 seconds).
 
 After step 10, look at what is still unknown in real programs before designing
 stage C.
@@ -1475,7 +1677,9 @@ Two things make arrays harder than numbers:
   reason stage B will leave more unknown than stage A.
 - **Two names for one array.** A Nex array is shared, not copied, so the model
   above is too simple once an array has been passed on or stored. It is then
-  described as an object, as below.
+  described as an object, as below. (Step 10b does so for every array: an
+  array is a reference, and what the arrays hold is a map from reference
+  to contents, `(Array Int (Array Int Int))` for arrays of Integers.)
 
 ### Objects
 

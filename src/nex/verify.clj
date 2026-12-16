@@ -162,6 +162,7 @@
                                                       (contains? changes r))]
                                        r)))
        :notes notes
+       :described (:described effects)
        :log log
        :spans (vals (span-ends log))
        :changes changes
@@ -390,13 +391,18 @@
 
 (defn- with-small-values
   "Query Q (nex.smt/query, nex.prove/query) with each Integer among NAMES
-   kept to -small..small."
+   kept to -small..small, each String to a few characters, and what Q's
+   :small says (an array's length and elements) holding."
   [q names]
-  (let [ints (filter #(str/includes? (:script q) (str "(declare-const " (smt/symbol-for %) " Int)"))
-                     names)]
+  (let [of-sort (fn [sort] (filter #(str/includes? (:script q) (str "(declare-const " (smt/symbol-for %) " " sort ")"))
+                                   names))]
     (update q :script str "\n; small values first\n"
-            (str/join "\n" (for [n ints]
-                             (str "(assert (<= (- " small ") " (smt/symbol-for n) " " small "))"))))))
+            (str/join "\n" (concat
+                            (for [n (of-sort "Int")]
+                              (str "(assert (<= (- " small ") " (smt/symbol-for n) " " small "))"))
+                            (for [n (of-sort "String")]
+                              (str "(assert (<= (str.len " (smt/symbol-for n) ") 8))"))
+                            (for [f (:small q)] (str "(assert " f ")")))))))
 
 (defn- smaller-values
   "For each of ASKED, [key query names], the values Z3 at Z3-PATH finds
@@ -453,6 +459,23 @@
         broke? (assoc :result :failed)))
     o))
 
+(defn prove-options
+  "What nex.prove/obligations needs to know of what may change, from CTX
+   (context): which calls may change something, and whether anything may
+   change at any time. With no CTX, or no effects in it, every call may."
+  [ctx]
+  (if-not (:effects ctx)
+    {}
+    (let [{:keys [described]} ctx
+          {:keys [changes notes]} ctx]
+      {:pure? (:pure? ctx)
+       :chaotic? (boolean (:spawn? ctx))
+       :changes? (if (:implicit ctx)
+                   (constantly true)
+                   (fn [node]
+                     (let [effect (when described (.get ^java.util.IdentityHashMap described node))]
+                       (or (nil? effect) (some? (effect-reason effect :changes changes notes))))))})))
+
 (defn prove-routines
   "Each routine of ROUTINES (nex.typechecker/record-routine!) that
    nex.prove can prove, with its obligations proved by Z3 at Z3-PATH:
@@ -461,14 +484,17 @@
    {:why :z3 :model m} when Z3 found values that break it, {:why :undecided}
    when it could not tell. With RUNNER (nex.confirm/runner), a function is
    run with the values Z3 found, and an obligation the run breaks is
-   :failed (confirm-obligation). Without Z3, nil."
-  ([routines z3-path] (prove-routines routines z3-path nil))
-  ([routines z3-path runner]
+   :failed (confirm-obligation). CTX (context) says what calls may change.
+   Without Z3, nil."
+  ([routines z3-path] (prove-routines routines z3-path nil nil))
+  ([routines z3-path runner] (prove-routines routines z3-path runner nil))
+  ([routines z3-path runner ctx]
   (when z3-path
     (let [contracts (into {} (keep (fn [r] (when (= :function (:kind r)) [(:name r) r]))) routines)
+          opts (prove-options ctx)
           proofs (vec (for [r routines
                             :when (prove/in-scope? r)
-                            :let [p (prove/obligations r contracts)]
+                            :let [p (prove/obligations r contracts opts)]
                             :when (or (seq (:obligations p)) (seq (:unfollowed p)) (seq (:loops p)))]
                         (assoc p :routine r)))
           asked (vec (for [[i p] (map-indexed vector proofs)
@@ -575,11 +601,42 @@
            ", which nex verify does not follow yet")
       (str "not a condition nex verify understands: `" (or (source part) "...") "`"))))
 
-(defn- model-text
-  "Values Z3 found, MODEL, in words: `low is 5, high is 3`."
+(defn- value-text [v]
+  (cond
+    (string? v) (pr-str v)
+    (vector? v) (str "[" (str/join ", " (map value-text v)) "]")
+    :else (str v)))
+
+(defn- with-arrays
+  "MODEL with each array parameter's length and elements (nex.prove/query)
+   made one value, a vector, when it is short enough to show; array
+   parameters that are one array, one entry, named `xs and ys`."
   [model]
-  (str/join ", " (for [[n v] (sort-by key model)]
-                   (str n " is " (if (string? v) (pr-str v) v)))))
+  (let [lengths (keep (fn [[n v]] (when-let [[_ p] (re-matches #"(.+)#length" n)] [p v])) model)
+        groups (vals (group-by #(get model (first %)) (sort-by first lengths)))]
+    (reduce (fn [m group]
+              (let [[p len] (first group)
+                    parts (for [[q _] group
+                                part (concat [q (prove/array-value-name q nil)]
+                                             (map #(prove/array-value-name q %) (range prove/shown-elements)))]
+                            part)
+                    m (apply dissoc m parts)
+                    names (str/join " and " (map first group))]
+                (if (and (integer? len) (<= 0 len prove/shown-elements))
+                  (assoc m names (mapv #(get model (prove/array-value-name p %)) (range len)))
+                  (assoc m (str names " length") len))))
+            model groups)))
+
+(defn- model-text
+  "Values Z3 found, MODEL, in words: `low is 5, high is 3`, `xs and ys
+   are one array, [1]`."
+  [model]
+  (str/join ", " (for [[n v] (sort-by key (with-arrays model))]
+                   (cond
+                     (str/includes? n " and ") (str n " are one array, " (value-text v))
+                     (str/ends-with? n " length") (str (subs n 0 (- (count n) 7)) " has "
+                                                       v " elements")
+                     :else (str n " is " (value-text v))))))
 
 (defn- run-text
   "What RUN (nex.confirm/summary), a run with the values Z3 found, did, as
@@ -605,7 +662,14 @@
    or by Z3, is so, in words."
   [{:keys [reason arguments condition params model run]}]
   (let [read (filter #(contains? arguments %) (sc/names-read condition))
-        values (str/join "; " (map #(describe-argument % (get arguments %)) read))]
+        values (str/join "; " (map #(describe-argument % (get arguments %)) read))
+        ;; The values Z3 found that break it, and what a run with them did.
+        found (when (seq model)
+                (str "; Z3 finds it fails when " (model-text model)
+                     (if (= :failed (:result run))
+                       (str ", and " (failed-text run))
+                       (run-text run))))
+        base
     (case (:why reason)
       :unreached "this call is never reached"
       :never-holds (cond
@@ -640,14 +704,10 @@
       :no-effects "it was checked, but nex verify was not told what may change it"
       :not-shown (str "nothing here shows that " (or (source (:condition reason)) "it")
                       " holds; an `if` or a `require` that checks it would prove the call")
-      :too-wide (str (if (seq read) values "the values here are not enough to decide it")
-                     (when (seq model)
-                       (str "; Z3 finds it fails when " (model-text model)
-                            (if (= :failed (:result run))
-                              (str ", and " (failed-text run))
-                              (run-text run)))))
+      :too-wide (if (seq read) values "the values here are not enough to decide it")
       :z3 "proved by Z3"
-      nil)))
+      nil)]
+    (when base (str base found))))
 
 (defn- plural [n word] (str n " " word (when (not= 1 n) "s")))
 
@@ -661,7 +721,7 @@
 
 (defn- obligation-text
   "What obligation O of a routine asks, in words."
-  [{:keys [kind node label phase]}]
+  [{:keys [kind node label phase] :as o}]
   (let [text (or (source node) "...")]
     (case kind
       :ensure (if label (str label ": " text) (str "ensure " text))
@@ -674,6 +734,8 @@
       :division (str "`" text "` divides by a number other than 0"
                      (when (= "/" (:operator node)) ", and is not MIN / -1")
                      (phase-text phase))
+      :index (str "`" text "` is within the " (if (= :array (:in o)) "array" "string")
+                  (phase-text phase))
       text)))
 
 (defn- line-of [node] (or (:dbg/line node) 0))
@@ -681,9 +743,13 @@
 (defn- origin-text
   "Where a value nothing is known of came from (nex.prove/fresh!), in
    words."
-  [{:keys [opaque unfollowed call element] :as origin}]
+  [{:keys [opaque unfollowed call element changed captured] :as origin}]
   (cond
     call (str "what " call " returns, beyond what its postcondition says")
+    captured (str "`" captured "`, which a `fn` written here assigns, and so may change whenever it is called")
+    changed (str "what the arrays hold after `" (or (source changed) "...") "`, which may change them")
+    (prove/heap-name? (:name origin)) (str "what the arrays hold after some passes of the loop at line "
+                                           (line-of (:loop origin)))
     element (str "`" element "`, an element of what the loop goes over")
     (:loop origin) (str "`" (:name origin) "` after some passes of the loop at line "
                         (line-of (:loop origin)))
@@ -894,7 +960,7 @@
         z3-path (when z3-version (:path z3))
         runner (when z3-path (confirm/runner prepared routines))
         calls (verify-call-sites call-sites purity effects z3-path runner)
-        proofs (prove-routines routines z3-path runner)
+        proofs (prove-routines routines z3-path runner (context (or purity {}) effects))
         shown (or (:display-path opts) path)]
     (print-report shown calls (:all? opts)
                   (cond (:no-z3? opts) :off

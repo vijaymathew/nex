@@ -55,7 +55,23 @@
       (let [strs {"s" :str "t" :str}]
         (is (= {:sort :int :term "(str.len |s|)" :safe nil} (tr strs "s.length")))
         (is (= {:sort :str :term "(str.++ |s| |t|)" :safe nil} (tr strs "s + t")))
-        (is (= "(not (= |s| \"\"))" (:term (tr strs "s /= \"\""))))))))
+        (is (= "(not (= |s| \"\"))" (:term (tr strs "s /= \"\""))))
+        (is (= {:sort :int :term "(str.indexof |s| |t| 0)" :safe nil} (tr strs "s.index_of(t)")))
+        (is (= "(str.contains |s| |t|)" (:term (tr strs "s.contains(t)"))))
+        (is (= "(str.prefixof |t| |s|)" (:term (tr strs "s.starts_with(t)"))))
+        (is (= "(str.suffixof |t| |s|)" (:term (tr strs "s.ends_with(t)"))))))
+    (testing "char_at and substring raise for a position outside the string"
+      (let [sorts {"s" :str "i" :int "j" :int}]
+        (is (= {:sort :char :term "(str.at |s| |i|)" :safe "(and (<= 0 |i|) (< |i| (str.len |s|)))"}
+               (tr sorts "s.char_at(i)")))
+        (is (= {:sort :str :term "(str.substr |s| |i| (- |j| |i|))"
+                :safe "(and (<= 0 |i|) (<= |i| |j|) (<= |j| (str.len |s|)))"}
+               (tr sorts "s.substring(i, j)")))))
+    (testing "Chars, by code point"
+      (is (= "(str.< \"a\" \"b\")" (:term (tr {} "#a < #b"))))
+      (is (= "(str.<= \"b\" \"a\")" (:term (tr {} "#a >= #b"))))
+      (is (= "(str.< \"b\" \"a\")" (:term (tr {} "#a > #b"))))
+      (is (nil? (tr {} "#200000 = #a")) "Z3 holds no character past U+2FFFF"))))
 
 (deftest what-is-not-translated
   (let [sorts {"x" :int "s" :str "t" :str "b" :bool}]
@@ -120,10 +136,14 @@
 
 (deftest a-batch-asks-each-query-on-its-own
   (let [script (z3/batch-script [{:script "(assert true)" :names ["a"]} {:script "(assert false)" :names []}])]
-    (is (str/starts-with? script smt/preamble))
-    (is (= 2 (count (re-seq #"\(push 1\)" script))))
-    (is (str/includes? script "(echo \"nex-query-1\")\n(check-sat)\n(pop 1)")
-        "no values are asked for when there are no names")))
+    (is (str/starts-with? script (str "(reset)\n(set-option :rlimit " z3/rlimit ")\n" smt/preamble)))
+    (is (= 2 (count (re-seq #"\(reset\)" script))))
+    (is (not (str/includes? script "(push")) "each query starts afresh, not inside a push")
+    (is (str/includes? script "(echo \"nex-query-1\")\n(check-sat)\n(exit)")
+        "no values are asked for when there are no names")
+    (is (str/includes? (z3/batch-script [{:script "(assert (str.contains |s| \"a\"))" :names []}])
+                       (str "(set-option :rlimit " z3/string-rlimit ")"))
+        "a query over a String's features has a smaller limit")))
 
 ;; ---------------------------------------------------------------------------
 ;; A stand-in for Z3
@@ -262,6 +282,63 @@ function f(a, b: Integer)
     print(span(a, a + b))
   end
 ") path)))))
+    (testing "String features"
+      (is (= [:proved :proved] (map :result (verified "
+function initial(name: String): Char
+  require
+    starts_a: name.char_at(0) = #a
+  do
+    result := name.char_at(0)
+  end
+
+function tail(name: String): String
+  require
+    has_dot: name.index_of(\".\") >= 0
+  do
+    result := name
+  end
+
+function f(text: String)
+  do
+    if text.starts_with(\"ab\") then
+      print(initial(text))
+    end
+    if text.ends_with(\"x.\") then
+      print(tail(text))
+    end
+  end
+" path))))
+      (is (= [:unknown] (map :result (verified "
+function initial(name: String): Char
+  require
+    starts_a: name.char_at(0) = #a
+  do
+    result := name.char_at(0)
+  end
+
+function f(text: String)
+  do
+    if text.contains(\"a\") then
+      print(initial(text))
+    end
+  end
+" path))))
+      (testing "and Z3's values are shown whatever else the reason says"
+        (let [[c] (verified "
+function tail(name: String): String
+  require
+    has_dot: name.contains(\".\")
+  do
+    result := name
+  end
+
+function f(text: String)
+  do
+    print(tail(text))
+  end
+" path)]
+          (is (str/includes? (v/reason-text c) "nothing here shows"))
+          (is (str/includes? (v/reason-text c) "Z3 finds it fails when text is")))))
     (testing "division rounds toward zero"
       ;; -7 / 2 is -3 in Nex, -4 in SMT-LIB's own `div`.
       (is (= [:proved] (map :result (verified "

@@ -828,6 +828,17 @@ interfere with brace detection."
   (should (eq 'font-lock-type-face (nex-test--face-at "extend Shape\nfeature\nend\n" "Shape")))
   (should-not (eq 'font-lock-keyword-face (nex-test--face-at "let extend := 3\n" "extend"))))
 
+(ert-deftest nex-highlight-across-after ()
+  "`across xs as x after seen' highlights `after' and the name it gives;
+a variable named `after' is not highlighted as a keyword, and the
+invariant lines up as it does without `after'."
+  (let ((loop "across xs as x after seen\ninvariant\n  ok: seen.length >= 0\ndo\n  print(x)\nend\n"))
+    (should (eq 'font-lock-keyword-face (nex-test--face-at loop "after")))
+    (should (eq 'font-lock-variable-name-face (nex-test--face-at loop "seen")))
+    (should (string= (nex-test--reindent "across xs as x after seen\n    invariant\nok: seen.length >= 0\n  do\nprint(x)\n    end")
+                     "across xs as x after seen\ninvariant\n  ok: seen.length >= 0\ndo\n  print(x)\nend")))
+  (should-not (eq 'font-lock-keyword-face (nex-test--face-at "let after := 3\n" "after"))))
+
 ;;; Contract view
 
 (defun nex-test--contract-view (text)

@@ -2,6 +2,62 @@
 
 ## Unreleased
 
+- **`across xs as x after seen` names the elements a loop has finished
+  with**, in order, for its invariant: `so_far: seen.all(fn (y: Integer):
+  Boolean => y <= largest)`. `seen` is an `Array` of what the loop goes
+  over, empty when it starts, and gains `x` each time the body finishes
+  with it. It works with anything `across` does, can be named only in the
+  invariant, and is not built with `--skip-contracts`. `after` is a
+  keyword only there, so a variable called `after` still works.
+- **`nex verify` follows `across` over an array or a `String`.** When the
+  body changes no array, the element is the one at the cursor's position,
+  the loop ends at the collection's end, and `after`'s `seen` is what came
+  before. So the proposal's `largest`, with `so_far: none_above(seen,
+  result)`, is proved, and so is `result = xs.length` for a loop that
+  counts.
+
+- **`nex verify` proves code with `all`, `any` and pure functions.** `all`
+  and `any` of an array or a `String`, given a `fn` written in place, are
+  followed for every element, and what can raise in the `fn` is checked
+  for each. A call of a pure function is followed into its body, so a
+  postcondition such as `at_least_all: none_above(xs, result)` is proved
+  without `none_above` needing a postcondition of its own. An array's
+  `slice` is followed too. In the examples, 37 assertions are proved
+  instead of 11, and 288 positions instead of 244.
+- **Fixed: `nex verify` could prove a postcondition that a `fn` breaks.**
+  A variable that a `fn` written in a routine assigns, such as `n` in
+  `xs.map(fn (x: Integer): Integer do n := n + 1 result := x end)`, may
+  change whenever the `fn` is called; `nex verify` assumed it kept its
+  value. Now nowhere in the routine is its value known.
+- **A run confirms more of what Z3 finds.** A String that Z3 gives as a
+  formula, such as `(str.++ "b" "a")`, is read, and Z3 is first asked for
+  short Strings. A position checked in a call that is another call's
+  target, as in `xs.slice(a, b).length`, is confirmed at that call.
+
+- **`nex verify` proves code over arrays.** A routine with `Array`
+  parameters, locals or result of `Integer`, `Boolean`, `String` or `Char`
+  is proved. Its `length`, `is_empty`, `get`, `set`, `add`, `add_at` and
+  `remove` are followed, as are the new arrays `[a, b]`, `create
+  Array.filled`, `reverse`, `clone`, `take`, `drop`, `concat` and `sort`
+  make. Each position given to `get`, `set`, `add_at` or `remove` is
+  checked to be within the array, and a run with Z3's array confirms one
+  that is not: `min_element([])`. An array is shared, so a change made
+  through one name is seen through every other, and two parameters may be
+  one array: `aliasing(xs, xs) where xs is [0] breaks it`. A call that may
+  change something forgets what every array holds, beyond what its
+  `ensure` says; `print`, and a function that changes nothing, do not.
+- **`nex verify` proves code over strings and characters.** A String's
+  `index_of`, `contains`, `starts_with`, `ends_with`, `substring` and
+  `char_at` are followed in a routine's body and in a call's precondition,
+  counting characters as Nex does. Each `char_at` and `substring` is
+  checked to be within its string, and a run confirms one that is not.
+  Routines with `Char` parameters are proved, and `Char`s compare by code.
+  The parts of a call are proved without relying on each other, since the
+  compiled code and the interpreter run them in a different order. Z3 now
+  answers each question afresh, which proves more overall (240 overflow
+  checks in the examples instead of 160), and a question about a String's
+  features has a smaller limit on Z3's work, since one Z3 cannot answer
+  could take over a minute.
 - **`nex verify` runs what Z3 finds.** When Z3 finds values that break an
   obligation of a routine, or a call's precondition, the free function it
   is in is run with them, as `nex check --interpret` runs a call; the

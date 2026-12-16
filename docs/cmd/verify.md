@@ -159,7 +159,9 @@ practice, when something that rules them out is not known at the call. So
 variable; the copy Nex installs, in `~/.nex/z3/bin`; `z3` on the `PATH`.
 Without it, only the values and conditions are used, and the report says
 so. Each question has a limit on Z3's count of its own work, not on time,
-so that a slow machine gets the same answers as a fast one.
+so that a slow machine gets the same answers as a fast one. The limit is
+smaller for a question about a `String`'s features beyond its length:
+Z3 can spend a minute on one it cannot answer.
 
 ### Where Z3 comes from
 
@@ -195,7 +197,9 @@ contract, for every input its precondition allows. Each of these is an
 *obligation*:
 
 - each operation that may raise: an `Integer` result that does not fit in
-  64 bits, a division by 0, and `MIN / -1`;
+  64 bits, a division by 0, `MIN / -1`, a position given to `char_at`
+  or `substring` that is outside the string, and one given to an array's
+  `get`, `set`, `add_at` or `remove` that is outside the array;
 - each `assert`;
 - each clause of the `ensure`, where the body ends. A postcondition that
   overflows fails too, though `result` is right.
@@ -224,16 +228,135 @@ judged the same way: the proof says the result is right *if* the routine
 returns, not that it does.
 
 A routine is proved when each of its parameters is an `Integer`, a
-`Boolean` or a `String`, and it has no `rescue`. What `nex verify` does not
-follow yet is reported instead of guessed at:
+`Boolean`, a `String`, a `Char`, or an `Array` of one of these, and it has
+no `rescue`. What `nex verify` does not follow yet is reported instead of
+guessed at:
 
-- a value read from an object, a feature call other than a string's
-  `length`, or a `Real`: the reason names it;
+- a value read from an object, a `Real`, or a feature call other than
+  these of a `String`: `length`, `index_of`, `contains`, `starts_with`,
+  `ends_with`, `substring` and `char_at`, and of an array (see
+  [Arrays](#arrays)). The reason names it;
 - a block with a `rescue`: what it asks is not checked, and what it
   assigns is not known after it.
 
+`length`, `index_of`, `substring` and `char_at` count characters, as Nex
+does, even one such as 😀 that Java holds as two. `Char`s are compared by
+their code, as Nex compares them.
+
+```nex
+function first_word(text: String): String
+  require
+    has_space: text.contains(" ")
+  do
+    result := text.substring(0, text.index_of(" "))
+  ensure
+    shorter: result.length < text.length
+    prefix: text.starts_with(result)
+  end
+```
+
+Here the call of `substring` is proved to be within `text`, and both
+postconditions hold. Without `has_space`, `index_of` may give -1, and
+`nex verify` runs `first_word("")`, which raises.
+
 Every proof is checked by the tests against running the routine for each
 input in small ranges.
+
+### Arrays
+
+An array of `Integer`s, `Boolean`s, `String`s or `Char`s is followed:
+its `length`, `is_empty`, `get`, `set`, `add`, `add_at` and `remove`, the
+new arrays `reverse`, `clone`, `take`, `drop`, `slice`, `concat` and
+`sort` make (what `sort` puts where is not followed), `[a, b]`, and
+`create Array.filled`. A `slice` whose start, counted from the end when it
+is negative, comes after its end raises, and is checked not to.
+
+```nex
+function push(xs: Array[Integer], v: Integer)
+  do
+    xs.add(v)
+  ensure
+    longer: xs.length = old xs.length + 1
+    last: xs.get(xs.length - 1) = v
+  end
+```
+
+Both postconditions of `push` are proved, and so is that `xs.get(...)` is
+within the array.
+
+An array is shared, not copied: after `let ys := xs`, a change made
+through `ys` is seen through `xs`. Two parameters may be one array too,
+and `nex verify` takes that into account:
+
+```text
+  aliasing, line 31
+    line 38   FAILED  still_one: xs.get(0) = 1
+              aliasing(xs, xs) where xs is [0] breaks it
+```
+
+Here `aliasing` sets `xs.get(0)` to 1 and then `ys.get(0)` to 2, which is
+not 1 when `xs` and `ys` are one array. A new array, such as `[1, 2]`, is
+none of those there were before it.
+
+A call that may change something may change any array: after it, what
+every array holds and how long it is are unknown, beyond what the
+callee's `ensure` says. Whether a call may change something is worked out
+as it is for a checked condition on an object (see [What it
+proves](#what-it-proves)): `print` and a function that changes nothing do
+not. A program that starts tasks may have any array changed at
+any time, so there nothing any array holds is known.
+
+`=` on two arrays compares what they hold, which is not followed yet: it
+is neither proved nor relied on. When an array parameter is given to a
+run, Z3 is asked for one of at most 8 elements.
+
+### `all`, `any` and pure functions
+
+`all` and `any` of an array or a `String`, given a `fn` written in place,
+say something of every element, or of some element:
+
+```nex
+function none_above(xs: Array[Integer], limit: Integer): Boolean
+  do
+    result := xs.all(fn (x: Integer): Boolean => x <= limit)
+  end
+```
+
+The `fn`'s body is followed for an element nothing more is known of, so
+that what can raise in it, such as `100 / x`, is checked for every
+element. (Nex stops at the first element that decides, so this may ask
+more than a run needs.) A `fn` is not followed this way when it has a
+contract, when it may change an array, or when what it gives depends on
+something worked out as it runs, such as the result of a function with an
+`if`; then what `all` or `any` gives is unknown.
+
+A call of a pure function (see [Known conditions](#known-conditions)) is
+followed into its body, so what it returns is known, and not only what
+its `ensure` says. That is how a postcondition such as
+`none_above(xs, result)` is proved: `nex verify` looks inside
+`none_above`. A function that calls itself is followed one level down;
+where it calls itself again, the call is judged by its contract. What can
+raise inside the function is checked in its own proof, not at the call.
+
+A variable that a `fn` written in a routine assigns may change whenever
+the `fn` is called, so nowhere in the routine is its value known:
+
+```nex
+function counted(xs: Array[Integer]): Integer
+  do
+    let n := 0
+    let ys := xs.map(fn (x: Integer): Integer do n := n + 1 result := x end)
+    result := n
+  ensure
+    zero: result = 0
+  end
+```
+
+```text
+  counted, line 1
+    line 7    FAILED  zero: result = 0
+              counted([228, -564, -149, 792, -639, -731, -555, -403]) breaks it
+```
 
 ### Loops
 
@@ -301,6 +424,53 @@ and noted, with a `from` loop without a variant:
 count of passes has no name, so its invariant cannot say how many passes
 have been made; the reason shows it as *the count of passes*. Use `from`
 when the invariant needs it.
+
+### `across` and `after`
+
+An `across` over an array or a `String` is followed pass by pass: the
+element is the one at the cursor's position, and the loop ends when that
+position reaches the end. `after` names the elements the body has
+finished with, so the invariant can speak of them:
+
+```nex
+function positives(xs: Array[Integer]): Integer
+  do
+    across xs as x after seen
+    invariant
+      not_more: result <= seen.length
+    do
+      if x > 0 then
+        result := result + 1
+      end
+    end
+  ensure
+    at_most: result <= xs.length
+  end
+```
+
+```text
+$ nex verify --all positives.nex
+...
+  positives, line 1
+    line 5    not_more: result <= seen.length, when the loop starts
+              proved by Z3
+    line 8    `result + 1` fits in an Integer
+              proved by Z3
+    line 5    not_more: result <= seen.length, after each pass
+              proved by Z3
+    line 12   at_most: result <= xs.length
+              proved by Z3
+```
+
+After the loop, `seen` is the whole collection, so `at_most` follows from
+`not_more`, and `result + 1` cannot overflow, since `result` is at most
+the number of elements seen. `seen` can be used only in the invariant, and is not built
+with `--skip-contracts`.
+
+This holds only when the body changes no array and does not call
+something that may. Otherwise, and for a `Set`, a `Map`, a `Cursor` or a
+class of the program's own, only what the invariant says is known, as in
+any other loop.
 
 ### Running what Z3 finds
 
