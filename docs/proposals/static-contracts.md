@@ -13,7 +13,8 @@ installers and `nex verify` getting Z3 (`src/nex/z3_install.clj`),
 step 8, loops, step 9, running what Z3 finds (`src/nex/confirm.clj`), and
 step 10, stage B: strings and arrays in proofs, `all` and `any` with pure
 functions, and `across ... after` (but for `Set` and `Map` in proofs).
-This proposal covers the steps after them.
+Stage C, objects, is designed as step 11. This proposal covers the steps
+after them.
 
 ## Summary
 
@@ -447,8 +448,8 @@ The first part measures it.
 
 Checking a call asks "is this precondition met?". Proving a routine asks more:
 if the precondition holds, does the body always meet the postcondition? The
-work is in four stages. Stages A and B are planned. C and D are a direction,
-which A and B must leave room for.
+work is in four stages. Stages A and B are done, stage C is designed (Plan,
+step 11), and D is a direction, which the others must leave room for.
 
 | Stage | Covers | What it can prove |
 |---|---|---|
@@ -798,35 +799,161 @@ improves.
 
 Most Nex code is methods that change fields ([what is still unknown after
 stage B](#what-is-still-unknown-after-stage-b) counts how much). Judging a
-call by its contract is then not enough, because a contract says what changed and not what stayed the
-same. After `a.deposit(10)`, the verifier cannot tell that `b.balance` or
-`a.owner` is unchanged.
+call by its contract is then not enough, because a contract says what changed
+and not what stayed the same. After `a.deposit(10)`, the verifier cannot tell
+that `b.balance` or `a.owner` is unchanged.
 
-A `modifies` clause answers this. It lists everything a routine may change, and
-so promises that all else is unchanged. This syntax is a sketch:
+#### One rule for what is proved and what is assumed
 
-```text
-deposit(amount: Integer)
-  require
-    positive: amount > 0
-  modifies
-    balance
-  do
-    balance := balance + amount
-  ensure
-    added: balance = old balance + amount
-  end
-```
+Nex already checks contracts at run time, at fixed points: a `require` when a
+call starts, an `ensure` when it ends, and a class invariant when an object is
+made and when a *qualified* call (`a.m`, `this.m`) starts and ends. Stage C
+keeps to one rule:
 
-- **It should rarely need writing.** For most routines Nex can work it out from
-  the body. It helps that only the class that declares a field may assign it. It
-  must be written for a deferred routine, which has no body, and where an
-  override would change more than the routine it redefines.
-- **Aliasing.** In `a.move_to(b, 10)`, `a` and `b` may be the same account. A
-  contract such as `balance = old balance - amount` is then false. The verifier
-  must consider this unless `require` rules it out with `other /= this`.
-- **Class invariants** are assumed when a qualified call starts and proved when
-  it ends, which is where Nex checks them at run time.
+- **Every run-time check is an obligation**, where it happens.
+- **What a check guarantees is assumed** on the paths that go on after it,
+  since a run where it failed has stopped.
+
+Nothing else is assumed, with one exception: the invariants of objects passed
+in as parameters (see [Class invariants](#class-invariants)). So "proved"
+keeps its meaning, the check can never fail, but for that one assumption,
+which the report names. Stages A and B follow the same rule for `require`
+and `ensure`.
+
+#### Objects in Z3
+
+As arrays are in stage B, and as the [appendix](#objects) sketches:
+
+- **An object is a reference**, an `Int` as an array is. `nil` is `0`, which no
+  object is. A new object is a reference that no object known so far has.
+- **Each field is a map from reference to value**, one for each field of each
+  class: `#field:Account.balance`. Assigning `a.balance` stores at `a`. A field
+  of a type nex verify does not follow, such as `Real`, is not kept: reading it
+  gives a value nothing is known of.
+- **Each object has a class**, a number for each class of the program. A
+  reference of type `Account` is of `Account` or of one of its heirs. A program
+  is checked with every file it interns, so all of its classes are known, and
+  `if x is B`, `convert` and `?x as y` give facts.
+- **What exists is a set** of references, so that a call can be said to change
+  no object that existed before it, but for those it names.
+- **A field read** of a reference that may be `nil` cannot happen: the type
+  checker requires a `?T` to be narrowed first. So an attached reference is
+  assumed not to be `nil`, and a `?T` may be.
+
+`==` and `!=` compare references. `=` and `/=` call `equals`, which a class may
+redefine, so they are judged as calls. Write `require other != this`, not
+`other /= this`, to rule out two names for one object.
+
+#### Reading objects
+
+A query is a routine that returns a value. A call of one is judged by its
+contract, unless it is *pure* (it changes nothing and reaches nothing outside
+the program) and no class of the program overrides it, in which case it is
+followed into its body with `this` the object, as step 10.3 follows pure
+functions. An override may compute something else, so a query that has one
+is judged by its contract, which every override keeps. Contracts and invariants call
+queries all the time, so this matters early. A class constant whose value is
+a constant expression is that value.
+
+#### What a routine may change
+
+Every routine gets a summary of what it may change, worked out from its body:
+
+- **`this.f`, `p.f`, or `C.f` of any object.** Only code of the class that
+  declares a field may assign it, but on any object of that class:
+  `other.balance := 0` is allowed in `Account`. An assignment through `this`
+  or a parameter that is not reassigned is summarised as such; any other is
+  `C.f` of any object.
+- **The arrays and other collections**, as stage B already does: any of a kind.
+- **Anything**, for a call nex verify cannot follow.
+
+A call adds its callee's summary, with `this` and the parameters replaced by
+the call's receiver and arguments. A routine that calls itself, directly or
+not, is summarised by iterating until nothing changes. Objects the callee made
+are new, so changing them changes nothing the caller knew.
+
+A call bound at run time may run any override, so it is given the union of the
+summaries of every override in the program, which is known. So no clause is
+needed for this: see [Is `modifies` needed?](#is-modifies-needed).
+
+After a call, each field map is kept except where the summary says: at the
+receiver for `this.f`, at the argument for `p.f`, and everywhere for `C.f`.
+Then the callee's `ensure` is assumed. With `old`, a postcondition reads the
+field maps as they were when the routine started.
+
+#### Two names for one object
+
+In `a.move_to(b, 10)`, `a` and `b` may be the same account, so a contract such
+as `balance = old balance - amount` may be false. Nothing special is needed:
+`a` and `b` are two `Int`s that Z3 may make equal, and a run with them equal
+confirms the failure. A `require other != this` rules it out.
+
+#### Class invariants
+
+By the rule above:
+
+- **A routine assumes the invariant of `this` when it starts** only if every
+  call of it in the program is qualified, for only then does Nex check it. A
+  call through a parent's type counts as a call of each override it may run.
+  A helper called unqualified, as `log` is in [Design by
+  Contract](../md/SYNTAX.md#design-by-contract), may run while the invariant
+  is broken, and assumes nothing. An override reached from a parent's
+  constructor is such a call.
+- **The invariant of `this` is an obligation when a routine ends**, if some
+  call of it is qualified, and when a constructor ends.
+- **The invariant** is the class's own and every ancestor's, as Nex checks it.
+- **At a qualified call `a.m(...)`**, the invariant of `a` is an obligation
+  before the call, as its precondition is, and assumed after it, with its
+  postcondition.
+- **Nothing is checked when code changes another object's field**, as in
+  `other.balance := 0`, and so nothing is obliged there. Nex checks `other`'s
+  invariant at its next qualified call, and so does nex verify.
+
+The obligation at a qualified call is proved where the object's state is known
+since a check that held: it was made here, its last qualified call returned,
+or it was passed in, and nothing has changed it since.
+
+**The invariants of objects passed in are assumed.** When a routine starts,
+the invariant of each object parameter is assumed, as most verifiers do. Nex
+does not check it there, so this is the one assumption that no run-time check
+guarantees. It is false only when the object was changed without one of its
+own routines ending: by its class's code assigning its fields directly
+(`other.balance := 0`), through an array or another object it shares with
+its fields, or because a routine of it is running and handed it out with its
+invariant broken. Nex catches each of these at the object's next qualified
+call, and so does nex verify, where the change is in the code it proves. So:
+
+- **It is assumed for parameters only**, not for an object read from a field
+  or returned by a call.
+- **A parameter may be `this`.** A routine that does not assume the invariant
+  of `this` (a helper) assumes a parameter's only where it is not `this`.
+- **It holds at entry only.** Once the routine may have changed the object,
+  its invariant must be shown again, as for any other object.
+- **The report says so.** A routine whose proof could use it is noted, once:
+  "assumes the invariants of `a` and `b`, as passed in".
+
+A callback is covered by the same rules. If a routine hands `this` to another
+object while its invariant is broken, and that object calls back, the
+callback's entry check is an obligation that fails.
+
+#### What stage C leaves out
+
+- **`Real` fields and values**, which need a design of their own.
+- **Fields of a generic type**, such as `value: T` in `Box[T]`, at first.
+  They can be followed later with one map for each type a program uses.
+- **Functions held in fields**, whose bodies are not known: calling one may
+  change anything.
+- **A program that starts tasks** keeps no fact about objects, as with arrays.
+
+#### Is `modifies` needed?
+
+Not to be sound. Every summary is worked out from bodies, and every override
+in the program is known. A `modifies` clause would state a summary by hand,
+which helps a reader and a deferred routine whose overrides are not written
+yet, but it is a new clause, checked against the body and kept by every
+override. It is left out until a program shows that the worked-out summary is
+not enough. If added, it would be a keyword only where the clause can appear
+(see [Keeping C and D possible](#keeping-c-and-d-possible)).
 
 ### Stage D: help for hard proofs
 
@@ -844,8 +971,9 @@ These choices cost little now and avoid rewriting A and B later:
    obligations, and another tries to prove them. Ranges are the first prover and
    Z3 the second. New stages add obligations, not a new design.
 2. **Every routine has a summary of what it may change.** In stage A it is empty
-   or "anything". Stage B adds arrays, and stage C adds fields and the `modifies`
-   clause, which states the same summary by hand.
+   or "anything". Stage B adds arrays, and stage C adds fields, worked out from
+   bodies (see [What a routine may change](#what-a-routine-may-change)). A
+   `modifies` clause would state the same summary by hand.
 3. **The state includes objects from the start.** Obligations describe variables
    and, separately, the contents of objects, even while stage A says nothing
    about the second.
@@ -1454,6 +1582,31 @@ After step 10, look at what is still unknown in real programs before designing
 stage C. (Done: see [What is still unknown after stage
 B](#what-is-still-unknown-after-stage-b).)
 
+11. **Stage C,** in five parts, each measured over `examples/` and `lib/` as
+    step 10 was ([Stage C](#stage-c-objects)):
+
+    1. **`Integer` and `String` conversions.** `to_string`, `to_integer`,
+       `abs`, `max`, `min` and `trim` in proofs. Not about objects, and small;
+       about 100 unknown obligations use them.
+    2. **Objects read.** Routines that take, return or make objects are
+       tried. Fields are maps, objects have classes, `==` and `!=` compare
+       references, and `?T` may be `nil`, `?String` and `?Integer` among
+       them. Pure queries are followed into their bodies, and class constants
+       are their values. A call on an object, or one that may change
+       anything, forgets every field: there are no summaries yet.
+    3. **What a routine may change.** The summaries, the union over
+       overrides, the set of what exists, and `old` of fields. After a call,
+       only what it may change is forgotten.
+    4. **Methods that change fields, constructors and class invariants**, by
+       [the rules above](#class-invariants), with the invariants of objects
+       passed in as parameters assumed.
+    5. **`Map` and `Set`**, as references with contents, as arrays are, and
+       the `Set` and `Map` row of [the elements an `across` has
+       visited](#the-elements-an-across-has-visited).
+
+    Whether to add a `modifies` clause is decided after part 4 ([Is
+    `modifies` needed?](#is-modifies-needed)).
+
 Expect step 2 to find few errors by itself, since code that *always* fails is
 rare. Its main value is the base it gives step 3.
 
@@ -1527,6 +1680,19 @@ rare. Its main value is the base it gives step 3.
    See [Proofs only, at first](#proofs-only-at-first). After steps 4.1 and
    4.2 this was kept: no call in `examples/` or `lib/` fails by a known
    condition (Plan, step 4.3).
+10. **Stage C proves exactly the run-time checks, and assumes only what they
+    guarantee**, but for decision 13. A class invariant is assumed where Nex
+    has checked it, and obliged where Nex will. See [One rule for what is
+    proved and what is assumed](#one-rule-for-what-is-proved-and-what-is-assumed).
+11. **What a routine may change is worked out, not written.** A program is
+    checked with all its classes, so the summaries of every override are
+    known. `modifies` is not added until a program needs it.
+12. **The design comes before `Map`, `Set` and `?T`**, so that they are built
+    once, on the references objects use.
+13. **The invariants of objects passed in as parameters are assumed** when a
+    routine starts, but for a parameter that may be `this` in a helper. Nex
+    does not check them there, so the report names each routine that
+    assumes them. See [Class invariants](#class-invariants).
 
 ## Bugs found while writing this
 
@@ -1788,8 +1954,10 @@ This is enough to find the problem of two names for one account described in
 (get-model)                                 ; a = b
 ```
 
-Z3 finds that `a` and `b` may be the same account. A `require other /= this`
-gives `(assert (not (= a b)))`, and the goal is then proved.
+Z3 finds that `a` and `b` may be the same account. A `require other != this`
+gives `(assert (not (= a b)))`, and the goal is then proved. (Stage C uses
+`Int` for references, as stage B does for arrays, rather than a sort of its
+own: see [Objects in Z3](#objects-in-z3).)
 
 This also shows what `modifies` is for. Without it, a call must replace
 `balance0` with a `balance1` about which nothing is known, and no balance of
