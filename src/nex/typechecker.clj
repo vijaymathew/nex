@@ -69,6 +69,12 @@
    that nex.prove can prove its body against its contract."
   nil)
 
+(def ^:dynamic *prove-classes*
+  "nil, or, while `nex verify` type-checks a program, an atom of {:names
+   :table}: NAMES, the program's classes whose objects nex.prove follows
+   (prove-kind); TABLE, what it needs to know of each (prove-class-table)."
+  nil)
+
 (def ^:dynamic *routine-locals*
   "While *routines* is on and a routine's body is checked, an atom of
    {name #{kind}}: the kind of range (type-kind) of each `let` in it, nil
@@ -3664,14 +3670,19 @@
 
 (defn- prove-kind
   "The kind of value nex.prove follows a value of type T as: type-kind's,
-   :char for a Char, or [:array k] for an Array (not detachable) of a type
-   of kind k but an array."
+   :char for a Char, [:array k] for an Array (not detachable) of a type of
+   kind k but an array, or [:ref C] for an object of the program's class
+   C, [:ref C :nil] when the type is detachable, `?C`."
   [env t]
   (or (type-kind env t)
       (when (or (string? t) (map? t))
-        (let [e (expand-type-aliases env t)]
+        (let [e (expand-type-aliases env t)
+              names (:names (some-> *prove-classes* deref))]
           (cond
             (= "Char" e) :char
+            (and (string? e) (contains? names e)) [:ref e]
+            (and (map? e) (contains? names (:base-type e)) (empty? (:type-args e)))
+            (if (:detachable e) [:ref (:base-type e) :nil] [:ref (:base-type e)])
             ;; an array literal's type has :type-params
             (and (map? e) (= "Array" (:base-type e)) (not (:detachable e))
                  (= 1 (count (or (:type-args e) (:type-params e)))))
@@ -9197,13 +9208,63 @@
            (finally (doseq [id @*retry-spans*] (close-span! id)))))
     (thunk)))
 
+(defn- inherited-require-sources
+  "Every declaration, in an ancestor of class CLASS-NAME, of the routine
+   NAME with ARITY parameters, ancestors first and each class once, as the
+   interpreter collects them (nex.interpreter/lookup-method-with-inheritance):
+   [{:method m :seed? b}], SEED? when the declaration overrides nothing.
+   :unknown when a class among the ancestors cannot be looked up."
+  [env class-name name arity]
+  (let [unknown (volatile! false)
+        seen (volatile! {})
+        declares (fn [cd] (some #(and (= :method (:type %)) (= name (:name %))
+                                      (= arity (count (:params %))) %)
+                                (feature-members cd)))]
+    (letfn [(collect [cn]
+              ;; [sources, whether CN or an ancestor declares it]
+              (if (contains? @seen cn)
+                [[] (get @seen cn)]
+                (let [cd (when (string? cn) (env-lookup-class env cn))]
+                  (if (nil? cd)
+                    (do (vreset! unknown true) [[] false])
+                    (let [parts (map collect (keep :parent (:parents cd)))
+                          above (vec (mapcat first parts))
+                          above? (boolean (some second parts))
+                          own (declares cd)
+                          declares? (or above? (some? own))]
+                      (vswap! seen assoc cn declares?)
+                      [(cond-> above own (conj {:method own :seed? (not above?)})) declares?])))))]
+      (let [cd (env-lookup-class env class-name)
+            sources (vec (mapcat (comp first collect) (keep :parent (:parents cd))))]
+        (if @unknown :unknown sources)))))
+
+(defn- entry-require
+  "The precondition that holds where the body of METHOD, of class
+   CLASS-NAME, starts: its own `require`, or, for a redefinition, the
+   assertions the interpreter checks in its place (each group's AND-ed, the
+   groups OR-ed; none when a first declaration has no `require`). nil when
+   it cannot be told."
+  [env class-name method]
+  (let [sources (when (and (not (:function-name method)) (not (:constructor? method))
+                           (not (:closure? method)))
+                  (inherited-require-sources env class-name (:name method) (count (:params method))))]
+    (cond
+      (= :unknown sources) nil
+      (empty? sources) (vec (:require method))
+      (some #(and (:seed? %) (empty? (:require (:method %)))) sources) []
+      :else (vec (contracts/combine-precondition-groups
+                  (mapv #(contracts/rename-params (:require (:method %)) (:params (:method %)) (:params method))
+                        sources)
+                  (:require method))))))
+
 (defn- record-routine!
   "For nex.prove, note METHOD of class CLASS-NAME (a free function's own
    class for one), checked in ENV, with LOCALS ({name #{kind}}, from
    *routine-locals*): its name; whether it is a :function or a :method; its
    parameters, each with its kind of range (type-kind) and the values its
    type allows (a refinement's, or else every value); the kind of its
-   result; its contract, body and rescue; and :entry?, whether it is in the
+   result; its contract, body and rescue; :require-holds?, whether its own
+   `require` holds where its body starts; and :entry?, whether it is in the
    file being verified rather than one it interns."
   [env class-name method locals]
   (when-not (:declaration-only? method)
@@ -9211,7 +9272,9 @@
       (swap! *routines* conj
              {:name (or (:function-name method) (:name method))
               :class class-name
-              :kind (if (:function-name method) :function :method)
+              :kind (cond (:constructor? method) :constructor
+                          (:function-name method) :function
+                          :else :method)
               :entry? (nil? *checking-source-file*)
               :params (mapv (fn [{:keys [name type]}]
                               (let [k (kind-of type)]
@@ -9222,6 +9285,12 @@
                             (:params method))
               :result (kind-of (:return-type method))
               :require (:require method)
+              ;; whether its own `require` holds where its body starts: not
+              ;; so for a redefinition, entered when an ancestor's holds
+              :require-holds? (boolean (or (:constructor? method) (::require-gives-facts? method)))
+              ;; what holds where its body starts, its own `require` or, for a
+              ;; redefinition, what is checked in its place; nil: not known
+              :entry-require (entry-require env class-name method)
               :ensure (:ensure method)
               :body (:body method)
               :rescue (:rescue method)
@@ -9387,7 +9456,10 @@
                              #{})]
     (when *effects*
       (swap! (:notes *effects*) update *current-routine* #(or % {})))
-    (with-retry-spans #(check-constructor* env class-name constructor))))
+    (binding [*routine-locals* (if *routines* (atom {}) *routine-locals*)]
+      (with-retry-spans #(check-constructor* env class-name constructor))
+      (when *routines*
+        (record-routine! env class-name (assoc constructor :constructor? true) @*routine-locals*)))))
 
 (defn- check-constructor*
   [env class-name {:keys [name params require body ensure rescue] :as constructor}]
@@ -12022,6 +12094,8 @@
    collections, whose names are identifiers rather than keywords."
   #{"Array" "Map" "Set"})
 
+(declare prove-class-names prove-class-table)
+
 (defn- check-program*
   "Type check a complete program whose extensions are applied (see
    check-program)."
@@ -12071,6 +12145,9 @@
      ;; consults it on every resolved bare name (see ambiguous-class-names).
        (reset! (:ambiguous-classes env) ambiguous-classes)
        (reset! (:ambiguous-functions env) ambiguous-functions)
+       (when *prove-classes*
+         (reset! *prove-classes* {:names (prove-class-names classes ambiguous-classes)
+                                  :all (prove-class-names classes #{} true)}))
        (try
          (try
            (field-shadowing/check-classes! all-class-defs (redeclare/class-lookup all-class-defs))
@@ -12331,6 +12408,8 @@
            (doseq [call calls]
              (check-expression env call)))
 
+         (when *prove-classes*
+           (swap! *prove-classes* assoc :table (prove-class-table env @*prove-classes*)))
          (if (seq @*collected-errors*)
            (error-result opts @*collected-errors* env)
            {:success true
@@ -12352,6 +12431,44 @@
            {:success false
             :errors [(type-error (str "Internal type checker error: " (ex-message e)))]
             :warnings (vec @(:warnings env))}))))))
+
+(defn- prove-class-names
+  "The names of the classes of CLASS-DEFS, a program's, whose objects
+   nex.prove follows: each but a generic one, one whose name is ambiguous
+   (in AMBIGUOUS), and a free function's; with ALL?, generic ones too."
+  ([class-defs ambiguous] (prove-class-names class-defs ambiguous false))
+  ([class-defs ambiguous all?]
+  (set (for [cd class-defs
+             :when (and (string? (:name cd)) (or all? (empty? (:generic-params cd)))
+                        (not (contains? ambiguous (:name cd)))
+                        ;; a free function's own class
+                        (not-any? :function-name (feature-members cd)))]
+         (:name cd)))))
+
+(defn- prove-class-table
+  "For nex.prove, each class of the program, of ALL, as registered in ENV:
+   {name {:followed? b :parents [name] :fields {field kind} :constants {name
+   node} :routines #{name} :deferred? b}}: whether its objects are followed
+   (in NAMES), its own fields with the kind each is followed as (nil: not
+   followed), its constants with their values, and the names of the
+   routines it declares or redefines."
+  [env {:keys [names all]}]
+  (into {}
+        (for [n all
+              :let [cd (env-lookup-class env n)]
+              :when cd]
+          [n {:followed? (contains? names n)
+              :parents (vec (keep :parent (:parents cd)))
+              :fields (into {} (for [m (feature-members cd)
+                                     :when (and (= :field (:type m)) (not (:constant? m)))]
+                                 [(:name m) (when (:field-type m) (prove-kind env (:field-type m)))]))
+              :constants (into {} (for [m (feature-members cd)
+                                        :when (and (= :field (:type m)) (:constant? m))]
+                                    [(:name m) (:value m)]))
+              :routines (set (for [m (feature-members cd)
+                                   :when (= :method (:type m))]
+                               (:name m)))
+              :deferred? (boolean (:deferred? cd))}])))
 
 (defn- extension-type-error
   "The TypeError for E, an extension nex.extend rejected."
@@ -12400,6 +12517,7 @@
                                   (java.util.HashMap.))
              *call-sites* (when (:call-sites? opts) (atom []))
              *routines* (when (:call-sites? opts) (atom []))
+             *prove-classes* (when (:call-sites? opts) (atom nil))
              *purity* (when (:call-sites? opts) (atom {}))
              *effects* (when (:call-sites? opts)
                          {:log (atom []) :notes (atom {})
@@ -12410,7 +12528,11 @@
                     :lambda-types @*inferred-lambda-types*
                     :extension-calls *extension-calls*
                     :refinement-sites *refinement-sites*)
-       *call-sites* (assoc :call-sites @*call-sites* :purity @*purity* :routines @*routines*
+       *call-sites* (assoc :call-sites @*call-sites* :purity @*purity*
+                           ;; each with the program's classes, which nex.prove needs
+                           :routines (let [table (or (:table @*prove-classes*) {})]
+                                       (mapv #(assoc % :classes table) @*routines*))
+                           :classes (:table @*prove-classes*)
                            :effects {:log @(:log *effects*)
                                      :notes (assoc @(:notes *effects*) [:heap-comparators]
                                                    (if @(:comparator? *effects*)
