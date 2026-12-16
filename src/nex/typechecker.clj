@@ -12448,10 +12448,11 @@
 (defn- prove-class-table
   "For nex.prove, each class of the program, of ALL, as registered in ENV:
    {name {:followed? b :parents [name] :fields {field kind} :constants {name
-   node} :routines #{name} :deferred? b}}: whether its objects are followed
-   (in NAMES), its own fields with the kind each is followed as (nil: not
-   followed), its constants with their values, and the names of the
-   routines it declares or redefines."
+   node} :routines #{name} :deferred? b :invariant [clause]}}: whether its
+   objects are followed (in NAMES), its own fields with the kind each is
+   followed as (nil: not followed), its constants with their values, the
+   names of the routines it declares or redefines, and its own invariant's
+   clauses ({:label :condition})."
   [env {:keys [names all]}]
   (into {}
         (for [n all
@@ -12468,7 +12469,8 @@
               :routines (set (for [m (feature-members cd)
                                    :when (= :method (:type m))]
                                (:name m)))
-              :deferred? (boolean (:deferred? cd))}])))
+              :deferred? (boolean (:deferred? cd))
+              :invariant (vec (filter :condition (:invariant cd)))}])))
 
 (defn- extension-type-error
   "The TypeError for E, an extension nex.extend rejected."
