@@ -11,10 +11,9 @@ of step 6, Z3 as a second prover (`src/nex/smt.clj`, `src/nex/z3.clj`), and
 step 7, proving routines without loops (`src/nex/prove.clj`), the
 installers and `nex verify` getting Z3 (`src/nex/z3_install.clj`),
 step 8, loops, step 9, running what Z3 finds (`src/nex/confirm.clj`), and
-the first three parts of step 10, strings and arrays in proofs, and `all`
-and `any` with pure functions.
-This
-proposal covers the steps after them.
+step 10, stage B: strings and arrays in proofs, `all` and `any` with pure
+functions, and `across ... after` (but for `Set` and `Map` in proofs).
+This proposal covers the steps after them.
 
 ## Summary
 
@@ -761,7 +760,9 @@ What can be *proved* depends on what is known about the cursor:
 | `Set`, `Map` | `seen` is exactly its elements, in an unknown order | yes |
 | any other cursor | only what the invariant says | no |
 
-The first two rows need a body that does not change the collection. In the last
+The first two rows need a body that does not change the collection. (Step
+10.4 does the first; `Set` and `Map` are not yet followed in proofs at all.)
+In the last
 row the invariant is still proved, and still useful: if it says `total >= 0`,
 that is known after the loop. But nothing connects `seen` to the object looped
 over, because that is for its class to say. A way to say it belongs to stage C.
@@ -1337,7 +1338,39 @@ Each step can be merged on its own.
        and `square` into their bodies. Postconditions proved stay at 67:
        few in the examples say something of every element. `nex verify`
        takes 127 seconds instead of 115.
-    4. **`across ... after`.**
+    4. **`across ... after`.** Done. `across xs as x after seen` is a
+       loop whose `init` also makes `seen := []` and whose body ends,
+       inside what a `rescue` guards, with `seen.add(x)`: a body that
+       fails adds nothing, and one that `retry` runs again adds its
+       element once. Both statements are marked as being there only for
+       contracts, and under `--skip-contracts` they are removed before
+       either backend runs, with the loop's invariant. `seen` is typed
+       `Array[T]` from the cursor's `item`, on both backends. The type
+       checker refuses it everywhere but the invariant: in the body, in a
+       `fn` the body makes, as the target of an assignment, and under a
+       name it shadows, since at run time the body would see the loop's
+       `seen`. `after` is matched as an identifier and its spelling
+       checked, like `alias`, so `let after := 3` still works.
+
+       In proofs, an `across` over an array or a `String` whose body
+       changes no array, and calls nothing that may, is followed with the
+       cursor's position: at each pass start it is between 0 and the
+       length, `seen` is exactly the elements before it, the element is
+       the one at it, and the loop ends when it reaches the length. These
+       are facts about what the run-time cursor does, assumed where each
+       pass starts, not proved by the loop. A body that only *makes*
+       arrays keeps them: a new array is distinct from every known one.
+       `Set` and `Map` are not followed in proofs at all yet, so the
+       table's second row is still to do; a `Cursor` or a class's own
+       cursor gets only what the invariant says.
+
+       The proposal's `largest` is proved with `so_far: none_above(seen,
+       result)`, and a loop that counts proves `result = xs.length`. The
+       tests check proofs of 75 random `across ... after` routines over
+       arrays and Strings by running them, two parameters being one array
+       among the inputs: 43 postconditions and 54 kept invariants proved,
+       none broken. No example uses `after`, so the examples' numbers are
+       unchanged, and so is the time (129 seconds).
 
 After step 10, look at what is still unknown in real programs before designing
 stage C.
