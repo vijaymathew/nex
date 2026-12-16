@@ -701,7 +701,7 @@
                             (value :int (str "(abs " t ")")))
         [:int "min" [:int]] (value :int (str "(ite (> " t " " a ") " a " " t ")"))
         [:int "max" [:int]] (value :int (str "(ite (< " t " " a ") " a " " t ")"))
-        [:bool "to_string" []] (value :str (str "(ite " t " \"false\" \"true\")"))
+        [:bool "to_string" []] (value :str (str "(ite " t " \"true\" \"false\")"))
         [:char "to_string" []] (value :str t)
         [:char "to_integer" []] (value :int (str "(str.to_code " t ")"))
         nil))))
