@@ -617,6 +617,14 @@
                       (if (seq rs) rs [{:kind :method :class d :name m :missing true}]))))
                 (:classes ctx)))))
 
+(declare parent-routine parent-call?)
+
+(defn- constructor-of
+  "The constructor named M that `create C.M` runs: C's, or the nearest one
+   C inherits."
+  [ctx c m]
+  (when m (some #(get-in (:routines ctx) [:constructor % m]) (class-chain ctx c))))
+
 (defn- routine-key [r] [(:kind r) (:class r) (:name r)])
 
 (defn- summary-of
@@ -676,6 +684,13 @@
                              m (:method node)
                              args (vec (:args node))]
                          (cond
+                           ;; `super.m` or `Parent.m`: that routine, on this object,
+                           ;; whatever the type checker says (it does not count
+                           ;; what a constructor assigns of its own object)
+                           (and c (parent-routine ctx c node))
+                           (into (mapped (summary-of ctx [(second (parent-routine ctx c node))]) :this args)
+                                 (when (fn-literal-writes? ctx node) #{:all}))
+                           (and c (parent-call? ctx c node)) #{:all}
                            (not (changes? ctx node)) #{}
                            (fn-literal-writes? ctx node) #{:all}
                            ;; a routine of this object
@@ -709,7 +724,7 @@
                                        #{[:field (field-heap-name d f) (role o)]}
                                        (set (for [[d info] (:classes ctx) :when (contains? (:fields info) f)]
                                               [:field (field-heap-name d f) :any]))))
-                    :create (let [k (get-in (:routines ctx) [:constructor (:class-name node) (:constructor node)])]
+                    :create (let [k (constructor-of ctx (:class-name node) (:constructor node))]
                               (cond
                                 (not (changes? ctx node)) #{}
                                 k (mapped (summary-of ctx [k]) :new (vec (:args node)))
@@ -750,13 +765,19 @@
 
 (defn- call-summary
   "What the call or `create` NODE of one of ROUTINES (those that may run
-   for it) may change; of what the type checker found when they are none."
-  [ctx node routines]
+   for it) may change; of what the type checker found when they are none.
+   For a call of a parent's routine on `this` (PARENT?), the routine's
+   summary, whatever the type checker says: it does not count what a
+   constructor assigns of its own object."
+  ([ctx node routines] (call-summary ctx node routines false))
+  ([ctx node routines parent?]
   (cond
+    (and parent? (seq routines)) (cond-> (summary-of ctx routines)
+                                   (fn-literal-writes? ctx node) (conj :all))
     (not (changes? ctx node)) #{}
     (fn-literal-writes? ctx node) #{:all}
     (seq routines) (summary-of ctx routines)
-    :else (leaf-summary ctx node)))
+    :else (leaf-summary ctx node))))
 
 (defn summaries
   "{routine-key summary} for each of ROUTINES (nex.typechecker/record-routine!),
@@ -775,6 +796,140 @@
           (= nxt cur) cur
           (> n 40) (into {} (map (fn [r] [(routine-key r) #{:all}])) routines)
           :else (recur nxt (inc n)))))))
+
+;; ---------------------------------------------------------------------------
+;; Class invariants (docs/proposals/static-contracts.md, step 11.4)
+;;
+;; Nex checks an object's invariant when `create` makes it, and on entry to
+;; and exit from each qualified call (`a.m`, `this.m`); not for an
+;; unqualified one (`m`, `super.m`, `Parent.m`), unless made in a `fn`, and
+;; not for any call made while an invariant is being checked.
+
+(defn- invariant-of
+  "The clauses of the invariant of class C: its own and those of every
+   class it inherits from, each with the :class that declares it. What an
+   object of class C, or of any class below it, holds where it is checked."
+  [ctx c]
+  (vec (distinct (for [d (class-chain ctx c)
+                       cl (get-in (:classes ctx) [d :invariant])]
+                   (assoc cl :class d)))))
+
+(defn- invariant-below
+  "The clauses Nex may check on an object of class C: of C's invariant, and
+   of the invariant of every class below it, which the object may be of."
+  [ctx c]
+  (vec (distinct (mapcat (fn [[d _]] (when (some #{c} (class-chain ctx d)) (invariant-of ctx d)))
+                         (:classes ctx)))))
+
+(defn- parent-routine
+  "For the call NODE in the code of class C, `super.m(...)` or
+   `Parent.m(...)`, which runs on `this` the routine (or constructor) of
+   that class itself, whatever the object is: that routine, as
+   [class routine]. nil for any other call."
+  [ctx c node]
+  (let [t (:target node)
+        m (:method node)
+        p (cond
+            (and (map? t) (= :super (:type t)))
+            (let [ps (get-in (:classes ctx) [c :parents])] (when (= 1 (count ps)) (first ps)))
+            (and (string? t) c (not= t c) (some #{t} (class-chain ctx c))) t)]
+    (when p
+      (if-let [k (constructor-of ctx p m)]
+        [(:class k) k]
+        (when-let [r (class-routine ctx :method p m)] [(:class r) r])))))
+
+(defn- parent-call?
+  "Whether NODE, in the code of class C, calls a routine of a class above it
+   on `this`: `super.m(...)` or `Parent.m(...)`."
+  [ctx c node]
+  (let [t (:target node)]
+    (boolean (or (and (map? t) (= :super (:type t)))
+                 (and (string? t) c (not= t c) (some #{t} (class-chain ctx c)))))))
+
+(defn call-names
+  "Of ROUTINES (nex.typechecker/record-routine!) and the program's CLASSES:
+   {:bare names :qualified names :validating names}, the names of the
+   routines a class's code calls unqualified somewhere (outside a `fn`), of
+   those it calls qualified, and of every routine a class invariant's
+   clause may reach, at any depth, whose calls check no invariant."
+  [routines classes]
+  (let [method-names (into #{} (mapcat (comp :routines val)) classes)
+        parts (fn [r] [(:require r) (:ensure r) (:body r) (:rescue r)])
+        ;; a `fn`'s body is left out: an unqualified call there is checked
+        walk (fn walk [x]
+               (cond
+                 (and (map? x) (= :anonymous-function (:type x))) []
+                 (map? x) (cons x (mapcat walk (vals x)))
+                 (coll? x) (mapcat walk x)
+                 :else []))
+        in-class (filter #(#{:method :constructor} (:kind %)) routines)
+        nodes (mapcat #(walk (parts %)) in-class)
+        all-nodes (tree-seq coll? seq (map parts in-class))
+        bare (set (keep (fn [n]
+                          (case (:type n)
+                            :call (when (or (nil? (:target n)) (map? (:target n)) (string? (:target n)))
+                                    (when (or (nil? (:target n)) (= :super (:type (:target n)))
+                                              (and (string? (:target n)) (contains? classes (:target n))))
+                                      (:method n)))
+                            :identifier (when (contains? method-names (:name n)) (:name n))
+                            nil))
+                        nodes))
+        qualified (set (keep (fn [n] (when (and (map? n) (= :call (:type n)) (:target n)
+                                                (not (= :super (:type (:target n))))
+                                                (not (and (string? (:target n)) (contains? classes (:target n)))))
+                                       (:method n)))
+                             all-nodes))
+        ;; bare calls in a `fn` are checked, as qualified ones are
+        qualified (into qualified
+                        (for [n all-nodes
+                              :when (and (map? n) (= :anonymous-function (:type n)))
+                              m (tree-seq coll? seq n)
+                              :when (and (map? m) (= :call (:type m)) (nil? (:target m)))]
+                          (:method m)))
+        by-name (group-by :name routines)
+        names-in (fn [x] (set (keep (fn [n] (when (map? n)
+                                              (case (:type n)
+                                                :call (:method n)
+                                                :identifier (:name n)
+                                                nil)))
+                                    (tree-seq coll? seq x))))
+        validating (loop [todo (names-in (map :invariant (vals classes))) seen #{}]
+                     (if-let [n (first todo)]
+                       (if (contains? seen n)
+                         (recur (disj todo n) seen)
+                         (recur (into (disj todo n) (names-in (map parts (get by-name n)))) (conj seen n)))
+                       seen))]
+    {:bare bare :qualified qualified :validating validating}))
+
+(declare expression bool-or-fresh)
+
+(defn- invariant!
+  "Of the object OBJ (a term), of class C, the clauses CLAUSES of an
+   invariant, where GUARD holds: in MODE :assume, assumed; in :check,
+   obligations of KIND, at NODE (the call before which Nex checks it), or
+   at each clause when NODE is nil. A clause is translated as Nex checks it:
+   with `this` the object, and checking no invariant for the calls it
+   makes. Its own operations are obligations too where it is one. nil."
+  [ctx obj c clauses guard mode kind node]
+  (doseq [cl clauses]
+    (let [d (:class cl)
+          vctx (assoc ctx :validating true :class d :locals {} :inlining (:inlining ctx))
+          st {:store {"this" obj} :sorts {"this" [:ref d]} :path guard :old {"this" obj}}
+          e (if (= :check mode)
+              (bool-or-fresh vctx st (:condition cl) guard :check)
+              (expression vctx st (:condition cl) guard :assume))]
+      (cond
+        ;; a clause with a part nex verify does not follow is unknown at
+        ;; every call: noted once, and an obligation only where a routine ends
+        (and (= :check mode) (= :call-invariant kind) (:opaque e))
+        (swap! (:unchecked-clauses ctx) conj [d (or (:label cl) (str "line " (:dbg/line (:condition cl))))])
+        (= :check mode)
+        (oblige! ctx guard (:term e)
+                 {:kind kind :node (or node (:condition cl)) :clause (:condition cl)
+                  :label (:label cl) :class d :opaque (:opaque e)})
+        :else
+        (when (and (= :bool (:sort e)) (not (:opaque e)))
+          (assume! ctx guard (:term e)))))))
 
 (defn- empty-contents [k]
   (str "((as const (Array Int " (sort-name k) ")) " (default-value k) ")"))
@@ -936,7 +1091,7 @@
    see call-contract."
   ([ctx node routine args guard] (finish-call ctx node routine args guard {:require? true}))
   ([ctx node routine args guard on]
-  (let [forget #(forget! ctx node (call-summary ctx node (or (:versions on) (when routine [routine])))
+  (let [forget #(forget! ctx node (call-summary ctx node (or (:versions on) (when routine [routine])) (:parent? on))
                          (:this on) (vec args))]
     (if (fits? routine args)
       (let [result (when-let [k (:result routine)] (fresh! ctx k {:call (:name routine)}))]
@@ -955,16 +1110,32 @@
    postcondition holds too, but its precondition may be weaker, so the
    precondition is assumed only when no class redefines the routine, and
    the routine itself is no redefinition. A query a subclass redeclares as
-   a field is judged by nothing: a field's read checks no postcondition."
-  [ctx node c this m args guard]
+   a field is judged by nothing: a field's read checks no postcondition.
+
+   A QUALIFIED call (`a.m`, `this.m`) checks the object's invariant when it
+   starts, where it is an obligation in MODE :check, and when it ends, where
+   it is assumed after: the clauses of C's, which hold of any object of
+   class C. What is obliged is what Nex may check: the invariant of any
+   class below C too. No call made while an invariant is checked checks
+   one."
+  ([ctx node c this m args guard] (method-call ctx node c this m args guard :check false))
+  ([ctx node c this m args guard mode qualified?]
   (let [routine (when-not (redeclared-as-field? ctx c m) (class-routine ctx :method c m))
         ;; the class that declares it, whose code it is
         on {:this this :class (or (:class routine) c)
             :require? (and (:require-holds? routine) (not (redefined? ctx c m)))
             ;; what may run in its place
-            :versions (versions ctx c m)}]
-    (or (inlined ctx node routine args guard on)
-        (finish-call ctx node routine args guard on))))
+            :versions (versions ctx c m)}
+        checked? (and qualified? (not (:validating ctx)) (some? routine))]
+    (when checked?
+      (if (= :check mode)
+        (invariant! ctx this c (invariant-below ctx c) guard :check :call-invariant node)
+        (invariant! ctx this c (invariant-of ctx c) guard :assume nil nil)))
+    (let [r (or (inlined ctx node routine args guard on)
+                (finish-call ctx node routine args guard on))]
+      (when checked?
+        (invariant! ctx this c (invariant-of ctx c) guard :assume nil nil))
+      r))))
 
 (declare statements captured-names assigned-names)
 
@@ -1251,8 +1422,9 @@
 
 (defn- object-feature
   "NODE, a call of the feature M of the object O (translated), of class C,
-   with ARGS translated: a field read, or a call of one of its routines."
-  [ctx node c o as guard]
+   with ARGS translated: a field read, or a call of one of its routines, a
+   qualified one, in MODE."
+  [ctx node c o as guard mode]
   (let [m (:method node)
         v (when (empty? as) (constant-value ctx c m))]
     (cond
@@ -1265,7 +1437,7 @@
         ;; a field not followed
         {:opaque node}
         (if (own-routine? ctx c m)
-          (apply with-opaque (method-call ctx node c (:term o) m as guard) o as)
+          (apply with-opaque (method-call ctx node c (:term o) m as guard mode true) o as)
           (do (forget! ctx node (leaf-summary ctx node) nil nil)
               {:opaque node})))))))
 
@@ -1311,7 +1483,24 @@
     (cond
       (map? v) (expression ctx st v guard mode)
       (= :other v) {:opaque node}
-      :else (call-with-target* ctx st node guard mode))))
+      :else
+      (cond
+        (and (this-of st) (parent-routine ctx (:class ctx) node))
+        ;; `super.m(...)` or `Parent.m(...)`: that routine itself, on `this`,
+        ;; unqualified
+        (let [[p r] (parent-routine ctx (:class ctx) node)
+              as (mapv #(expression ctx st % guard mode) (:args node))]
+          (apply with-opaque
+                 (finish-call ctx node r as guard {:this (:term (this-of st)) :class p :parent? true
+                                                   :require? (boolean (:require-holds? r)) :versions [r]})
+                 as))
+        ;; one not found may change anything of `this`, which the type
+        ;; checker does not count for a constructor
+        (parent-call? ctx (:class ctx) node)
+        (do (doseq [a (:args node)] (expression ctx st a guard mode))
+            (fresh-heap! ctx node)
+            {:opaque node})
+        :else (call-with-target* ctx st node guard mode)))))
 
 (defn- call-with-target*
   "NODE, a call with a target. The compiled code runs a call's target
@@ -1355,7 +1544,7 @@
           (and k (followed? ctx k))
           (array-feature ctx node s k as guard mode)
           (ref-class (:sort s))
-          (object-feature ctx node (ref-class (:sort s)) s as guard))
+          (object-feature ctx node (ref-class (:sort s)) s as guard mode))
         (finish-call ctx node nil as guard))))
 
 (defn- binary
@@ -1482,16 +1671,19 @@
                              as))
                   (if-let [c (and (get-in (:classes ctx) [(:class-name node) :followed?]) (:class-name node))]
                     ;; a new object, as its constructor's contract says
-                    (let [routine (get-in (:routines ctx) [:constructor c (:constructor node)])
+                    (let [routine (constructor-of ctx c (:constructor node))
                           o (new-object! ctx c)
                           forget #(forget! ctx node (call-summary ctx node (when routine [routine]))
                                            (:term o) (vec as))]
                       (if (fits? routine as)
                         (call-contract ctx node routine as nil guard forget
-                                       {:this (:term o) :class c :require? true})
+                                       {:this (:term o) :class (or (:class routine) c) :require? true})
                         (forget))
+                      ;; Nex checks its invariant once it is made: of exactly C
+                      (when-not (:validating ctx)
+                        (invariant! ctx (:term o) c (invariant-of ctx c) guard :assume nil nil))
                       (apply with-opaque o as))
-                    (let [routine (get-in (:routines ctx) [:constructor (:class-name node) (:constructor node)])]
+                    (let [routine (constructor-of ctx (:class-name node) (:constructor node))]
                       ;; a new object not followed: what its constructor changes of
                       ;; it is no one else's
                       (forget! ctx node (call-summary ctx node (when routine [routine])) nil (vec as))
@@ -1963,11 +2155,9 @@
 
 (defn in-scope?
   "Whether ROUTINE (nex.typechecker/record-routine!) can be proved here: each
-   parameter, and its result, of a type followed, and no rescue; and not a
-   constructor."
-  [{:keys [params rescue entry? kind]}]
+   parameter, and its result, of a type followed, and no rescue."
+  [{:keys [params rescue entry?]}]
   (and entry?
-       (not= :constructor kind)
        (every? :kind params)
        (empty? rescue)))
 
@@ -1999,25 +2189,28 @@
     {:names (mapv first parts) :defines (mapv second parts)}))
 
 (defn- mentioned
-  "Every name NODES read or assign, or call."
+  "Every name NODES read or assign, or call. A call's target may be a bare
+   name, `name.length`, kept as a string."
   [nodes]
-  (set (keep (fn [n] (when (map? n)
-                       (case (:type n)
-                         :identifier (:name n)
-                         :call (:method n)
-                         :member-assign (:field n)
-                         :assign (when (string? (:target n)) (:target n))
-                         nil)))
-             (tree-seq coll? seq nodes))))
+  (set (remove nil?
+               (mapcat (fn [n] (when (map? n)
+                                 (case (:type n)
+                                   :identifier [(:name n)]
+                                   :call (cond-> [(:method n)] (string? (:target n)) (conj (:target n)))
+                                   :member-assign [(:field n)]
+                                   :assign (when (string? (:target n)) [(:target n)])
+                                   nil)))
+                       (tree-seq coll? seq nodes)))))
 
 (defn- followed-fields
   "{heap name kind} of the fields ROUTINE may read or assign, of the
    program's CLASSES: each field followed whose name it names, or a
    routine it calls (by name, from BY-NAME, {name [routine]}) does, in its
    contract or body."
-  [routine classes by-name]
+  ([routine classes by-name] (followed-fields routine classes by-name #{}))
+  ([routine classes by-name extra]
   (let [parts (fn [r] [(:require r) (:ensure r) (:body r) (:rescue r)])
-        names (loop [todo (mentioned (parts routine)) seen #{}]
+        names (loop [todo (into (mentioned (parts routine)) extra) seen #{}]
                 (if-let [n (first todo)]
                   (if (contains? seen n)
                     (recur (disj todo n) seen)
@@ -2026,7 +2219,27 @@
     (into {} (for [[c {:keys [fields]}] classes
                    [f k] fields
                    :when (and k (contains? names f))]
-               [(field-heap-name c f) k]))))
+               [(field-heap-name c f) k])))))
+
+(defn- invariant-names
+  "The names the invariants of the classes ROUTINE's objects may be of
+   name: its own class, those of its parameters, result, locals and FIELDS,
+   and those it makes, with each class above and below them."
+  [routine classes fields]
+  (let [chain (fn chain [c seen]
+                (if (or (nil? c) (contains? seen c))
+                  seen
+                  (reduce #(chain %2 %1) (conj seen c) (get-in classes [c :parents]))))
+        start (set (concat [(:class routine)]
+                           (keep (comp ref-class :kind) (:params routine))
+                           [(ref-class (:result routine))]
+                           (keep ref-class (vals (:locals routine)))
+                           (keep ref-class (vals fields))
+                           (keep (fn [n] (when (and (map? n) (= :create (:type n))) (:class-name n)))
+                                 (tree-seq coll? seq (:body routine)))))
+        up (reduce (fn [acc c] (chain c acc)) #{} (remove nil? start))
+        related (into up (for [[d _] classes :when (some up (chain d #{}))] d))]
+    (mentioned (for [c related cl (get-in classes [c :invariant])] (:condition cl)))))
 
 (defn- contract-writes?
   "Whether a clause of ROUTINE's contract, or of a loop's in its body, may
@@ -2053,7 +2266,10 @@
   ([routine contracts] (obligations routine contracts {}))
   ([routine contracts opts]
   (let [classes (or (:classes routine) {})
-        fields (followed-fields routine classes (or (:by-name opts) {}))]
+        by-name (or (:by-name opts) {})
+        fields (followed-fields routine classes by-name)
+        ;; and what the invariants it may assume or must show read
+        fields (followed-fields routine classes by-name (invariant-names routine classes fields))]
     (binding [*field-kinds* fields]
       (obligations* routine contracts opts classes fields)))))
 
@@ -2064,7 +2280,8 @@
                                             (vals fields))))
         heap0 (merge (into {} (for [k (sort kinds) n [(elems-name k) (length-name k)]] [n (smt/symbol-for n)]))
                      (into {} (for [n (keys fields)] [n (smt/symbol-for n)])))
-        this-class (when (and (= :method (:kind routine)) (get-in classes [(:class routine) :followed?]))
+        constructor? (= :constructor (:kind routine))
+        this-class (when (and (#{:method :constructor} (:kind routine)) (get-in classes [(:class routine) :followed?]))
                      (:class routine))
         ctx {:decls (atom {}) :assumes (atom []) :obligations (atom []) :unfollowed (atom [])
              :loops (atom []) :fresh (atom 0) :origins (atom {}) :contracts contracts
@@ -2072,6 +2289,8 @@
              :routine routine :summaries (:summaries opts)
              :effect-of (:effect-of opts) :implicit? (:implicit? opts)
              :objects (atom [])
+             :assumed (atom [])
+             :unchecked-clauses (atom [])
              :made (atom {})
              :line (atom (:line routine)) :phase (atom nil)
              :locals (:locals routine)
@@ -2080,6 +2299,16 @@
              :captured (captured-names [(:body routine) (:require routine) (:ensure routine)])}
         ;; A contract that changes an array: what any holds is known nowhere.
         ctx (assoc ctx :chaotic (boolean (or (:chaotic? opts) (contract-writes? ctx routine))))
+        ;; Where Nex checks `this`'s invariant (call-names): on entry when
+        ;; every call is qualified and none is made by an invariant; on
+        ;; exit when some call is qualified. Not known, neither is assumed.
+        names (:call-names opts)
+        assume-this? (boolean (and this-class (not constructor?) names
+                                   (not (contains? (:bare names) (:name routine)))
+                                   (not (contains? (:validating names) (:name routine)))))
+        obliged-at-end? (or (nil? names)
+                            (not (contains? (:bare names) (:name routine)))
+                            (contains? (:qualified names) (:name routine)))
         entry (cond-> (merge (into {} (map (fn [p] [(:name p) (smt/symbol-for (:name p))]) params)) heap0)
                 this-class (assoc "this" (smt/symbol-for "this")))
         _ (doseq [p params] (swap! (:decls ctx) assoc (:name p) (:kind p)))
@@ -2087,7 +2316,23 @@
             (swap! (:decls ctx) assoc "this" [:ref this-class])
             (known-object! ctx [:ref this-class] (smt/symbol-for "this")))
         _ (doseq [p params] (known-object! ctx (:kind p) (smt/symbol-for (:name p))))
+        this-sym (smt/symbol-for "this")
+        ;; A constructor runs on a new object: none of those passed in, and
+        ;; with each field at its type's default. An attached object's
+        ;; field has none it can be read with.
+        _ (when (and constructor? this-class)
+            (doseq [p params :when (ref-class (:kind p))]
+              (assume! ctx "true" (str "(not (= " this-sym " " (smt/symbol-for (:name p)) "))"))))
         _ (doseq [[n _] heap0] (swap! (:decls ctx) assoc n (heap-sort n)))
+        _ (when (and constructor? this-class)
+            (doseq [[hn k] fields
+                    :when (some #(str/starts-with? hn (str "#field:" % ".")) (class-chain ctx this-class))
+                    :let [v (cond
+                              (array-kind k) (:term (allocate! ctx (array-kind k) "0" (empty-contents (array-kind k))))
+                              (and (ref-class k) (= 3 (count k))) "0"
+                              (#{:int :bool :str :char} k) (default-value k))]
+                    :when v]
+              (swap! (:heap ctx) update hn #(str "(store " % " " this-sym " " v ")"))))
         _ (doseq [p params :when (array-kind (:kind p))]
             (swap! (:refs ctx) update (array-kind (:kind p)) (fnil conj []) (smt/symbol-for (:name p))))
         ;; `result` starts as its type's default: an array, a new empty one
@@ -2113,22 +2358,56 @@
             :when condition]
       (let [e (in-state ctx st #(expression ctx st condition "true" :assume))]
         (when (= :bool (:sort e)) (assume! ctx "true" (:term e)))))
+    ;; Invariants that hold where the routine starts: of `this`, checked
+    ;; there when every call of the routine is qualified; and of each
+    ;; object passed in, assumed (docs/proposals/static-contracts.md,
+    ;; Decision 13), but of one that may be `this` while its invariant
+    ;; may not hold.
+    (when assume-this?
+      (in-state ctx st #(invariant! ctx this-sym this-class (invariant-of ctx this-class) "true" :assume nil nil)))
+    (doseq [p params
+            :let [c (ref-class (:kind p))]
+            :when (and c (get-in classes [c :followed?]) (seq (invariant-of ctx c)))
+            :let [ps (smt/symbol-for (:name p))
+                  guard (conj-all [(when (= 3 (count (:kind p))) (str "(not (= " ps " 0))"))
+                                   (when (and this-class (not assume-this?) (not constructor?))
+                                     (str "(not (= " ps " " this-sym "))"))])]]
+      (swap! (:assumed ctx) conj (:name p))
+      (in-state ctx st #(invariant! ctx ps c (invariant-of ctx c) guard :assume nil nil)))
     (let [end (statements ctx st (:body routine))]
       (doseq [{:keys [condition label]} (:ensure routine)
               :when condition]
         (at ctx condition nil
           (let [e (in-state ctx end #(bool-or-fresh ctx end condition (:path end) :check))]
             (oblige! ctx (:path end) (:term e)
-                     {:kind :ensure :node condition :label label :opaque (:opaque e)})))))
+                     {:kind :ensure :node condition :label label :opaque (:opaque e)}))))
+      ;; The invariant of `this` where it ends: of each class whose objects
+      ;; may run the routine, the class's own or one below that does not
+      ;; declare a routine of its own of that name. Nex checks it there for
+      ;; a constructor, and for a qualified call.
+      (when (and this-class (or constructor? obliged-at-end?))
+        (let [m (:name routine)
+              runs-it? (fn [d info]
+                         (and (some #{this-class} (class-chain ctx d)) (not (:deferred? info))
+                              (or (= d this-class)
+                                  (if constructor?
+                                    (= (routine-key (constructor-of ctx d m)) (routine-key routine))
+                                    (not (contains? (:routines info) m))))))
+              clauses (vec (distinct (mapcat (fn [[d info]] (when (runs-it? d info) (invariant-of ctx d)))
+                                             (:classes ctx))))]
+          (in-state ctx end #(invariant! ctx this-sym this-class clauses (:path end) :check :class-invariant nil)))))
     {:obligations @(:obligations ctx)
+     :assumed-invariants (vec (distinct @(:assumed ctx)))
+     :unchecked-clauses (vec (distinct @(:unchecked-clauses ctx)))
      :unfollowed @(:unfollowed ctx)
      :loops @(:loops ctx)
      :decls @(:decls ctx)
      :facts (vec (mapcat (fn [p] (smt/range-facts (:name p) (:range p))) params))
      :params (mapv :name params)
      :arrays (into {} (keep (fn [p] (when-let [k (array-kind (:kind p))] [(:name p) k]))) params)
+     ;; a constructor's object is new: none of its values is an input
      :objects (object-values ctx (cond-> (vec (keep (fn [p] (when (ref-class (:kind p)) [(:name p) (:kind p)])) params))
-                                   this-class (conj ["this" [:ref this-class]]))
+                                   (and this-class (not constructor?)) (conj ["this" [:ref this-class]]))
                              (set (map :name params)))}))
 
 (def shown-elements

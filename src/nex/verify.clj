@@ -511,6 +511,8 @@
                       :by-name (group-by :name routines))
           ;; what each routine may change, worked out once for the file
           opts (assoc opts :summaries (prove/summaries routines (assoc opts :classes (or (:classes (first routines)) {}))))
+          ;; where Nex checks invariants: which routines are called how
+          opts (assoc opts :call-names (prove/call-names routines (or (:classes (first routines)) {})))
           proofs (vec (for [r routines
                             :when (prove/in-scope? r)
                             :let [p (prove/obligations r contracts opts)]
@@ -752,6 +754,9 @@
       :assert (if label (str "assert " label ": " text) (str "assert " text))
       :invariant-entry (str (if label (str label ": ") "invariant ") text ", when the loop starts")
       :invariant-kept (str (if label (str label ": ") "invariant ") text ", after each pass")
+      :class-invariant (str (if label (str "invariant " label ": ") "invariant ") text ", where it ends")
+      :call-invariant (str (if label (str "invariant " label ": ") "invariant ") (or (source (:clause o)) "...")
+                           ", before `" text "`")
       :variant-bound (str "variant `" text "` is not negative")
       :variant-decreases (str "each pass makes variant `" text "` smaller")
       :overflow (str "`" text "` fits in an Integer" (phase-text phase))
@@ -898,10 +903,23 @@
       (println (str "  and " (plural unfollowed "statement") " not followed yet")))
     (doseq [{:keys [routine obligations] :as p} (sort-by #(or (:line (:routine %)) 0) proofs)
             :let [shown-os (filter #(or all? (not= :proved (:result %))) obligations)
-                  notes (loop-notes p)]
-            :when (or (seq shown-os) (seq (:unfollowed p)) (seq notes))]
+                  notes (cond-> (loop-notes p)
+                          (seq (:assumed-invariants p))
+                          (conj (str "assumes the invariants of "
+                                     (str/join " and " (map #(str "`" % "`") (:assumed-invariants p)))
+                                     ", as passed in"))
+                          true (into (for [[c clauses] (group-by first (:unchecked-clauses p))]
+                                       (str "does not check `" c "`'s "
+                                            (str/join " and " (map second clauses))
+                                            " before its calls: nex verify does not follow a part of "
+                                            (if (= 1 (count clauses)) "it" "them")))))]
+            :when (or (seq shown-os) (seq (:unfollowed p)) (seq (loop-notes p)) (seq (:unchecked-clauses p)))]
       (println)
-      (println (str "  " (:name routine) (when (= :method (:kind routine)) (str " (" (:class routine) ")"))
+      (println (str "  " (:name routine)
+                    (case (:kind routine)
+                      :method (str " (" (:class routine) ")")
+                      :constructor (str " (constructor of " (:class routine) ")")
+                      nil)
                     ", line " (or (:line routine) 0)))
       (doseq [o shown-os]
         (println (str "    line " (format "%-4d" (or (:line o) (:dbg/line (:node o)) 0)) " "

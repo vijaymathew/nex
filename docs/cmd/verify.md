@@ -428,7 +428,70 @@ A loop forgets what its body may change, of any object, unless its
 invariant says what it holds. A `fn` that assigns a field changes it when
 it is called, so a call given one may change anything.
 
-A class's invariant is not yet assumed or proved.
+### Constructors and class invariants
+
+A constructor is proved too. It starts on a new object, none of those
+passed to it, with each field at its type's default: 0, `false`, `""`, a
+new empty array, or `nil`; an attached object field has no value until the
+constructor gives it one. A call of the parent's constructor,
+`Parent.make(...)` or `super.make(...)`, runs it on the object, as its
+contract says.
+
+A class's invariant is assumed where Nex checks it, and is an obligation
+where Nex checks it next. Nex checks it when `create` makes an object, and
+when each qualified call (`a.deposit(5)`, `this.deposit(5)`) starts and
+ends; an unqualified call (`deposit(5)`, `super.deposit(5)`,
+`Account.deposit(5)`) checks nothing, unless it is made in a `fn`, and no
+call checks one while an invariant is being checked. So:
+
+- **Where a constructor ends**, the invariant is an obligation, and so is
+  it where a method ends, unless every call of it is unqualified.
+- **Where a method starts**, `this`'s invariant is assumed, unless some
+  class calls the method unqualified, or an invariant's clause may reach
+  it: then it may run while the invariant is broken.
+- **Before a qualified call** `a.m(...)`, `a`'s invariant is an
+  obligation, and after it, it is assumed. So it is after `create`.
+- **Where a routine starts**, the invariant of each object passed to it
+  is assumed, as most verifiers do: the one thing assumed that no check
+  of Nex's guarantees. In a method that may run while `this`'s does not
+  hold, it is assumed of a parameter only where it is not `this`. The
+  report notes it: "assumes the invariants of `a`, as passed in".
+
+An object of a class may be of any class below it, whose invariant Nex
+checks. So what is an obligation is the invariant of the class and of
+each class below it that may run the routine, while what is assumed is
+the class's own:
+
+```nex
+class Account
+  feature
+    balance: Integer
+    deposit(n: Integer)
+      require
+        pos: n > 0 and n < 1000 and balance < 1000000
+      do
+        balance := balance + n
+      end
+  create
+    make
+      do
+        balance := 0
+      end
+  invariant
+    non_negative: balance >= 0
+end
+```
+
+Here `make` and `deposit` keep `non_negative`. A class `Capped`, inheriting
+from `Account` with the invariant `small: balance < 100`, would make
+`small` an obligation where `deposit` ends too, which nothing shows.
+
+A clause with a part `nex verify` does not follow, such as a `Real` field
+in `pen_radius >= 0.0`, would be unknown before every qualified call, and
+there are many. So it is an obligation only where a routine ends; before
+a call it is left unchecked, and the report notes it once for the
+routine: "does not check `Canvas`'s non_negative_pen before its calls".
+Nothing of it is assumed either, so no proof relies on it.
 
 ### `all`, `any` and pure functions
 

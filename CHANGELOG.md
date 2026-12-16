@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **`nex verify` proves constructors and class invariants.** A
+  constructor starts on a new object with each field at its default, and
+  a call of a parent's constructor runs it. A class's invariant is assumed
+  and obliged where Nex checks it: an obligation where a constructor ends,
+  where a method ends unless it is only called unqualified, and before
+  each qualified call `a.m(...)`; assumed after `create` and after each
+  qualified call, where a method starts unless it may run while the
+  invariant is broken, and of each object passed in as a parameter, which
+  the report notes ("assumes the invariants of `a`, as passed in"). An
+  object may be of a class below its declared one, so the invariants of
+  the classes below that may run a routine are obliged too. A clause with
+  a part `nex verify` does not follow is obliged only where a routine
+  ends, and the report notes that it is not checked before calls.
 - **`nex verify` works out what each routine may change.** After a call,
   only what the routine called, or anything it calls, may change is
   forgotten: a field of the object it runs on, of an object passed to it,

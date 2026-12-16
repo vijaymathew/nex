@@ -13,8 +13,10 @@ installers and `nex verify` getting Z3 (`src/nex/z3_install.clj`),
 step 8, loops, step 9, running what Z3 finds (`src/nex/confirm.clj`), and
 step 10, stage B: strings and arrays in proofs, `all` and `any` with pure
 functions, and `across ... after` (but for `Set` and `Map` in proofs).
-Stage C, objects, is designed as step 11, and its first three parts are
-done: conversions, objects read, and what a routine may change. This proposal covers the steps after them.
+Stage C, objects, is designed as step 11, and its first four parts are
+done: conversions, objects read, what a routine may change, and
+constructors and class invariants. This proposal covers the steps after
+them.
 
 ## Summary
 
@@ -908,6 +910,17 @@ By the rule above:
 - **Nothing is checked when code changes another object's field**, as in
   `other.balance := 0`, and so nothing is obliged there. Nex checks `other`'s
   invariant at its next qualified call, and so does nex verify.
+- **No call checks an invariant while one is being checked.** A clause may
+  call a query, `this.ok`, and whatever that calls, at any depth, runs with
+  no check on entry. So a routine an invariant's clause may reach assumes
+  nothing of `this`, as a helper does.
+- **An object may be of a class below the one it is declared as**, whose
+  invariant Nex checks. So what is assumed of an object is its declared
+  class's invariant, which every class below it has too; what is an
+  obligation is the invariant of each class below that may run the
+  routine: the class's own, and each below that does not declare a
+  routine of that name itself. For a constructor, each class that `create`
+  may make with it.
 
 The obligation at a qualified call is proved where the object's state is known
 since a check that held: it was made here, its last qualified call returned,
@@ -1708,7 +1721,40 @@ B](#what-is-still-unknown-after-stage-b).)
        prove after a call is about the fields the call keeps.
     4. **Methods that change fields, constructors and class invariants**, by
        [the rules above](#class-invariants), with the invariants of objects
-       passed in as parameters assumed.
+       passed in as parameters assumed. Done. A constructor starts on a new
+       object, none of its parameters, with each field at its type's
+       default; an attached object field has no value until it is given
+       one. A call of a parent's routine on `this`, `super.m(...)` or
+       `Parent.m(...)`, runs that routine, constructors included; it
+       changes what the routine may, whatever the type checker found,
+       since the type checker does not count what a constructor assigns of
+       its own object.
+
+       Which calls are qualified is found over the whole program: a name
+       called bare anywhere, outside a `fn`, is a routine that may run
+       while `this`'s invariant is broken, and so is any routine an
+       invariant's clause may reach. Those assume nothing of `this`, and a
+       method called only bare is not obliged to keep the invariant where it
+       ends. What is assumed of an object is its declared class's
+       invariant; what is obliged is that of each class below that may run
+       the routine. The fields an invariant reads are followed in every
+       routine that may meet an object of its class.
+
+       A clause with a part `nex verify` does not follow, mostly a `Real`
+       field, would be unknown before every qualified call: 428 of the 723
+       unknown call obligations at first, 136 each from three clauses of
+       `Canvas`. Such a clause is an obligation only where a routine ends;
+       before a call it is noted once per routine and assumed nowhere.
+
+       Across `examples/` and `lib/`, measured on `main` and on the branch
+       with the same script: 258 more routines have obligations (1,037), of
+       which 56 more are proved in full (253); 26 more postconditions are
+       proved (158), 38 more position checks (368) and 62 more overflow
+       checks (571); of the new obligations, 302 invariants before a call
+       and 207 where a routine ends are proved, and 295 and 426 are
+       unknown. No proof is lost. Z3 gave up on 265 questions instead of
+       194. The run takes 378 seconds instead of 247. The failed obligations
+       are the same 23.
     5. **`Map` and `Set`**, as references with contents, as arrays are, and
        the `Set` and `Map` row of [the elements an `across` has
        visited](#the-elements-an-across-has-visited).
