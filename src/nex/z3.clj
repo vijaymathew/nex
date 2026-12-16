@@ -196,7 +196,7 @@
        (concat
         ["(reset)"
          (str "(set-option :rlimit " (query-rlimit script) ")")
-         smt/preamble
+         (smt/preamble-for script)
          script
          (str "(echo \"" (marker i) "\")")
          "(check-sat)"]

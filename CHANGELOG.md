@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **`nex verify` follows conversions.** In routine bodies and contracts:
+  an `Integer`'s `to_string`, `to_integer`, `abs`, `min` and `max`; a
+  `String`'s `to_string`, `to_integer` and `trim`; a `Char`'s `to_string`
+  and `to_integer`; and a `Boolean`'s `to_string`. `abs` of the least
+  `Integer` overflows, and is an obligation, as an operator's overflow is.
+  `to_integer` of a `String` is known for plain digits, with or without a
+  `-`; a string that is no number raises, which is not an obligation,
+  since nothing can test a string first. In the examples, 231 routines are
+  proved instead of 215, and 399 overflow checks instead of 338; and
+  `grouped` in `examples/coding_agent/context.nex` is found to overflow
+  for the least `Integer`.
+- **Fixed: a run could confirm the wrong one of two calls written alike.**
+  In `n.abs.to_string = n.abs.to_string`, the two `n.abs` were one node to
+  `nex verify`, so a failure of the first could be taken as the second's.
+  They are now told apart by where each is written.
+
 - **`across xs as x after seen` names the elements a loop has finished
   with**, in order, for its invariant: `so_far: seen.all(fn (y: Integer):
   Boolean => y <= largest)`. `seen` is an `Array` of what the loop goes

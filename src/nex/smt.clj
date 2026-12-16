@@ -55,6 +55,40 @@
     ;; the sign of x
     "(define-fun nex-mod ((x Int) (y Int)) Int (- x (* y (nex-div x y))))"]))
 
+(def ^:private conversions
+  "What a query that converts between Integers and Strings begins with,
+   after the preamble. Only such a query has it: a String sort can make Z3
+   bring in its strings solver."
+  (str/join
+   "\n"
+   [;; `to_string` of an Integer
+    "(define-fun nex-int-string ((n Int)) String"
+    "  (ite (>= n 0) (str.from_int n) (str.++ \"-\" (str.from_int (- n)))))"
+    ;; how many digits n >= 0 has
+    (str "(define-fun nex-digit-count ((n Int)) Int "
+         (apply str (for [k (range 1 19)] (str "(ite (< n " (.pow (biginteger 10) k) ") " k " ")))
+         "19" (apply str (repeat 18 ")")) ")")
+    ;; `to_integer` of a String. Nex parses the digits after an optional
+    ;; `-`, then negates: so a run of ASCII digits whose value fits, or `-`
+    ;; and one, is known. Anything else Nex parses (`_`, `0x`, spaces, other
+    ;; scripts' digits) is some value of the string, nex-parse, or raises
+    "(define-fun nex-unsigned ((s String)) Bool"
+    "  (and (str.in_re s (re.+ (re.range \"0\" \"9\"))) (<= (str.to_int s) nex-max)))"
+    "(define-fun nex-plain-integer ((s String)) Bool"
+    "  (or (nex-unsigned s) (and (str.prefixof \"-\" s) (nex-unsigned (str.substr s 1 (- (str.len s) 1))))))"
+    "(declare-fun nex-parse (String) Int)"
+    "(define-fun nex-to-integer ((s String)) Int"
+    "  (ite (nex-unsigned s) (str.to_int s)"
+    "    (ite (nex-plain-integer s) (- (str.to_int (str.substr s 1 (- (str.len s) 1))))"
+    "      (nex-parse s))))"]))
+
+(defn preamble-for
+  "The preamble SCRIPT needs: the conversions only when it uses them."
+  [script]
+  (if (re-find #"\(nex-(int-string|digit-count|unsigned|plain-integer|to-integer) " script)
+    (str preamble "\n" conversions)
+    preamble))
+
 ;; ---------------------------------------------------------------------------
 ;; Terms
 
@@ -194,6 +228,28 @@
       ["substring" [:int :int]] (t :str (str "(str.substr " st " " a " (- " b " " a "))")
                                    (conj-all [safe (str "(<= 0 " a ")") (str "(<= " a " " b ")")
                                               (str "(<= " b " (str.len " st "))")]))
+      ["to_string" []] (t :str st safe)
+      ;; raises for some strings: known not to only for a plain integer
+      ["to_integer" []] (t :int (str "(nex-to-integer " st ")")
+                           (conj-all [safe (str "(nex-plain-integer " st ")")]))
+      nil)))
+
+(defn- translate-value-feature
+  "NODE, a call of a feature of the Integer, Boolean or Char V (translated)
+   with ARGS (translated), or nil when it is not one followed."
+  [{:keys [method]} v args]
+  (let [[a] (map :term args)
+        vt (:term v)
+        safe (conj-all (cons (:safe v) (map :safe args)))]
+    (case [(:sort v) method (mapv :sort args)]
+      [:int "to_string" []] (t :str (str "(nex-int-string " vt ")") safe)
+      [:int "to_integer" []] (t :int vt safe)
+      [:int "abs" []] (t :int (str "(abs " vt ")") (conj-all [safe (str "(int64 (abs " vt "))")]))
+      [:int "min" [:int]] (t :int (str "(ite (> " vt " " a ") " a " " vt ")") safe)
+      [:int "max" [:int]] (t :int (str "(ite (< " vt " " a ") " a " " vt ")") safe)
+      [:bool "to_string" []] (t :str (str "(ite " vt " \"true\" \"false\")") safe)
+      [:char "to_string" []] (t :str vt safe)
+      [:char "to_integer" []] (t :int (str "(str.to_code " vt ")") safe)
       nil)))
 
 (defn translate
@@ -230,8 +286,11 @@
           (when-let [target (and (= :call (:type node)) (:target node))]
             (let [s (translate ctx (if (string? target) {:type :identifier :name target} target))
                   args (map #(translate ctx %) (:args node))]
-              (when (and (= :str (:sort s)) (every? some? args))
-                (translate-string-feature node s args))))))
+              (when (every? some? args)
+                (case (:sort s)
+                  :str (translate-string-feature node s args)
+                  (:int :bool :char) (translate-value-feature node s args)
+                  nil))))))
       :unary (let [e (translate ctx (:expr node))]
                (case (:operator node)
                  "not" (when (= :bool (:sort e))

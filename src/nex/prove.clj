@@ -599,7 +599,44 @@
         (finish-call ctx node routine args guard))))
 
 (def ^:private string-features
-  #{"index_of" "contains" "starts_with" "ends_with" "char_at" "substring"})
+  #{"index_of" "contains" "starts_with" "ends_with" "char_at" "substring"
+    "to_string" "to_integer" "trim"})
+
+(def ^:private whitespace
+  "The characters Java's Character.isWhitespace holds, which `trim`
+   removes (clojure.string/trim), as a Z3 regular expression."
+  (str "(re.union"
+       (apply str (for [[a b] [[0x9 0xd] [0x1c 0x20] [0x1680 0x1680] [0x2000 0x2006]
+                               [0x2008 0x200a] [0x2028 0x2029] [0x205f 0x205f] [0x3000 0x3000]]]
+                    (format " (re.range \"\\u{%x}\" \"\\u{%x}\")" a b)))
+       ")"))
+
+(defn- made!
+  "The fresh value MAKE makes for KEY, made once in a routine: a String's
+   `trim` or an Integer's digits are the same for the same value, and Z3
+   does badly with two of them for one value. Its facts are assumed
+   everywhere, being true of any value."
+  [ctx key make]
+  (or (get @(:made ctx) key)
+      (let [v (make)]
+        (swap! (:made ctx) assoc key v)
+        v)))
+
+(defn- trimmed!
+  "The String T with no whitespace at either end (`trim`): a fresh String
+   that T is, after whitespace and before more."
+  [ctx t]
+  (made! ctx [:trim t]
+         (fn []
+           (let [[before r after] (repeatedly 3 #(:term (fresh! ctx :str nil)))
+                 ws #(str "(str.in_re " % " " whitespace ")")]
+             (assume! ctx "true"
+                      (str "(and (= " t " (str.++ " before " " r " " after "))"
+                           " (str.in_re " before " (re.* " whitespace "))"
+                           " (str.in_re " after " (re.* " whitespace "))"
+                           " (or (= " r " \"\") (and (not " (ws (str "(str.at " r " 0)")) ")"
+                           " (not " (ws (str "(str.at " r " (- (str.len " r ") 1))")) "))))"))
+             r))))
 
 (defn- string-feature
   "NODE, a call of a feature of the String S (translated), as Z3's: nil when
@@ -626,7 +663,48 @@
           (do (check! ctx mode guard (str "(and (<= 0 " a ") (<= " a " " b ") (<= " b " (str.len " t ")))")
                       {:kind :index :node node :in :string})
               (value :str (str "(str.substr " t " " a " (- " b " " a "))")))
+          ["to_string" []] (value :str t)
+          ;; a String that is no number raises, which is not an obligation:
+          ;; nex verify does not follow what is parsed
+          ["to_integer" []] (value :int (str "(nex-to-integer " t ")"))
+          ["trim" []] (value :str (trimmed! ctx t))
           {:opaque node})))))
+
+(defn- value-feature
+  "NODE, a call of a feature of the Integer, Boolean or Char V
+   (translated), as Z3's: nil when it is not one of those followed. `abs`
+   of the least Integer overflows: an obligation (:overflow)."
+  [ctx {:keys [method] :as node} v as guard mode]
+  (let [bad (some #(when (or (nil? (:sort %)) (:opaque %)) %) as)
+        [a] (map :term as)
+        t (:term v)
+        value (fn [sort term] (apply with-opaque {:sort sort :term term} v as))]
+    (if bad
+      {:opaque (or (:opaque bad) node)}
+      (case [(:sort v) method (mapv :sort as)]
+        ;; The digits are given as facts: Z3 does not relate them to the
+        ;; number well on its own
+        [:int "to_string" []]
+        (let [n (str "(abs " t ")")
+              d (made! ctx [:digits t]
+                       (fn []
+                         (let [d (:term (fresh! ctx :str nil))]
+                           (assume! ctx "true"
+                                    (str "(and (= " d " (str.from_int " n "))"
+                                         " (= (str.len " d ") (nex-digit-count " n "))"
+                                         " (str.in_re " d " (re.+ (re.range \"0\" \"9\")))"
+                                         " (= (str.to_int " d ") " n "))"))
+                           d)))]
+          (value :str (str "(ite (>= " t " 0) " d " (str.++ \"-\" " d "))")))
+        [:int "to_integer" []] (value :int t)
+        [:int "abs" []] (do (check! ctx mode guard (str "(int64 (abs " t "))") {:kind :overflow :node node})
+                            (value :int (str "(abs " t ")")))
+        [:int "min" [:int]] (value :int (str "(ite (> " t " " a ") " a " " t ")"))
+        [:int "max" [:int]] (value :int (str "(ite (< " t " " a ") " a " " t ")"))
+        [:bool "to_string" []] (value :str (str "(ite " t " \"true\" \"false\")"))
+        [:char "to_string" []] (value :str t)
+        [:char "to_integer" []] (value :int (str "(str.to_code " t ")"))
+        nil))))
 
 (defn- fn-literal? [node]
   (and (map? node) (= :anonymous-function (:type node))))
@@ -743,6 +821,8 @@
           (with-opaque {:sort :int :term (str "(str.len " (:term s) ")")} s)
           (and (= :str (:sort s)) (string-features (:method node)))
           (string-feature ctx node s as guard mode)
+          (#{:int :bool :char} (:sort s))
+          (value-feature ctx node s as guard mode)
           (and k (followed? ctx k))
           (array-feature ctx node s k as guard mode))
         (finish-call ctx node nil as guard))))
@@ -1293,6 +1373,7 @@
         heap0 (into {} (for [k (sort kinds) n [(elems-name k) (length-name k)]] [n (smt/symbol-for n)]))
         ctx {:decls (atom {}) :assumes (atom []) :obligations (atom []) :unfollowed (atom [])
              :loops (atom []) :fresh (atom 0) :origins (atom {}) :contracts contracts
+             :made (atom {})
              :line (atom (:line routine)) :phase (atom nil)
              :locals (:locals routine)
              :heap (atom heap0) :refs (atom {}) :changes? (:changes? opts)
