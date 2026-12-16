@@ -28,6 +28,13 @@
    have needed well under this."
   1000000)
 
+(def conversion-rlimit
+  "Z3's work limit for a query that converts between Integers and Strings
+   (and uses no String feature that string-rlimit is for). Over the full
+   limit, Z3 can spend half a minute on one it cannot decide; the round
+   trip `n.to_string.to_integer = n` for a small n needs about 1.5 million."
+  2000000)
+
 (def quantifier-rlimit
   "Z3's work limit for a query with a quantifier (`all` or `any`). Over
    arrays that change, Z3 can run for minutes on one it cannot decide, far
@@ -41,6 +48,9 @@
   (cond
     (re-find #"\((forall|exists) " script) quantifier-rlimit
     (re-find #"\(str\.(indexof|substr|at|contains|prefixof|suffixof) " script) string-rlimit
+    ;; the conversions are defined in the preamble, and named in the script
+    (re-find #"\((str\.(from_int|to_int|in_re)|nex-(int-string|to-integer|plain-integer|digit-count)) " script)
+    conversion-rlimit
     :else rlimit))
 
 (def ^:private batch-seconds
