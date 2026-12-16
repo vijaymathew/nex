@@ -425,6 +425,42 @@ count of passes has no name, so its invariant cannot say how many passes
 have been made; the reason shows it as *the count of passes*. Use `from`
 when the invariant needs it.
 
+### `across` and `after`
+
+An `across` over an array or a `String` is followed pass by pass: the
+element is the one at the cursor's position, and the loop ends when that
+position reaches the end. `after` names the elements the body has
+finished with, so the invariant can speak of them:
+
+```nex
+function positives(xs: Array[Integer]): Integer
+  do
+    across xs as x after seen
+    invariant
+      not_more: result <= seen.length
+    do
+      if x > 0 then
+        result := result + 1
+      end
+    end
+  ensure
+    at_most: result <= xs.length
+  end
+```
+
+```text
+OUTPUT
+```
+
+After the loop, `seen` is the whole collection, so `at_most` follows from
+`not_more`. `seen` can be used only in the invariant, and is not built
+with `--skip-contracts`.
+
+This holds only when the body changes no array and does not call
+something that may. Otherwise, and for a `Set`, a `Map`, a `Cursor` or a
+class of the program's own, only what the invariant says is known, as in
+any other loop.
+
 ### Running what Z3 finds
 
 Values Z3 finds that break an obligation may be ones no real call

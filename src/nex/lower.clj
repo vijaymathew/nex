@@ -845,6 +845,9 @@
   [env expr]
   (let [elements (:elements expr)
         elem-type (or (some->> elements first (infer-type env))
+                      ;; `across ... after seen`: what the loop's cursor
+                      ;; gives (nex.walker/across-seen)
+                      (some->> (:element-of expr) (get (:across-cursors env)))
                       "Any")]
     (array-type-of elem-type)))
 

@@ -3118,9 +3118,41 @@
                           :left counter-id
                           :right {:type :integer :value 1 :text "1"}}})}))
 
+(defn- handle-after-clause
+  [[_ after-kw seen-name]]
+  ;; `after` is a soft keyword (see nexlang.g4): the grammar accepts any
+  ;; identifier here, so the spelling is checked now.
+  (let [kw (token-text after-kw)]
+    (when-not (= kw "after")
+      (let [msg (str "Expected 'after' or 'do' after `across ... as <name>`, got '" kw "'")]
+        (throw (ex-info msg {:error msg}))))
+    (token-text seen-name)))
+
+(defn- across-seen
+  "For `across ... after SEEN`: the statement that makes SEEN, a new empty
+   array of what CURSOR-NAME gives, and the one that adds ALIAS to it once
+   the body has finished with it. Both are :contract-only: SEEN can be used
+   only in the invariant, so under `--skip-contracts` they are removed
+   (nex.contracts/without-contract-only) and SEEN is not built."
+  [seen cursor-name alias]
+  [{:type :let
+    :name seen
+    :synthetic true
+    :contract-only true
+    :after-of cursor-name
+    :value {:type :array-literal :elements [] :element-of cursor-name}}
+   {:type :call
+    :target seen
+    :method "add"
+    :args [{:type :identifier :name alias}]
+    :has-parens true
+    :synthetic true
+    :contract-only true}])
+
 (defn- handle-across-statement
   [[_ _across-kw collection-expr _as-kw alias-name & rest]]
   (let [cleaned (remove #(#{"do" "end"} %) rest)
+        after-clause (first (filter #(and (sequential? %) (= :afterClause (first %))) cleaned))
         invariant-clause (first (filter #(and (sequential? %) (= :invariantClause (first %))) cleaned))
         body-block (first (filter #(and (sequential? %) (= :block (first %))) cleaned))
         rescue-clause (first (filter #(and (sequential? %) (= :rescueClause (first %))) cleaned))
@@ -3128,24 +3160,34 @@
         cursor-id {:type :identifier :name cursor-name}
         collection-ast (transform-node collection-expr)
         alias (token-text alias-name)
-        body-stmts (transform-node body-block)
+        seen (when after-clause (transform-node after-clause))
+        _ (when (= seen alias)
+            (let [msg (str "In `across ... as " alias " after " seen "`, the elements the loop "
+                           "has finished with need a name other than the element's")]
+              (throw (ex-info msg {:error msg}))))
+        [make-seen add-seen] (when seen (across-seen seen cursor-name alias))
+        ;; The element joins SEEN once the body has finished with it: inside
+        ;; what a `rescue` guards, so a body that fails does not add it, and
+        ;; a `retry` runs the body, and so the addition, again.
+        body-stmts (cond-> (vec (transform-node body-block)) seen (conj add-seen))
         rescue (when rescue-clause (transform-node rescue-clause))
         [init' until' body'] (rescue-wrap-loop
-                              [{:type :let
-                                :name cursor-name
-                                :synthetic true
-                                :value {:type :call
-                                        :target collection-ast
-                                        :method "cursor"
-                                        :args []
-                                        ;; `cursor` is this desugaring's own invention. The flag
-                                        ;; lets the typechecker report a failure in terms of the
-                                        ;; `across` the programmer wrote (see check-target-call).
-                                        :from-across true}}
-                               {:type :call
-                                :target cursor-name
-                                :method "start"
-                                :args []}]
+                              (cond-> [{:type :let
+                                        :name cursor-name
+                                        :synthetic true
+                                        :value {:type :call
+                                                :target collection-ast
+                                                :method "cursor"
+                                                :args []
+                                                ;; `cursor` is this desugaring's own invention. The flag
+                                                ;; lets the typechecker report a failure in terms of the
+                                                ;; `across` the programmer wrote (see check-target-call).
+                                                :from-across true}}
+                                       {:type :call
+                                        :target cursor-name
+                                        :method "start"
+                                        :args []}]
+                                seen (conj make-seen))
                               {:type :call
                                :target cursor-name
                                :method "at_end"
@@ -3856,6 +3898,7 @@
    :invariantClause handle-invariant-clause
    :noteClause handle-note-clause
    :aliasClause handle-alias-clause
+   :afterClause handle-after-clause
    :assertion handle-assertion
    :assignment handle-assignment
    :localVarDecl handle-local-var-decl

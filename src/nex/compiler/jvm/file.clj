@@ -8,6 +8,7 @@
             [clojure.string :as str]
             [nex.compiler.jvm.descriptor :as desc]
             [nex.compiler.jvm.emit :as emit]
+            [nex.contracts :as contracts]
             [nex.extend :as extend]
             [nex.intern :as intern]
             [nex.lower :as lower]
@@ -345,6 +346,8 @@
                               (extend/rewrite-checked-sites (:extension-calls result)
                                                             (:refinement-sites result))
                               (tc/apply-inferred-lambda-types (:lambda-types result)))))
+           ;; what is there only for contracts is not run without them
+           module-ast (cond-> module-ast (:skip-contracts? opts) contracts/without-contract-only)
            prepared-ast (lower/prepare-program-for-closures
                          module-ast
                          {:classes (:classes module-ast)

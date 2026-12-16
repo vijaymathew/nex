@@ -1038,17 +1038,119 @@
         (oblige! ctx (:path st) (:term e)
                  {:kind kind :node condition :label label :loop node :opaque (:opaque e)})))))
 
+(defn- across-shape
+  "The parts of NODE when the parser made it of `across COLL as ITEM [after
+   SEEN]`, with no `rescue`: {:cursor :collection :item :seen :body}, BODY
+   the statements written in the loop. nil when it is not such a loop."
+  [{:keys [init until body]}]
+  (let [[c start & more] init
+        f (first body)
+        l (last body)]
+    (when (and (map? c) (:synthetic c) (:from-across (:value c))
+               (= :call (:type start)) (= "start" (:method start)) (= (:name c) (:target start))
+               (every? :after-of more)
+               (map? until) (= :call (:type until)) (= "at_end" (:method until)) (= (:name c) (:target until))
+               (map? f) (= :let (:type f)) (:synthetic f)
+               (= (:name c) (get-in f [:value :target])) (= "item" (get-in f [:value :method]))
+               (map? l) (= :call (:type l)) (= "next" (:method l)) (= (:name c) (:target l)))
+      {:cursor (:name c)
+       :collection (:target (:value c))
+       :item (:name f)
+       :seen (:name (first more))
+       :body (vec (remove :contract-only (butlast (rest body))))})))
+
+(defn- across-position
+  "For the `across` loop NODE over an array or a String, in ST0, the state
+   after the loop's `init`: what the loop's cursor does, as nex.types's
+   cursors do it, {:pos name :elem f :length term :seen name}, with POS the
+   name of a variable that is the cursor's position, (ELEM j) the element
+   at position j and LENGTH where the cursor ends. Only when the body changes
+   no array and does not assign the element, so that the collection is the
+   same at every pass and SEEN holds the elements before POS. nil
+   otherwise."
+  [ctx st0 node]
+  (when-let [{:keys [cursor collection item seen body]} (across-shape node)]
+    (let [named (cond (string? collection) collection
+                      (= :identifier (:type collection)) (:name collection))
+          coll (when (contains? (:store st0) named) named)
+          sort (get-in st0 [:sorts coll])
+          s (get-in st0 [:store coll])
+          k (array-kind sort)]
+      (when (and coll (not (:chaotic ctx))
+                 (or (= :str sort) (and k (followed? ctx k)))
+                 true
+                 (not (contains? (assigned-names body) item))
+                 (not (contains? (:captured ctx) coll)))
+        {:cursor cursor
+         :pos (str "__across_p_" cursor)
+         :seen seen
+         :kind (if (= :str sort) :char k)
+         :elem (if (= :str sort)
+                 (fn [_heap j] (str "(str.at " s " " j ")"))
+                 (fn [heap j] (str "(select (select " (get heap (elems-name k)) " " s ") " j ")")))
+         :length (if (= :str sort)
+                   (fn [_heap] (str "(str.len " s ")"))
+                   (fn [heap] (str "(select " (get heap (length-name k)) " " s ")")))}))))
+
+(defn- across-facts!
+  "Assume, in ST, what the cursor of the `across` loop of POSITION
+   (across-position) says: its position is from 0 to where it ends, and
+   SEEN holds the elements before it."
+  [ctx st {:keys [pos seen kind elem length]}]
+  (let [heap (heap-of st)
+        p (get-in st [:store pos])
+        n (length heap)]
+    (assume! ctx (:path st) (str "(and (<= 0 " p ") (<= " p " " n "))"))
+    (when-let [r (and seen (get-in st [:store seen]))]
+      (assume! ctx (:path st)
+               (str "(and (= (select " (get heap (length-name kind)) " " r ") " p ")"
+                    " (forall ((|#k| Int)) (=> (and (<= 0 |#k|) (< |#k| " p "))"
+                    " (= (select (select " (get heap (elems-name kind)) " " r ") |#k|) "
+                    (elem heap "|#k|") "))))")))))
+
+(defn- with-seen-forgotten
+  "ST, a pass of the `across` loop of POSITION about to start, with what its
+   SEEN holds unknown but for the facts (across-facts!): the only array its
+   body changes."
+  [ctx node {:keys [seen kind]} st]
+  (if-let [r (and seen (get-in st [:store seen]))]
+    (-> st
+        (update-in [:store (elems-name kind)]
+                   #(str "(store " % " " r " " (:term (fresh! ctx [:contents kind] {:loop node :name seen})) ")"))
+        (update-in [:store (length-name kind)]
+                   #(str "(store " % " " r " " (:term (fresh! ctx :int {:loop node :name seen})) ")")))
+    st))
+
 (defn- loop-statement
-  "ST after the loop NODE (see the namespace's docstring)."
+  "ST after the loop NODE (see the namespace's docstring). An `across` over
+   an array or a String whose body changes no array is followed with the
+   cursor's position (across-position): the element is the one there, the
+   loop ends where the collection does, and `after`'s SEEN is what comes
+   before it."
   [ctx st {:keys [init invariant variant until body] :as node}]
   (let [st0 (statements ctx st init)
+        position (across-position ctx st0 node)
+        st0 (cond-> st0 position (-> (assoc-in [:store (:pos position)] "0")
+                                     (assoc-in [:sorts (:pos position)] :int)))
+        ctx (cond-> ctx position (assoc-in [:across (:cursor position)] position))
+        until-in (fn [st mode]
+                   (if position
+                     {:sort :bool :term (str "(>= " (get-in st [:store (:pos position)]) " "
+                                             ((:length position) (heap-of st)) ")")}
+                     (in-state ctx st #(bool-or-fresh ctx st until (:path st) mode))))
         _ (oblige-invariant! ctx st0 node :invariant-entry)
-        names (changed-names ctx st0 body)
+        names (if position
+                ;; the body changes no array but SEEN (with-seen-forgotten)
+                (conj (filterv #(contains? (:store st0) %) (sort (assigned-names body)))
+                      (:pos position))
+                (changed-names ctx st0 body))
         invariant? (boolean (seq invariant))
         ;; A pass, from any state where a pass can start.
-        start (havoc ctx st0 names node invariant? :pass)
+        start (cond->> (havoc ctx st0 names node invariant? :pass)
+                position (with-seen-forgotten ctx node position))
+        _ (when position (across-facts! ctx start position))
         _ (assume-invariant! ctx start invariant)
-        until-start (in-state ctx start #(bool-or-fresh ctx start until (:path start) :check))
+        until-start (until-in start :check)
         pass (assoc start :path (conj-all [(:path start) (negate (:term until-start))]))
         v (when variant (in-state ctx pass #(int-or-fresh ctx pass variant (:path pass) :check)))
         _ (when v
@@ -1058,7 +1160,7 @@
     (oblige-invariant! ctx end node :invariant-kept)
     (when (and v (not= "false" (:path end)))
       ;; Where another pass starts, the variant is smaller.
-      (let [until-end (in-state ctx end #(bool-or-fresh ctx end until (:path end) :assume))
+      (let [until-end (until-in end :assume)
             again (assoc end :path (conj-all [(:path end) (negate (:term until-end))]))
             v2 (in-state ctx again #(int-or-fresh ctx again variant (:path again) :assume))]
         (oblige! ctx (:path again) (str "(< " (:term v2) " " (:term v) ")")
@@ -1070,10 +1172,13 @@
                               :invariant? invariant?
                               :variant? (some? variant)})
     ;; After the loop: the invariant holds, and so does `until`.
-    (let [after (havoc ctx st0 names node invariant? :after)]
+    (let [after (cond->> (havoc ctx st0 names node invariant? :after)
+                  position (with-seen-forgotten ctx node position))]
+      (when position (across-facts! ctx after position))
       (assume-invariant! ctx after invariant)
-      (assume! ctx (:path after) (:term (in-state ctx after #(bool-or-fresh ctx after until (:path after) :assume))))
-      (restore-scope st after (declared-names init)))))
+      (assume! ctx (:path after) (:term (until-in after :assume)))
+      (restore-scope st (cond-> after position (update :store dissoc (:pos position)))
+                     (declared-names init)))))
 
 (defn- value-of
   "NODE, the value a variable of KIND is given, translated in ST: `[]` is a
@@ -1096,11 +1201,19 @@
   (case (:type stmt)
       :let (if (and (:synthetic stmt) (synthetic? (:target (:value stmt))) (= "item" (:method (:value stmt))))
              ;; the element an `across` gives
-             (let [kind (get (:locals ctx) (:name stmt))]
-               (if kind
+             (let [kind (get (:locals ctx) (:name stmt))
+                   position (get (:across ctx) (:target (:value stmt)))]
+               (cond
+                 (and position kind (= kind (:kind position)))
+                 (let [v (:term (fresh! ctx kind {:element (:name stmt)}))]
+                   (assume! ctx (:path st) (str "(= " v " " ((:elem position) (heap-of st)
+                                                             (get-in st [:store (:pos position)])) ")"))
+                   (-> st (assoc-in [:store (:name stmt)] v) (assoc-in [:sorts (:name stmt)] kind)))
+                 kind
                  (assoc-in (assoc-in st [:store (:name stmt)]
                                      (:term (fresh! ctx kind {:element (:name stmt)})))
                            [:sorts (:name stmt)] kind)
+                 :else
                  (set-var ctx st (:name stmt) nil nil)))
              (let [kind (get (:locals ctx) (:name stmt))
                    [e st] (with-heap ctx st #(value-of ctx st (:value stmt) kind :check))]
@@ -1126,7 +1239,10 @@
                             st)
                           st))
                       st (:assertions stmt))
-      :call (second (with-heap ctx st #(expression ctx st stmt (:path st) :check)))
+      :call (if-let [position (and (= "next" (:method stmt)) (get (:across ctx) (:target stmt)))]
+              ;; an `across` cursor moves on: the body never ends where it ends
+              (update-in st [:store (:pos position)] #(str "(+ " % " 1)"))
+              (second (with-heap ctx st #(expression ctx st stmt (:path st) :check))))
       :loop (loop-statement ctx st stmt)
       :scoped-block (if (:rescue stmt)
                       (unfollowed ctx st stmt)

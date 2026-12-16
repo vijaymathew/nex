@@ -233,17 +233,20 @@
 (defn- across-loop
   "The parts of an `across` loop, as the parser expands it: a synthetic
    cursor over the collection, an `item` binding first in the body and a
-   `next` call last. Nil when LOOP is not one."
+   `next` call last, and for `after seen` a let of SEEN and a statement that
+   adds to it (nex.walker/across-seen). Nil when LOOP is not one."
   [{:keys [init body]}]
-  (let [[cursor-let start] init]
-    (when (and (= 2 (count init))
+  (let [[cursor-let start seen-let] init]
+    (when (and (or (= 2 (count init))
+                   (and (= 3 (count init)) (:after-of seen-let)))
                (:synthetic cursor-let)
                (= "cursor" (get-in cursor-let [:value :method]))
                (= "start" (:method start))
                (:synthetic (first body)))
       {:collection (get-in cursor-let [:value :target])
        :name (:name (first body))
-       :body (vec (butlast (rest body)))})))
+       :seen (:name seen-let)
+       :body (vec (remove :contract-only (butlast (rest body))))})))
 
 (defn- repeat-loop
   "The parts of a `repeat n do ... end` loop, as the parser expands it, or nil."
@@ -312,9 +315,10 @@
                              [(str ind "else")
                               (format-statements (:else stmt) (inc level))])
                            [(str ind "end")]))
-        :loop (if-let [{:keys [collection name body]} (across-loop stmt)]
+        :loop (if-let [{:keys [collection name seen body]} (across-loop stmt)]
                 (str/join "\n" (remove nil?
                                        [(str ind "across " (format-expression collection) " as " name
+                                             (when seen (str " after " seen))
                                              (if (:invariant stmt) "" " do"))
                                         (loop-invariant stmt level)
                                         (when (:invariant stmt) (str ind "do"))

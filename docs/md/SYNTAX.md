@@ -321,6 +321,27 @@ before each pass, and `x` is bound in the body. Breaking an invariant
 raises `Loop_Invariant_Violation`, and breaking a variant
 `Variant_Violation`. [`nex verify`](../cmd/verify.md) proves them.
 
+To speak of the elements handled so far, `after` names them:
+
+```nex
+let largest := 0
+across [3, 9, 4] as x after seen
+invariant
+  so_far: seen.all(fn (y: Integer): Boolean => y <= largest)
+do
+  if x > largest then
+    largest := x
+  end
+end
+print(largest)
+```
+
+`seen` is an `Array` of what the loop goes over: empty when the loop
+starts, it gains `x` each time the body finishes with it. It works with
+anything `across` does, and can be used only in the invariant; with
+`--skip-contracts` it is not built at all. `after` is a keyword only in
+this position.
+
 
 ## Map, Filter, Fold
 

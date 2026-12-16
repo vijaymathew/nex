@@ -364,7 +364,15 @@ repeatStatement
     ;
 
 acrossStatement
-    : ACROSS expression AS IDENTIFIER invariantClause? DO block rescueClause? END
+    : ACROSS expression AS IDENTIFIER afterClause? invariantClause? DO block rescueClause? END
+    ;
+
+// `across xs as x after seen` names the elements the loop has finished with,
+// for its invariant. `after` is a SOFT keyword, matched the same way as
+// `alias` (see aliasClause): a plain IDENTIFIER whose spelling the walker
+// checks, so that `after` stays usable as an ordinary name.
+afterClause
+    : IDENTIFIER IDENTIFIER
     ;
 
 withStatement

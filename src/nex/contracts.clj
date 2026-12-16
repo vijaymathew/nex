@@ -13,7 +13,8 @@
    see the parameter. `captured-names` reports such names so the type checker
    can reject the override."
   (:require [clojure.set :as set]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [clojure.walk :as walk]))
 
 (defn- param-renames
   "from-name -> to-name for each position where the two parameter lists differ."
@@ -172,3 +173,22 @@
                                    :right label})
                                 labels)
             :condition condition})]))))
+
+(defn without-contract-only
+  "AST without the statements that are there only for contracts
+   (:contract-only, as nex.walker/across-seen makes for `across ... after
+   seen`), for a run with `--skip-contracts`: SEEN is then not built. A loop
+   that had them loses its invariant too, which such a run does not check,
+   and which could be the only place that names SEEN."
+  [ast]
+  (walk/postwalk
+   (fn [x]
+     (cond
+       (and (map? x) (= :loop (:type x)) (some :contract-only (:init x)))
+       (assoc x
+              :init (vec (remove :contract-only (:init x)))
+              :invariant nil)
+       (and (vector? x) (some #(and (map? %) (:contract-only %)) x))
+       (vec (remove #(and (map? %) (:contract-only %)) x))
+       :else x))
+   ast))

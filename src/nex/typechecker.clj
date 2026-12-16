@@ -34,6 +34,21 @@
    reference bindings from earlier inputs that this type-check env does not carry."
   false)
 
+(def ^:dynamic *seen-names*
+  "The names `across ... after <name>` gives the loops being checked, while
+   their `until`, variant and body are (check-loop): there such a name,
+   whatever it shadows, is reported as one that can be used only in the
+   invariant (env-lookup-var). The statement that adds an element to it
+   (nex.walker/across-seen) and the invariant see it."
+  #{})
+
+(defn- undefined-variable-message
+  [name]
+  (if (contains? *seen-names* name)
+    (str "`" name "` names the elements the `across` has finished with: "
+         "it can be used only in the loop's invariant")
+    (str "Undefined variable: " name)))
+
 (def ^:dynamic *skip-contracts?*
   "When true (`--skip-contracts`), the program runs with no precondition
    checks, so a call that breaks one may still succeed and is not rejected
@@ -333,9 +348,14 @@
     (when-let [warnings (:warnings root)]
       (swap! warnings conj msg))))
 
+
 (defn env-lookup-var
-  "Look up a variable type in the environment"
+  "Look up a variable type in the environment. A name `across ... after`
+   gives can be used only in its loop's invariant (*seen-names*)."
   [env name]
+  (when (contains? *seen-names* name)
+    (throw (ex-info (undefined-variable-message name)
+                    {:error (type-error (undefined-variable-message name))})))
   (if-let [type (get @(:vars env) name)]
     type
     (when (:parent env)
@@ -2762,10 +2782,10 @@
               (do (note-impure! (str "reads the top-level variable " name))
                   global-type)
               (let [msg (or (extension-private-feature-message env current-class name)
-                            (str "Undefined variable: " name))]
+                            (undefined-variable-message name))]
                 (throw (ex-info msg {:error (type-error msg)})))))))
-      (throw (ex-info (str "Undefined variable: " name)
-                      {:error (type-error (str "Undefined variable: " name))})))))
+      (throw (ex-info (undefined-variable-message name)
+                      {:error (type-error (undefined-variable-message name))})))))
 
 (defn- lambda-awaiting-types?
   "Is ARG a `fn` literal with a parameter or result type left out, to be
@@ -4665,8 +4685,8 @@
                (some #(str/starts-with? % (str target ".")) (keys vars)))
         (throw (ex-info (str "Undefined function: " qualified-name)
                         {:error (type-error (str "Undefined function: " qualified-name))}))
-        (throw (ex-info (str "Undefined variable: " target)
-                        {:error (type-error (str "Undefined variable: " target))}))))))
+        (throw (ex-info (undefined-variable-message target)
+                        {:error (type-error (undefined-variable-message target))}))))))
 
 (defn- reject-unguarded-detachable-target!
   [env {:keys [method]} {:keys [class-target target-detachable? guarded? normalized-target target-name]}]
@@ -6791,8 +6811,16 @@
 (defn check-array-literal
   "Check the type of an array literal"
   [env {:keys [elements] :as expr}]
-  (if (empty? elements)
+  (cond
+    ;; `across ... after seen`: what the loop's cursor gives
+    ;; (nex.walker/across-seen)
+    (:element-of expr)
+    {:base-type "Array"
+     :type-params [(check-expression env {:type :call :target (:element-of expr)
+                                          :method "item" :args [] :has-parens false})]}
+    (empty? elements)
     {:base-type "Array" :type-params [unknown-type-arg]}
+    :else
     (let [first-type (check-expression env (first elements))]
       ;; Check all elements have same type
       (doseq [elem (rest elements)]
@@ -7215,8 +7243,8 @@
       (cond
         (nil? expr) "Void"
         (string? expr) (or (env-lookup-var env expr)
-                           (throw (ex-info (str "Undefined variable: " expr)
-                                           {:error (type-error (str "Undefined variable: " expr))})))
+                           (throw (ex-info (undefined-variable-message expr)
+                                           {:error (type-error (undefined-variable-message expr))})))
         (number? expr) "Integer"
         (boolean? expr) "Boolean"
         (map? expr)
@@ -7979,9 +8007,13 @@
    program that should have failed type-checking outright."
   [env {:keys [init until variant invariant body] :as stmt}]
   (let [loop-env (make-type-env env)
-        _ (doseq [s init] (check-statement loop-env s))
+        ;; `across ... after seen`: seen can be used only in the invariant
+        seen (set (keep #(when (:after-of %) (:name %)) init))
+        _ (binding [*seen-names* (apply disj *seen-names* seen)]
+            (doseq [s init] (check-statement loop-env s)))
         ;; Everything from here runs again, for state conditions.
         span (open-span!)]
+    (binding [*seen-names* (into *seen-names* seen)]
     ;; The body runs again after its own assignments, so a nil check or a
     ;; fact from before the loop no longer holds for anything the body
     ;; assigns.
@@ -7995,13 +8027,14 @@
                           {:error (type-error
                                    (str "Loop until condition must be Boolean, got "
                                         (display-type cond-type)))})))))
-    (doseq [{:keys [condition]} invariant]
-      (let [cond-type (check-contract-condition loop-env condition)]
-        (when-not (= cond-type "Boolean")
-          (throw (ex-info "Loop invariant must be Boolean"
-                          {:error (type-error
-                                   (str "Loop invariant must be Boolean, got "
-                                        (display-type cond-type)))})))))
+    (binding [*seen-names* (apply disj *seen-names* seen)]
+      (doseq [{:keys [condition]} invariant]
+        (let [cond-type (check-contract-condition loop-env condition)]
+          (when-not (= cond-type "Boolean")
+            (throw (ex-info "Loop invariant must be Boolean"
+                            {:error (type-error
+                                     (str "Loop invariant must be Boolean, got "
+                                          (display-type cond-type)))}))))))
     (when variant
       (let [variant-type (check-expression loop-env variant)]
         (when-not (= (attachable-type variant-type) "Integer")
@@ -8014,7 +8047,7 @@
     ;; the invariant is checked before `until` is.
     (when until
       (learn-facts! loop-env until false))
-    (doseq [stmt body] (check-statement loop-env stmt))
+    (doseq [stmt body] (check-statement loop-env stmt)))
     (close-span! span)
     (when until
       (learn-facts! env until true))))
@@ -8502,8 +8535,18 @@
       (env-kill-non-nil! env n)
       (env-kill-facts! env n))))
 
+(declare check-statement*)
+
 (defn check-statement
-  "Check a statement"
+  "Check a statement. The one that adds an element to the name `across
+   ... after` gives sees that name (*seen-names*)."
+  [env stmt]
+  (if (and (map? stmt) (:contract-only stmt) (= :call (:type stmt)))
+    (binding [*seen-names* (disj *seen-names* (:target stmt))]
+      (check-statement* env stmt))
+    (check-statement* env stmt)))
+
+(defn- check-statement*
   [env stmt]
   (with-type-error-location
     stmt

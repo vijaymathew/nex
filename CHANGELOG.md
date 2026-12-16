@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **`across xs as x after seen` names the elements a loop has finished
+  with**, in order, for its invariant: `so_far: seen.all(fn (y: Integer):
+  Boolean => y <= largest)`. `seen` is an `Array` of what the loop goes
+  over, empty when it starts, and gains `x` each time the body finishes
+  with it. It works with anything `across` does, can be named only in the
+  invariant, and is not built with `--skip-contracts`. `after` is a
+  keyword only there, so a variable called `after` still works.
+- **`nex verify` follows `across` over an array or a `String`.** When the
+  body changes no array, the element is the one at the cursor's position,
+  the loop ends at the collection's end, and `after`'s `seen` is what came
+  before. So the proposal's `largest`, with `so_far: none_above(seen,
+  result)`, is proved, and so is `result = xs.length` for a loop that
+  counts.
+
 - **`nex verify` proves code with `all`, `any` and pure functions.** `all`
   and `any` of an array or a `String`, given a `fn` written in place, are
   followed for every element, and what can raise in the `fn` is checked
