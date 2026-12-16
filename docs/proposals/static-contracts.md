@@ -796,8 +796,9 @@ improves.
 
 ### Stage C: objects
 
-Most Nex code is methods that change fields. Judging a call by its contract is
-then not enough, because a contract says what changed and not what stayed the
+Most Nex code is methods that change fields ([what is still unknown after
+stage B](#what-is-still-unknown-after-stage-b) counts how much). Judging a
+call by its contract is then not enough, because a contract says what changed and not what stayed the
 same. After `a.deposit(10)`, the verifier cannot tell that `b.balance` or
 `a.owner` is unchanged.
 
@@ -905,6 +906,83 @@ would allow it, such as `tools.aqua:z3-turnkey`. Those would make every Nex
 download larger, and would lose what a separate program gives: a crash in Z3
 cannot stop Nex, a proof that runs too long can be stopped by ending the
 process, and another solver can be used by naming another program.
+
+### What is still unknown after stage B
+
+After step 10, `nex verify` was run over the 297 files of `examples/` and
+`lib/`, and each routine left out, each obligation not proved and each
+call not proved was sorted by what stopped it. The counts are of this
+repository's code, which is not a sample of everyone's, and an obligation
+is counted under the first unknown value its proof depends on.
+
+**Routines.** Of 3,247 routines (1,748 functions, 1,499 methods), 1,791 are
+ones `nex verify` tries; 754 of them have something to prove, and 215 are
+proved in full. The other 1,456 are left out, almost all for a type they
+take or return:
+
+| Left out for | Routines |
+|---|---|
+| A class of the program's own, or an array of them | 938 |
+| `Real`, an array or a map of them | 276 |
+| A detachable `?String` or `?Integer` | 91 |
+| A generic type `T` | 57 |
+| A `Map` of other types | 29 |
+| `Any` | 25 |
+| A `rescue` | 23 |
+| `Function`, `Byte`, `Channel`, `Task`, `Regex` | 17 |
+
+**Obligations.** In the routines tried, 829 obligations are unknown:
+
+| The proof depends on | Obligations |
+|---|---|
+| A feature of an object, a field, or a `create` | 470 (57%) |
+| A loop with no invariant (183), or one that says too little (11) | 194 |
+| A call of a free function not followed | 96 |
+| A call's result, beyond what its `ensure` says | 28 |
+| Nothing unknown: Z3's values break it, a run with them does not | 18 |
+| A statement not followed, 11 of them a block with a `rescue` | 17 |
+| Another expression not followed | 6 |
+
+Of the 390 feature calls in the first row, 162 are of locals of a type not
+followed, 128 of fields and other objects, 111 of a call's result and 31 of
+another expression. About 100 are of an `Integer` or a `String` and only not
+translated yet: `to_string` (about 57), `to_integer` (26), `abs` (12),
+`max` (11) and `trim`.
+
+**Calls.** 1,015 calls with preconditions are unknown, against 574 proved and
+7 failed. By clause:
+
+- **543: nothing at the call shows the condition.** A sample has three
+  kinds: the state of an object (`Tcp_Socket.send_line` needs `writer /=
+  nil`, `EC_Task.assign` a `status`), what an earlier call's `ensure`
+  would give, and a query of a `Map` (`points.contains_key(id)`).
+- **464: a part of the condition is not understood.** 170 are fields,
+  constants or values of types not followed, 86 a `.length` of one, 76 a
+  call of a free function, and 81 a query of a `Map` or a `Set`,
+  `contains_key` (58) and `contains` (23).
+- **175: the arguments are known too loosely**, and Z3 cannot prove it
+  either.
+- **51: a state condition was forgotten**, something having changed it in
+  between.
+
+What this says for what comes next:
+
+1. **[Stage C](#stage-c-objects), objects, is most of what is left.** 938
+   routines are left out only for an object, 470 unknown obligations depend
+   on a feature of one or a field, and many unknown calls wait on an
+   object's state, which class invariants would give.
+2. **Three smaller steps could come first**, each like a part of stage B:
+   - `to_string`, `to_integer`, `abs`, `max`, `min` and `trim` of
+     `Integer` and `String`, for about 100 unknown obligations;
+   - detachable `?String` and `?Integer`, for 91 routines;
+   - `Map` and `Set`, for about 30 routines and 81 call clauses, and the
+     row of [the elements an `across` has visited](#the-elements-an-across-has-visited)
+     that step 10 left.
+3. **`Real` is large but costly.** 276 routines take one, but to be sound
+   Z3 must reason about floating point, which is slow. It needs a design
+   of its own.
+4. **Loops without an invariant** are for the programs to fix: `nex verify`
+   notes each.
 
 ## Which types to add next
 
@@ -1373,7 +1451,8 @@ Each step can be merged on its own.
        unchanged, and so is the time (129 seconds).
 
 After step 10, look at what is still unknown in real programs before designing
-stage C.
+stage C. (Done: see [What is still unknown after stage
+B](#what-is-still-unknown-after-stage-b).)
 
 Expect step 2 to find few errors by itself, since code that *always* fails is
 rare. Its main value is the base it gives step 3.
