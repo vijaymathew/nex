@@ -215,8 +215,8 @@ function equal_is_not_the_same(a, b: Account): Boolean
         (is (= :unknown (get-in p ["maybe_owned" "wrong"]))))
       (testing "two names may be one object"
         (is (= :unknown (get-in p ["apart" "wrong"]))))
-      (testing "what a call changes is forgotten, even of another object"
-        (is (= :unknown (get-in p ["apart_when_not_same" "wrong"]))))
+      (testing "what a call changes of one object is not forgotten of another (step 11.3)"
+        (is (= :proved (get-in p ["apart_when_not_same" "wrong"]))))
       (testing "`=` on objects is their `equals`, not followed"
         (is (= :unknown (get-in p ["equal_is_not_the_same" "not_followed"])))))))
 

@@ -332,9 +332,10 @@ Here `aliasing` sets `xs.get(0)` to 1 and then `ys.get(0)` to 2, which is
 not 1 when `xs` and `ys` are one array. A new array, such as `[1, 2]`, is
 none of those there were before it.
 
-A call that may change something may change any array: after it, what
-every array holds and how long it is are unknown, beyond what the
-callee's `ensure` says. Whether a call may change something is worked out
+A call that may change an array, by its own body or by what it calls,
+may change any array: after it, what every array holds and how long it
+is are unknown, beyond what the callee's `ensure` says. One that changes
+only fields keeps them (see [Objects](#objects)). Whether a call may change something is worked out
 as it is for a checked condition on an object (see [What it
 proves](#what-it-proves)): `print` and a function that changes nothing do
 not. A program that starts tasks may have any array changed at
@@ -392,12 +393,40 @@ A query that changes nothing, that no class redefines and that redefines
 none, is followed into its body, as a pure function is: `p.sum`, whose body is `result := a + b`, is known to be `p.a
 + p.b` without a postcondition saying so.
 
-A call that may change something forgets every field of every object, and
-what every array holds: what each routine may change is not yet worked out.
-So is a statement `nex verify` does not follow, when it assigns a field. A
-loop forgets the fields it assigns, of any object, unless its invariant
-says what they hold. A `fn` that assigns a field changes it when it is
-called, so a call given one forgets the fields.
+What each routine may change is worked out from its body, and from what
+the routines it calls may change: a field of the object it runs on, a field
+of an object passed to it, a field of any object, what the arrays hold, or
+anything. A call of a method may run any redefinition of it, so it may
+change what any of them may. After a call, only what it may change is
+forgotten. After `a.reset`, whose body assigns `balance`, `a.balance` is
+unknown, but `b.balance` is kept when `a != b` is known, and every other
+field of `a` is kept:
+
+```nex
+function other_kept(a, b: Account): Boolean
+  require
+    apart: a != b
+    five: b.balance = 5
+  do
+    a.reset
+    result := true
+  ensure
+    b_kept: b.balance = 5
+  end
+```
+
+Without `apart`, `a` and `b` may be one object, and `b_kept` is unknown.
+A field of an object held in a field, or in a parameter the routine
+assigns, may be any object's. A call of a function value, a call-back, or
+a call `nex verify` cannot see into may change anything, and so may a
+call on a collection when its elements' `equals`, `hash` or `compare` may
+change something. Output, and the commands of a `Map` or a `Set`, change
+nothing `nex verify` follows. A statement `nex verify` does not follow
+forgets the field it assigns, of every object.
+
+A loop forgets what its body may change, of any object, unless its
+invariant says what it holds. A `fn` that assigns a field changes it when
+it is called, so a call given one may change anything.
 
 A class's invariant is not yet assumed or proved.
 
