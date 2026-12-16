@@ -79,6 +79,7 @@
   [["n > -1000000" "n.abs >= 0 and (n.abs = n or n.abs = -n)"]
    ["true" "n.min(5) <= n.max(5) and (n.min(5) = n or n.min(5) = 5)"]
    ["true" "n.max(5) >= 5 and n.max(5) >= n"]
+   ["true" "n.min(5) <= 5 and n.min(5) <= n"]
    ["true" "n.to_string.length >= 1"]
    ["true" "n.to_string.starts_with(\"-\") = (n < 0)"]
    ["true" "(n >= 0 and n < 10) implies n.to_string.length = 1"]
@@ -118,6 +119,7 @@
                  ;; each String and Integer has its own
                  "s.trim = \"x\".trim"
                  "n.to_string = (5).to_string"
+                 "n.abs.to_string = (5).to_string"
                  "\"1_000\".to_integer = 1000 and false"]
             :let [{:keys [obligations]} (obligations (routine "true" law) path)]]
       (testing law

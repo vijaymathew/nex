@@ -161,7 +161,8 @@ Without it, only the values and conditions are used, and the report says
 so. Each question has a limit on Z3's count of its own work, not on time,
 so that a slow machine gets the same answers as a fast one. The limit is
 smaller for a question about a `String`'s features beyond its length:
-Z3 can spend a minute on one it cannot answer.
+Z3 can spend a minute on one it cannot answer. It is smaller too, though
+less so, for one that converts between `Integer`s and `String`s.
 
 ### Where Z3 comes from
 
