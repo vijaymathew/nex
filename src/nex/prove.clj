@@ -29,8 +29,9 @@
    - `raise` ends the path.
    - A call of a free function is judged by its contract: where the call
      runs, its `require` held (else it raised) and so does its `ensure`,
-     which is checked when the program runs. A call of anything else gives
-     a value nothing is known of.
+     which is checked when the program runs. A call of a pure one is
+     followed into its body too (inlined). A call of anything else gives a
+     value nothing is known of.
    - A loop is followed through its invariant, which stands for the passes
      it makes: the invariant must hold when the loop starts, and again after
      a pass of the body that starts in any state where it holds and `until`
@@ -45,6 +46,10 @@
      it are not checked.
    - `result` starts as its type's default, `old e` is e's value when the
      routine starts.
+   - `all` and `any` given a `fn` literal are Z3's `forall` and `exists`
+     (quantified).
+   - A variable a `fn` literal assigns may change whenever the `fn` runs:
+     wherever it is read, it is a value nothing is known of.
 
    A String is a Z3 string, and its `length`, `index_of`, `contains`,
    `starts_with`, `ends_with`, `substring` and `char_at` are Z3's, which
@@ -456,6 +461,13 @@
       ["drop" 1] (let [a (term-of 0 :int) m (clamp a)]
                    (value [:array k] (:term (allocate! ctx k (str "(- " @n " " m ")")
                                                        (shifted (str "(select " @c " (+ |#j| " m "))"))))))
+      ["slice" 2] (let [a (term-of 0 :int) b (term-of 1 :int)
+                        ;; a negative position counts from the end
+                        from-end (fn [x] (clamp (str "(ite (< " x " 0) (+ " @n " " x ") " x ")")))
+                        from (from-end a) to (from-end b)]
+                    (within (str "(<= " from " " to ")"))
+                    (value [:array k] (:term (allocate! ctx k (str "(- " to " " from ")")
+                                                        (shifted (str "(select " @c " (+ |#j| " from "))"))))))
       ["concat" 1] (when (= [:array k] (:sort (first as)))
                      (let [r2 (:term (first as))
                            n2 (length-of ctx k r2 node guard)
@@ -504,23 +516,76 @@
       (fresh-heap! ctx node))
     (assume-all! (:ensure routine))))
 
+(defn- fits?
+  "Whether ARGS, translated, are of the kinds of ROUTINE's parameters."
+  [routine args]
+  (and routine
+       (= (count args) (count (:params routine)))
+       (every? (fn [[p a]] (and (:sort a) (= (:kind p) (:sort a))))
+               (map vector (:params routine) args))))
+
 (defn- finish-call
   "The call NODE, its arguments translated to ARGS, run: judged by ROUTINE's
    contract when it has one that fits them."
   [ctx node routine args guard]
   (let [changes? (changes? ctx node)]
-    (if (and routine
-             (= (count args) (count (:params routine)))
-             (every? (fn [[p a]] (and (:sort a) (= (:kind p) (:sort a))))
-                     (map vector (:params routine) args)))
+    (if (fits? routine args)
       (let [result (when-let [k (:result routine)] (fresh! ctx k {:call (:name routine)}))]
         (call-contract ctx node routine args result guard changes?)
         (or result {:sort :void :term "true"}))
       (do (when changes? (fresh-heap! ctx node))
           {:opaque node}))))
 
+(declare statements captured-names assigned-names)
+
+(def ^:private inline-depth
+  "How many pure functions deep a call is looked inside."
+  4)
+
+(defn- inlined
+  "The call NODE of ROUTINE, a pure free function, its arguments translated
+   to ARGS, where GUARD holds: its body followed with its parameters those
+   values, so that what it returns is known, and not only what its contract
+   says (docs/proposals/static-contracts.md, Stage B). Its own obligations
+   are its own proof's: here they are only assumed, as is its contract.
+   nil when it cannot be looked inside: it is not pure, it is being looked
+   inside already (it calls itself, and so is followed one level down), it
+   is too deep, or its arguments do not fit."
+  [ctx node routine args guard]
+  (let [stack (or (:inlining ctx) #{})
+        k (:result routine)
+        ek (array-kind k)]
+    (when (and routine (:result routine) (seq (:body routine)) (empty? (:rescue routine))
+               ((or (:pure? ctx) (constantly false)) (:name routine))
+               (not (contains? stack (:name routine)))
+               (< (count stack) inline-depth)
+               (fits? routine args)
+               (or (nil? ek) (followed? ctx ek))
+               (not (changes? ctx node)))
+      (let [heap @(:heap ctx)
+            names (map :name (:params routine))
+            result (if ek (:term (allocate! ctx ek "0" (empty-contents ek))) (default-value k))
+            store (merge @(:heap ctx) (zipmap names (map :term args)) {"result" result})
+            sub {:store store
+                 :sorts (merge (into {} (map (fn [n] [n (heap-sort n)]) (keys heap)))
+                               (zipmap names (map :sort args)) {"result" k})
+                 :path guard
+                 :old store}
+            sub-ctx (assoc ctx :inlining (conj stack (:name routine))
+                           :locals (:locals routine)
+                           :captured (captured-names [(:body routine)])
+                           :obligations (atom []) :unfollowed (atom []) :loops (atom []))
+            end (statements sub-ctx sub (:body routine))
+            v {:sort k :term (get-in end [:store "result"])}]
+        (reset! (:heap ctx) (heap-of end))
+        ;; where the call runs, it returned: else it raised
+        (assume! ctx guard (:path end))
+        (call-contract ctx node routine args v guard false)
+        v))))
+
 (defn- call
-  "NODE, a call with no target: of a free function, judged by its contract."
+  "NODE, a call with no target: of a free function, judged by its contract,
+   or, for a pure one, by what its body does."
   [ctx st node guard mode]
   (let [routine (and (nil? (:target node)) (get (:contracts ctx) (:method node)))
         args (vec (map-indexed
@@ -530,7 +595,8 @@
                          (array-literal ctx st a guard mode k)
                          (expression ctx st a guard mode))))
                    (:args node)))]
-    (finish-call ctx node routine args guard)))
+    (or (inlined ctx node routine args guard)
+        (finish-call ctx node routine args guard))))
 
 (def ^:private string-features
   #{"index_of" "contains" "starts_with" "ends_with" "char_at" "substring"})
@@ -562,6 +628,84 @@
               (value :str (str "(str.substr " t " " a " (- " b " " a "))")))
           {:opaque node})))))
 
+(defn- fn-literal? [node]
+  (and (map? node) (= :anonymous-function (:type node))))
+
+(defn- own-names
+  "The names the `fn` literal F has of its own: its parameters, `result`,
+   and those the `let`s of its body declare, but in a `fn` written in it."
+  [f]
+  (letfn [(lets [n] (cond (fn-literal? n) []
+                          (map? n) (concat (when (= :let (:type n)) [(:name n)]) (mapcat lets (vals n)))
+                          (sequential? n) (mapcat lets n)
+                          :else []))]
+    (into #{"result"} (concat (map :name (:params f)) (mapcat lets (:body f))))))
+
+(defn- captured-names
+  "The names a `fn` literal in NODES assigns that are not its own: those of
+   the routine it is written in, which the `fn` may change whenever it is
+   called, so that where they are read no value of them is known."
+  [nodes]
+  (set (for [f (tree-seq coll? seq nodes)
+             :when (fn-literal? f)
+             :let [own (own-names f)]
+             n (assigned-names (:body f))
+             :when (not (own n))]
+         n)))
+
+(def ^:private quantifiers #{"all" "any"})
+
+(defn- quantified
+  "NODE, `all` or `any` of the array or String S (translated) given a `fn`
+   literal, as Z3's `forall` or `exists` over S's positions: of what the
+   `fn`'s body makes `result`, its parameter the element there. The body
+   is followed for the element at a position nothing more is known of, so
+   that an obligation in it is one for every element: Nex runs it only up
+   to the element that decides, so these may ask more than Nex needs, never
+   less. nil when the `fn` cannot be followed so: it has a contract, it may
+   change an array, or what it makes `result` depends on a value made as it
+   runs, which a quantifier cannot hold."
+  [ctx st {:keys [method] :as node} s guard mode]
+  (let [f (first (:args node))
+        k (if (= :str (:sort s)) :char (array-kind (:sort s)))]
+    (when (and (fn-literal? f) (= 1 (count (:params f)))
+               (empty? (:require f)) (empty? (:ensure f)) (empty? (:rescue f))
+               (not (writes? ctx (:body f) false)))
+      (let [r (:term s)
+            ;; the position, made before what the body makes
+            i (:term (fresh! ctx :int nil))
+            mark @(:fresh ctx)
+            n (if (= :char k) (str "(str.len " r ")") (length-of ctx k r node guard))
+            within (fn [j] (str "(and (<= 0 " j ") (< " j " " n "))"))
+            g (conj-all [guard (within i)])
+            x (if (= :char k)
+                (str "(str.at " r " " i ")")
+                (let [v (str "(select " (contents-of ctx k r node) " " i ")")]
+                  (doseq [fact (value-facts k v)] (assume! ctx g fact))
+                  v))
+            heap @(:heap ctx)
+            p (:name (first (:params f)))
+            sub {:store (merge (:store st) heap {p x "result" "false"})
+                 :sorts (merge (:sorts st) (into {} (map (fn [n] [n (heap-sort n)]) (keys heap)))
+                               {p k "result" :bool})
+                 :path g
+                 :old (:old st)}
+            sub-ctx (cond-> (update ctx :captured #(apply disj (set %) (own-names f)))
+                      (= :assume mode) (assoc :obligations (atom []) :unfollowed (atom []) :loops (atom [])))
+            end (try (statements sub-ctx sub (:body f))
+                     (finally (reset! (:heap ctx) heap)))
+            v (get-in end [:store "result"])
+            made (filter #(< mark (parse-long (second (re-find #"nex#(\d+)" %))))
+                         (re-seq #"\|nex#\d+\|" (str v)))]
+        (when (and v (= :bool (get-in end [:sorts "result"])) (empty? made))
+          (let [q (str "|#q" (swap! (:fresh ctx) inc) "|")
+                body (str/replace v i q)]
+            (with-opaque {:sort :bool
+                          :term (if (= "all" method)
+                                  (str "(forall ((" q " Int)) (=> " (within q) " " body "))")
+                                  (str "(exists ((" q " Int)) (and " (within q) " " body "))"))}
+              s)))))))
+
 (defn- call-with-target
   "NODE, a call with a target. The compiled code runs a call's target
    before its arguments, the interpreter after them. So what the target's
@@ -592,6 +736,9 @@
         _ (swap! assumes into shown)
         k (array-kind (:sort s))]
     (or (cond
+          (and (quantifiers (:method node)) (= 1 (count as))
+               (or (= :str (:sort s)) (and k (followed? ctx k))))
+          (quantified ctx st node s guard mode)
           (and (= :str (:sort s)) (= "length" (:method node)) (empty? as))
           (with-opaque {:sort :int :term (str "(str.len " (:term s) ")")} s)
           (and (= :str (:sort s)) (string-features (:method node)))
@@ -688,7 +835,9 @@
       (:identifier :call)
       (if-let [name (ranges/bound-name node)]
         (if-let [term (get (:store st) name)]
-          {:sort (get (:sorts st) name) :term term}
+          (if (contains? (:captured ctx) name)
+            (fresh! ctx (get (:sorts st) name) {:captured name})
+            {:sort (get (:sorts st) name) :term term})
           (if (= :call (:type node)) (call ctx st node guard mode) {:opaque node}))
         (cond
           (and (= :call (:type node)) (:target node)) (call-with-target ctx st node guard mode)
@@ -1017,7 +1166,9 @@
    of the free functions calls may be judged by. OPTS: :changes?, whether
    a call or `create` node may change something (else every one may);
    :chaotic?, true when something may change an array at any time, as a
-   task can, so that nothing it holds can be known."
+   task can, so that nothing it holds can be known; :pure?, whether a free
+   function, by name, is pure, so that a call of it is followed into its
+   body."
   ([routine contracts] (obligations routine contracts {}))
   ([routine contracts opts]
   (let [params (:params routine)
@@ -1027,7 +1178,9 @@
              :loops (atom []) :fresh (atom 0) :origins (atom {}) :contracts contracts
              :line (atom (:line routine)) :phase (atom nil)
              :locals (:locals routine)
-             :heap (atom heap0) :refs (atom {}) :changes? (:changes? opts)}
+             :heap (atom heap0) :refs (atom {}) :changes? (:changes? opts)
+             :pure? (:pure? opts)
+             :captured (captured-names [(:body routine) (:require routine) (:ensure routine)])}
         ;; A contract that changes an array: what any holds is known nowhere.
         ctx (assoc ctx :chaotic (boolean (or (:chaotic? opts) (contract-writes? ctx routine))))
         entry (merge (into {} (map (fn [p] [(:name p) (smt/symbol-for (:name p))]) params)) heap0)

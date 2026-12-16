@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **`nex verify` proves code with `all`, `any` and pure functions.** `all`
+  and `any` of an array or a `String`, given a `fn` written in place, are
+  followed for every element, and what can raise in the `fn` is checked
+  for each. A call of a pure function is followed into its body, so a
+  postcondition such as `at_least_all: none_above(xs, result)` is proved
+  without `none_above` needing a postcondition of its own. An array's
+  `slice` is followed too. In the examples, 37 assertions are proved
+  instead of 11, and 288 positions instead of 244.
+- **Fixed: `nex verify` could prove a postcondition that a `fn` breaks.**
+  A variable that a `fn` written in a routine assigns, such as `n` in
+  `xs.map(fn (x: Integer): Integer do n := n + 1 result := x end)`, may
+  change whenever the `fn` is called; `nex verify` assumed it kept its
+  value. Now nowhere in the routine is its value known.
+- **A run confirms more of what Z3 finds.** A String that Z3 gives as a
+  formula, such as `(str.++ "b" "a")`, is read, and Z3 is first asked for
+  short Strings. A position checked in a call that is another call's
+  target, as in `xs.slice(a, b).length`, is confirmed at that call.
+
 - **`nex verify` proves code over arrays.** A routine with `Array`
   parameters, locals or result of `Integer`, `Boolean`, `String` or `Char`
   is proved. Its `length`, `is_empty`, `get`, `set`, `add`, `add_at` and

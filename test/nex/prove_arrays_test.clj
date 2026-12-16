@@ -490,7 +490,8 @@ function maybe_popped(xs: Array[String])
   end
 " path)]
       (testing "the interpreter runs shrink(xs) before xs.get(0), the compiled code after it"
-        (is (= [:unknown] (map second (of-kind :index (get found "both")))))
+        (is (= [:failed] (map second (of-kind :index (get found "both"))))
+            "on the interpreter, shrink(xs) runs before xs.get(0): both([\"\"]) breaks it")
         (is (= [:unknown] (map second (of-kind :index (get found "other_way")))))
         (is (= [:failed] (map second (of-kind :index (get found "grown_first"))))
             "on the interpreter, xs.get(1) runs before grow_s(xs): grown_first([\"\"]) breaks it"))

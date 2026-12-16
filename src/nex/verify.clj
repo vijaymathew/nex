@@ -391,15 +391,17 @@
 
 (defn- with-small-values
   "Query Q (nex.smt/query, nex.prove/query) with each Integer among NAMES
-   kept to -small..small, and what Q's :small says (an array's length and
-   elements) holding."
+   kept to -small..small, each String to a few characters, and what Q's
+   :small says (an array's length and elements) holding."
   [q names]
-  (let [ints (filter #(str/includes? (:script q) (str "(declare-const " (smt/symbol-for %) " Int)"))
-                     names)]
+  (let [of-sort (fn [sort] (filter #(str/includes? (:script q) (str "(declare-const " (smt/symbol-for %) " " sort ")"))
+                                   names))]
     (update q :script str "\n; small values first\n"
             (str/join "\n" (concat
-                            (for [n ints]
+                            (for [n (of-sort "Int")]
                               (str "(assert (<= (- " small ") " (smt/symbol-for n) " " small "))"))
+                            (for [n (of-sort "String")]
+                              (str "(assert (<= (str.len " (smt/symbol-for n) ") 8))"))
                             (for [f (:small q)] (str "(assert " f ")")))))))
 
 (defn- smaller-values
@@ -466,7 +468,8 @@
     {}
     (let [{:keys [described]} ctx
           {:keys [changes notes]} ctx]
-      {:chaotic? (boolean (:spawn? ctx))
+      {:pure? (:pure? ctx)
+       :chaotic? (boolean (:spawn? ctx))
        :changes? (if (:implicit ctx)
                    (constantly true)
                    (fn [node]
@@ -740,9 +743,10 @@
 (defn- origin-text
   "Where a value nothing is known of came from (nex.prove/fresh!), in
    words."
-  [{:keys [opaque unfollowed call element changed] :as origin}]
+  [{:keys [opaque unfollowed call element changed captured] :as origin}]
   (cond
     call (str "what " call " returns, beyond what its postcondition says")
+    captured (str "`" captured "`, which a `fn` written here assigns, and so may change whenever it is called")
     changed (str "what the arrays hold after `" (or (source changed) "...") "`, which may change them")
     (prove/heap-name? (:name origin)) (str "what the arrays hold after some passes of the loop at line "
                                            (line-of (:loop origin)))

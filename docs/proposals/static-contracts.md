@@ -11,7 +11,8 @@ of step 6, Z3 as a second prover (`src/nex/smt.clj`, `src/nex/z3.clj`), and
 step 7, proving routines without loops (`src/nex/prove.clj`), the
 installers and `nex verify` getting Z3 (`src/nex/z3_install.clj`),
 step 8, loops, step 9, running what Z3 finds (`src/nex/confirm.clj`), and
-the first two parts of step 10, strings and arrays in proofs.
+the first three parts of step 10, strings and arrays in proofs, and `all`
+and `any` with pure functions.
 This
 proposal covers the steps after them.
 
@@ -725,7 +726,9 @@ and must look inside `none_above`. This is the one exception to judging calls by
 their contract, and it needs a *pure* function: one that changes nothing, reaches
 nothing outside the program and is not recursive. Nex can work out which
 functions are pure. A contract that calls one that is not gets a report, since
-checking it could change the program's behaviour.
+checking it could change the program's behaviour. (Done in step 10c: see
+the Plan. A function that calls itself is followed one level down, the
+call inside judged by its contract, so recursion needs no exception.)
 
 #### The elements an `across` has visited
 
@@ -1282,7 +1285,58 @@ Each step can be merged on its own.
        are translated: what the arrays hold after the target changed
        them, and after `and`, `or` or `when`. They are kept for features
        that would.
-    3. **`all` and `any`** with pure functions.
+    3. **`all` and `any`** with pure functions. *Done.* `all` and `any` of
+       an array or a String given a `fn` literal are Z3's `forall` and
+       `exists` over its positions. The `fn`'s body is followed once, for
+       the element at a position nothing more is known of, so that each
+       obligation in it is one for every element, and what it makes
+       `result` becomes the quantifier's body. Nex stops at the first
+       element that decides, so this may ask more than a run needs, never
+       less. A `fn` with a contract, one that may change an array, or one
+       whose `result` depends on a value made as it runs (a join after an
+       `if`, a call's result) is not followed: a quantifier cannot hold a
+       value made for one element.
+
+       A call of a pure function ([Known conditions](#known-conditions))
+       is followed into its body, wherever it is: its parameters are the
+       call's values, and what it leaves in `result` is the call's value.
+       Its own obligations are its own proof's, so here they are only
+       assumed, as is its contract; where the call runs, it returned. A
+       function is followed at most four deep, and one already being
+       followed is judged by its contract, so a recursive function is
+       unrolled once. `slice` is followed as well, a start after the end
+       being an obligation (`:index`).
+
+       Three things needed care:
+       - **A variable a `fn` assigns.** `xs.map(fn (x: Integer): Integer
+         do n := n + 1 result := x end)` changes `n` when `map` runs the
+         `fn`, and a `fn` value can run at any later call. Every proof
+         since step 7 assumed `n` kept its value, and proved a
+         postcondition the run breaks. Now no value of such a variable is
+         known anywhere in the routine.
+       - **Z3 over quantifiers.** Over arrays that change, Z3 ran for
+         minutes on a question it could not decide, far past its work
+         limit in time, and the whole batch for the file came back
+         unknown. A question with a quantifier gets a work limit of
+         300,000, about a sixteenth of the usual. Nothing proved in the
+         examples was lost, and the tests' random routines went from over
+         ten minutes to under five seconds.
+       - **What Z3 gives for a String** can be a formula, `(str.++ "A"
+         (str.power "a" 30610))`, which is now read; Z3 is first asked for
+         Strings of at most eight characters.
+
+       `slice` whose start is after its end fails in Java's words
+       (`fromIndex(2) > toIndex(1)`), as a `Host_Exception`, not an
+       `Index_Out_Of_Bounds`; a run confirms it at that call.
+
+       In the examples, the proposal's `largest` is proved, invariant
+       and all, and so are 37 assertions instead of 11, 288 positions
+       instead of 244, and 215 routines instead of 206. Two overflows
+       are newly confirmed, both real: `range3(0, -1, MIN)` and
+       `sum_of_squares` in chapter 6, found by following `max3`, `min3`
+       and `square` into their bodies. Postconditions proved stay at 67:
+       few in the examples say something of every element. `nex verify`
+       takes 127 seconds instead of 115.
     4. **`across ... after`.**
 
 After step 10, look at what is still unknown in real programs before designing

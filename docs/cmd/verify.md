@@ -266,9 +266,10 @@ input in small ranges.
 
 An array of `Integer`s, `Boolean`s, `String`s or `Char`s is followed:
 its `length`, `is_empty`, `get`, `set`, `add`, `add_at` and `remove`, the
-new arrays `reverse`, `clone`, `take`, `drop`, `concat` and `sort` make
-(what `sort` puts where is not followed), `[a, b]`, and `create
-Array.filled`.
+new arrays `reverse`, `clone`, `take`, `drop`, `slice`, `concat` and
+`sort` make (what `sort` puts where is not followed), `[a, b]`, and
+`create Array.filled`. A `slice` whose start, counted from the end when it
+is negative, comes after its end raises, and is checked not to.
 
 ```nex
 function push(xs: Array[Integer], v: Integer)
@@ -308,6 +309,54 @@ any time, so there nothing any array holds is known.
 `=` on two arrays compares what they hold, which is not followed yet: it
 is neither proved nor relied on. When an array parameter is given to a
 run, Z3 is asked for one of at most 8 elements.
+
+### `all`, `any` and pure functions
+
+`all` and `any` of an array or a `String`, given a `fn` written in place,
+say something of every element, or of some element:
+
+```nex
+function none_above(xs: Array[Integer], limit: Integer): Boolean
+  do
+    result := xs.all(fn (x: Integer): Boolean => x <= limit)
+  end
+```
+
+The `fn`'s body is followed for an element nothing more is known of, so
+that what can raise in it, such as `100 / x`, is checked for every
+element. (Nex stops at the first element that decides, so this may ask
+more than a run needs.) A `fn` is not followed this way when it has a
+contract, when it may change an array, or when what it gives depends on
+something worked out as it runs, such as the result of a function with an
+`if`; then what `all` or `any` gives is unknown.
+
+A call of a pure function (see [Known conditions](#known-conditions)) is
+followed into its body, so what it returns is known, and not only what
+its `ensure` says. That is how a postcondition such as
+`none_above(xs, result)` is proved: `nex verify` looks inside
+`none_above`. A function that calls itself is followed one level down;
+where it calls itself again, the call is judged by its contract. What can
+raise inside the function is checked in its own proof, not at the call.
+
+A variable that a `fn` written in a routine assigns may change whenever
+the `fn` is called, so nowhere in the routine is its value known:
+
+```nex
+function counted(xs: Array[Integer]): Integer
+  do
+    let n := 0
+    let ys := xs.map(fn (x: Integer): Integer do n := n + 1 result := x end)
+    result := n
+  ensure
+    zero: result = 0
+  end
+```
+
+```text
+  counted, line 1
+    line 7    FAILED  zero: result = 0
+              counted([228, -564, -149, 792, -639, -731, -555, -403]) breaks it
+```
 
 ### Loops
 

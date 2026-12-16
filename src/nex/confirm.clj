@@ -184,10 +184,15 @@
           (case kind
             :overflow (and (= "Arithmetic_Overflow" (:class outcome)) (same-node? node operation))
             ;; `char_at` or `substring` given a position outside the string:
-            ;; the innermost call in the text the failure passed through
-            :index (and (= "Index_Out_Of_Bounds" (:class outcome))
-                        (same-node? node (:node (first (filter #(and (= :call (:what %)) (:dbg/line (:node %)))
-                                                               notes)))))
+            ;; the innermost call in the text the failure passed through.
+            ;; An array's `slice` whose start is after its end fails in
+            ;; Java's own words.
+            :index (and (or (= "Index_Out_Of_Bounds" (:class outcome))
+                            (and (= "slice" (:method node)) (= "Host_Exception" (:class outcome))))
+                        (let [calls (filter #(= :call (:what %)) notes)]
+                          (or (same-node? node (:node (first (filter #(:dbg/line (:node %)) calls))))
+                              ;; a call that is another's target has no line
+                              (same-node? node (:node (first calls))))))
             :division (and (#{"Division_by_Zero" "Arithmetic_Overflow"} (:class outcome))
                            (same-node? node operation))
             :ensure (clause? "Postcondition")

@@ -28,12 +28,20 @@
    have needed well under this."
   1000000)
 
+(def quantifier-rlimit
+  "Z3's work limit for a query with a quantifier (`all` or `any`). Over
+   arrays that change, Z3 can run for minutes on one it cannot decide, far
+   past rlimit in time, while those it decides have needed well under
+   this."
+  300000)
+
 (defn- query-rlimit
   "The work limit for the query with SCRIPT."
   [script]
-  (if (re-find #"\(str\.(indexof|substr|at|contains|prefixof|suffixof) " script)
-    string-rlimit
-    rlimit))
+  (cond
+    (re-find #"\((forall|exists) " script) quantifier-rlimit
+    (re-find #"\(str\.(indexof|substr|at|contains|prefixof|suffixof) " script) string-rlimit
+    :else rlimit))
 
 (def ^:private batch-seconds
   "How long a whole batch may run before Z3 is stopped."
@@ -152,6 +160,14 @@
     (= "true" v) true
     (= "false" v) false
     (and (string? v) (str/starts-with? v "\"")) (unescape v)
+    ;; a String Z3 gives as a formula: (str.++ "a" (str.power "b" 3))
+    (and (vector? v) (= "str.++" (first v)))
+    (let [parts (map value-of (rest v))]
+      (when (every? string? parts) (apply str parts)))
+    (and (vector? v) (= "str.power" (first v)) (= 3 (count v)))
+    (let [s (value-of (second v)) k (value-of (nth v 2))]
+      (when (and (string? s) (integer? k) (<= 0 (* (count s) k) 100000))
+        (apply str (repeat k s))))
     :else nil))
 
 (defn- model-of
