@@ -1599,7 +1599,10 @@ B](#what-is-still-unknown-after-stage-b).)
        without a `-`: Nex accepts more, and what that gives is not
        followed. A string that is no number makes it raise, and that is
        not an obligation, since nothing in Nex can test a string first.
-       `abs` of the least `Integer` is an overflow obligation.
+       `abs` of the least `Integer` is an overflow obligation. A question
+       that converts has a work limit of its own, between that of the
+       String features and the general one: with the general one, Z3 spent
+       half a minute on a `to_integer` it could not decide.
 
        Over `examples/` and `lib/`, 231 routines are proved instead of
        215: postconditions 75 instead of 67, positions 304 instead of 288,

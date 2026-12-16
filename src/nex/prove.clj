@@ -683,7 +683,8 @@
       {:opaque (or (:opaque bad) node)}
       (case [(:sort v) method (mapv :sort as)]
         ;; The digits are given as facts: Z3 does not relate them to the
-        ;; number well on its own
+        ;; number well on its own. (That they are digits it knows: said
+        ;; again, with how many there are, it makes Z3 slow.)
         [:int "to_string" []]
         (let [n (str "(abs " t ")")
               d (made! ctx [:digits t]
@@ -692,7 +693,6 @@
                            (assume! ctx "true"
                                     (str "(and (= " d " (str.from_int " n "))"
                                          " (= (str.len " d ") (nex-digit-count " n "))"
-                                         " (str.in_re " d " (re.+ (re.range \"0\" \"9\")))"
                                          " (= (str.to_int " d ") " n "))"))
                            d)))]
           (value :str (str "(ite (>= " t " 0) " d " (str.++ \"-\" " d "))")))

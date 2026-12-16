@@ -161,7 +161,12 @@
         "no values are asked for when there are no names")
     (is (str/includes? (z3/batch-script [{:script "(assert (str.contains |s| \"a\"))" :names []}])
                        (str "(set-option :rlimit " z3/string-rlimit ")"))
-        "a query over a String's features has a smaller limit")))
+        "a query over a String's features has a smaller limit")
+    (let [script (z3/batch-script [{:script "(assert (= (nex-int-string |n|) |s|))" :names []}])]
+      (is (str/includes? script (str "(set-option :rlimit " z3/conversion-rlimit ")"))
+          "and one that converts, a limit of its own")
+      (is (str/includes? script "(define-fun nex-int-string")
+          "with the conversions defined"))))
 
 ;; ---------------------------------------------------------------------------
 ;; A stand-in for Z3
