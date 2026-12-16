@@ -352,4 +352,18 @@ do
   print(x)
 end
 "]
-    (is (= code (fmt/format-code code)))))
+    (is (= code (fmt/format-code code))))
+  (testing "printed from the tree, as in a fn a message shows"
+    (let [f (-> (p/ast "let f := fn (xs: Array[Integer]): Integer do
+  across xs as x after seen
+  invariant
+    ok: seen.length >= 0
+  do
+    result := result + x
+  end
+end")
+                :statements first :value)
+          printed (fmt/format-expression f)]
+      (is (str/includes? printed "across xs as x after seen") printed)
+      (is (not (str/includes? printed "seen.add")) printed)
+      (is (not (str/includes? printed "__across")) printed))))

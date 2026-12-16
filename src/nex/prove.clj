@@ -1078,7 +1078,7 @@
           k (array-kind sort)]
       (when (and coll (not (:chaotic ctx))
                  (or (= :str sort) (and k (followed? ctx k)))
-                 true
+                 (not (writes? ctx body false))
                  (not (contains? (assigned-names body) item))
                  (not (contains? (:captured ctx) coll)))
         {:cursor cursor
@@ -1112,13 +1112,14 @@
   "ST, a pass of the `across` loop of POSITION about to start, with what its
    SEEN holds unknown but for the facts (across-facts!): the only array its
    body changes."
-  [ctx node {:keys [seen kind]} st]
+  [ctx node {:keys [seen kind]} invariant? at st]
   (if-let [r (and seen (get-in st [:store seen]))]
-    (-> st
-        (update-in [:store (elems-name kind)]
-                   #(str "(store " % " " r " " (:term (fresh! ctx [:contents kind] {:loop node :name seen})) ")"))
-        (update-in [:store (length-name kind)]
-                   #(str "(store " % " " r " " (:term (fresh! ctx :int {:loop node :name seen})) ")")))
+    (let [origin {:loop node :name seen :invariant? invariant? :at at}]
+      (-> st
+          (update-in [:store (elems-name kind)]
+                     #(str "(store " % " " r " " (:term (fresh! ctx [:contents kind] origin)) ")"))
+          (update-in [:store (length-name kind)]
+                     #(str "(store " % " " r " " (:term (fresh! ctx :int (assoc origin :name (str seen ".length")))) ")"))))
     st))
 
 (defn- loop-statement
@@ -1147,7 +1148,7 @@
         invariant? (boolean (seq invariant))
         ;; A pass, from any state where a pass can start.
         start (cond->> (havoc ctx st0 names node invariant? :pass)
-                position (with-seen-forgotten ctx node position))
+                position (with-seen-forgotten ctx node position invariant? :pass))
         _ (when position (across-facts! ctx start position))
         _ (assume-invariant! ctx start invariant)
         until-start (until-in start :check)
@@ -1173,7 +1174,7 @@
                               :variant? (some? variant)})
     ;; After the loop: the invariant holds, and so does `until`.
     (let [after (cond->> (havoc ctx st0 names node invariant? :after)
-                  position (with-seen-forgotten ctx node position))]
+                  position (with-seen-forgotten ctx node position invariant? :after))]
       (when position (across-facts! ctx after position))
       (assume-invariant! ctx after invariant)
       (assume! ctx (:path after) (:term (until-in after :assume)))

@@ -449,11 +449,22 @@ function positives(xs: Array[Integer]): Integer
 ```
 
 ```text
-OUTPUT
+$ nex verify --all positives.nex
+...
+  positives, line 1
+    line 5    not_more: result <= seen.length, when the loop starts
+              proved by Z3
+    line 8    `result + 1` fits in an Integer
+              proved by Z3
+    line 5    not_more: result <= seen.length, after each pass
+              proved by Z3
+    line 12   at_most: result <= xs.length
+              proved by Z3
 ```
 
 After the loop, `seen` is the whole collection, so `at_most` follows from
-`not_more`. `seen` can be used only in the invariant, and is not built
+`not_more`, and `result + 1` cannot overflow, since `result` is at most
+the number of elements seen. `seen` can be used only in the invariant, and is not built
 with `--skip-contracts`.
 
 This holds only when the body changes no array and does not call
