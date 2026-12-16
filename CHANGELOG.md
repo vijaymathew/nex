@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **`nex verify` proves routines with objects.** A method of one of the
+  program's own classes is proved, and so is a routine that takes,
+  returns or makes such objects. Fields are known as they are assigned and
+  read, of `this` and of any other object, and so is `old` of one; `==`,
+  `!=`, `= nil` and a class's constants are followed. A method's call is
+  judged by its contract, its precondition only where no redefinition may
+  run in its place, and a query that changes nothing and is not redefined
+  is followed into its body. A call that may change something forgets
+  every field. In the examples, 779 routines have something to prove
+  instead of 549, and 197 are proved instead of 148.
+- **Fixed: `nex verify` assumed a redefined method's own `require` where
+  its body starts.** Nex checks there the `require` of each declaration,
+  OR-ed, so a redefinition may run where only an ancestor's holds. That is
+  what is assumed now.
+
 - **`nex verify` follows conversions.** In routine bodies and contracts:
   an `Integer`'s `to_string`, `to_integer`, `abs`, `min` and `max`; a
   `String`'s `to_string`, `to_integer` and `trim`; a `Char`'s `to_string`

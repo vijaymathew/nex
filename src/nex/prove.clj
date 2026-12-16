@@ -85,6 +85,25 @@
   [sort]
   (when (and (vector? sort) (= :array (first sort))) (second sort)))
 
+(defn- ref-class
+  "C, when SORT is [:ref C], an object of the program's class C, or [:ref
+   C :nil], one that may be nil (`?C`)."
+  [sort]
+  (when (and (vector? sort) (= :ref (first sort))) (second sort)))
+
+(defn- compatible?
+  "Whether a value of sort SORT can be held where KIND is: of that sort, or
+   an object, or nil, where an object is. (The type checker has checked the
+   classes.)"
+  [kind sort]
+  (or (= kind sort)
+      (and (ref-class kind) (or (ref-class sort) (= :nil sort)))))
+
+(def ^:dynamic ^:private *field-kinds*
+  "While a routine's obligations are made, {heap name kind} of the fields
+   followed in it."
+  {})
+
 (defn- sort-name
   "SORT as Z3's: an array is a reference, an Int; what the arrays of
    element kind k hold, [:elems k], maps each to its contents, [:contents
@@ -92,20 +111,25 @@
   [sort]
   (if (vector? sort)
     (case (first sort)
-      :array "Int"
+      (:array :ref) "Int"
       :contents (str "(Array Int " (sort-name (second sort)) ")")
-      :elems (str "(Array Int (Array Int " (sort-name (second sort)) "))"))
-    ({:int "Int" :bool "Bool" :str "String" :char "String" :lengths "(Array Int Int)"} sort)))
+      :elems (str "(Array Int (Array Int " (sort-name (second sort)) "))")
+      :field (str "(Array Int " (sort-name (second sort)) ")"))
+    ({:int "Int" :bool "Bool" :str "String" :char "String" :lengths "(Array Int Int)" :nil "Int"} sort)))
 
 (defn- value-facts
   "What holds of every value TERM of kind KIND: an Integer fits in 64 bits,
    a String in Java's limit, a Char is one character."
   [kind term]
-  (case kind
-    :int [(str "(int64 " term ")")]
-    :str [(smt/string-length-limit term)]
-    :char [(str "(= (str.len " term ") 1)")]
-    []))
+  (cond
+    ;; an attached object is never nil: the type checker sees to it that a
+    ;; field of one is set before it is read
+    (and (ref-class kind) (= 2 (count kind))) [(str "(not (= " term " 0))")]
+    :else (case kind
+            :int [(str "(int64 " term ")")]
+            :str [(smt/string-length-limit term)]
+            :char [(str "(= (str.len " term ") 1)")]
+            [])))
 
 (defn- conj-all [parts]
   (let [parts (remove #(or (nil? %) (= "true" %)) parts)]
@@ -266,8 +290,26 @@
   [name]
   (and (string? name) (str/starts-with? name "#")))
 
+(defn- field-heap-name
+  "The heap variable of the field F declared in class C: a map from each
+   object to its value of F."
+  [c f]
+  (str "#field:" c "." f))
+
+(defn- field-heap-name? [name]
+  (str/starts-with? name "#field:"))
+
+(defn field-name
+  "The field whose heap variable is NAME, as `C.f`: nil when NAME is no
+   field's."
+  [name]
+  (when (and (string? name) (field-heap-name? name)) (subs name 7)))
+
 (defn- heap-sort [name]
-  (if (str/starts-with? name "#elems:") [:elems (keyword (subs name 7))] :lengths))
+  (cond
+    (str/starts-with? name "#elems:") [:elems (keyword (subs name 7))]
+    (field-heap-name? name) [:field (get *field-kinds* name)]
+    :else :lengths))
 
 (defn- heap-of
   "The heap variables of state ST, {name term}."
@@ -291,6 +333,16 @@
 
 (declare writes?)
 
+(defn- assigns-field?
+  "Whether NODES may assign a field of an object: `o.f := v`, or `f := v`
+   where f is the name of a field of a class of the program."
+  [ctx nodes]
+  (let [fields (into #{} (mapcat (comp keys :fields val)) (:classes ctx))]
+    (boolean (some (fn [n] (and (map? n)
+                                (or (= :member-assign (:type n))
+                                    (and (= :assign (:type n)) (contains? fields (:target n))))))
+                   (tree-seq coll? seq nodes)))))
+
 (defn- changes?
   "Whether the call or `create` NODE may change something, an array
    among them. What a `fn` literal does is the routine's it is written in,
@@ -299,15 +351,16 @@
   [ctx node]
   (or ((or (:changes? ctx) (constantly true)) node)
       (boolean (some #(and (map? %) (= :anonymous-function (:type %))
-                           (writes? ctx (dissoc % :type) false))
+                           (or (writes? ctx (dissoc % :type) false)
+                               (assigns-field? ctx (dissoc % :type))))
                      (:args node)))))
 
 (defn- fresh-heap!
-  "Forget what every array holds and how long it is: NODE may have changed
-   them."
+  "Forget what every array holds and how long it is, and every field of
+   every object: NODE may have changed them."
   [ctx node]
   (doseq [n (keys @(:heap ctx))]
-    (swap! (:heap ctx) assoc n (:term (fresh! ctx (heap-sort n) {:changed node})))))
+    (swap! (:heap ctx) assoc n (:term (fresh! ctx (heap-sort n) {:changed node :name n})))))
 
 (defn- followed?
   "Whether arrays of element kind K are followed in this routine."
@@ -380,6 +433,96 @@
       (assume! ctx "true" (str "(not (= " r " " o "))")))
     (write! ctx k r contents len)
     {:sort [:array k] :term r}))
+
+(defn- known-object!
+  "Note R, a term of sort SORT, as an object that exists: a new one is not
+   it."
+  [ctx sort r]
+  (when (ref-class sort)
+    (swap! (:objects ctx) conj r)))
+
+(defn- new-object!
+  "A new object of class C: not nil, and none of those that exist."
+  [ctx c]
+  (let [r (:term (fresh! ctx [:ref c] nil))]
+    (doseq [o @(:objects ctx)]
+      (assume! ctx "true" (str "(not (= " r " " o "))")))
+    (known-object! ctx [:ref c] r)
+    {:sort [:ref c] :term r}))
+
+(defn- class-chain
+  "The class C and each class it inherits from, C first."
+  [ctx c]
+  (loop [todo [c] seen []]
+    (if-let [x (first todo)]
+      (if (some #{x} seen)
+        (recur (rest todo) seen)
+        (recur (concat (rest todo) (get-in (:classes ctx) [x :parents])) (conj seen x)))
+      seen)))
+
+(defn- field-of
+  "[heap name, kind] of the field F of an object of class C, when it is one
+   followed in this routine."
+  [ctx c f]
+  (some (fn [d]
+          (when (contains? (get-in (:classes ctx) [d :fields]) f)
+            (let [n (field-heap-name d f)]
+              (when (contains? @(:heap ctx) n) [n (get *field-kinds* n)]))))
+        (class-chain ctx c)))
+
+(defn- declared-field?
+  "Whether F is a field of class C, followed or not."
+  [ctx c f]
+  (some #(contains? (get-in (:classes ctx) [% :fields]) f) (class-chain ctx c)))
+
+(defn- read-field
+  "The field whose heap variable is N, of kind K, of the object R, as NODE
+   reads it where GUARD holds."
+  [ctx n k r node guard]
+  (let [t (if (:chaotic ctx)
+            (:term (fresh! ctx k {:opaque node}))
+            (str "(select " (get @(:heap ctx) n) " " r ")"))]
+    (doseq [f (value-facts k t)] (assume! ctx guard f))
+    (when-let [ek (array-kind k)]
+      (swap! (:refs ctx) update ek (fnil conj []) t))
+    (known-object! ctx k t)
+    {:sort k :term t}))
+
+(defn- write-field!
+  "The object R's field whose heap variable is N now holds V."
+  [ctx n r v]
+  (when-not (:chaotic ctx)
+    (swap! (:heap ctx) update n #(str "(store " % " " r " " v ")"))))
+
+(defn- class-routine
+  "The routine named M that an object of class C has, from the nearest
+   class that declares it: from the routines of KIND (:method or
+   :constructor) of the program, (:routines ctx)."
+  [ctx kind c m]
+  (some #(get-in (:routines ctx) [kind % m]) (class-chain ctx c)))
+
+(defn- redeclared-as-field?
+  "Whether a class of the program that inherits from C redeclares its
+   query M as a field, whose reads check no postcondition."
+  [ctx c m]
+  (some (fn [[d info]]
+          (and (not= d c) (contains? (:fields info) m)
+               (some #{c} (class-chain ctx d))))
+        (:classes ctx)))
+
+(defn- own-routine?
+  "Whether an object of class C has a routine named M, deferred or not."
+  [ctx c m]
+  (some #(contains? (get-in (:classes ctx) [% :routines]) m) (class-chain ctx c)))
+
+(defn- redefined?
+  "Whether a class of the program other than C, that inherits from it,
+   redefines its routine M."
+  [ctx c m]
+  (some (fn [[d info]]
+          (and (not= d c) (contains? (:routines info) m)
+               (some #{c} (class-chain ctx d))))
+        (:classes ctx)))
 
 (defn- empty-contents [k]
   (str "((as const (Array Int " (sort-name k) ")) " (default-value k) ")"))
@@ -492,17 +635,25 @@
 (defn- call-contract
   "Assume, where GUARD holds and the call NODE of ROUTINE with argument
    terms ARGS runs, its precondition and postcondition, its result being
-   RESULT (a term, or nil). The precondition is of the arrays as they are
-   before the call; the postcondition, of them after it, which are unknown
-   when CHANGES?. A contract that may itself change an array is not used."
-  [ctx node routine args result guard changes?]
-  (let [store (into {} (map (fn [p a] [(:name p) (:term a)]) (:params routine) args))
-        sorts (into {} (map (fn [p a] [(:name p) (:sort a)]) (:params routine) args))
+   RESULT (a term, or nil). The precondition is of the arrays and objects
+   as they are before the call; the postcondition, of them after it, which
+   are unknown when CHANGES?. A contract that may itself change something
+   is not used. For a routine of a class, ON is {:this term :class c}, the
+   object it is called on, and :require? whether its precondition held
+   where the call ran: not so where a redefinition may have run in its
+   place, whose precondition may be weaker."
+  ([ctx node routine args result guard changes?]
+   (call-contract ctx node routine args result guard changes? {:require? true}))
+  ([ctx node routine args result guard changes? on]
+  (let [store (cond-> (into {} (map (fn [p a] [(:name p) (:term a)]) (:params routine) args))
+                (:this on) (assoc "this" (:this on)))
+        sorts (cond-> (into {} (map (fn [p a] [(:name p) (:sort a)]) (:params routine) args))
+                (:this on) (assoc "this" [:ref (:class on)]))
         st {:store (cond-> store result (assoc "result" (:term result)))
             :sorts (cond-> sorts result (assoc "result" (:sort result)))
             :path guard
             :old (merge store @(:heap ctx))}
-        sub-ctx (assoc ctx :contracts {})
+        sub-ctx (assoc ctx :contracts {} :class (:class on) :locals {})
         assume-all! (fn [clauses]
                       (when-not (writes? ctx (map :condition clauses) false)
                         (doseq [{:keys [condition]} clauses
@@ -511,30 +662,51 @@
                             ;; A clause with a part nothing is known of says nothing.
                             (when (and (= :bool (:sort e)) (not (:opaque e)))
                               (assume! ctx guard (:term e)))))))]
-    (assume-all! (:require routine))
+    (when (:require? on) (assume-all! (:require routine)))
     (when (or changes? (writes? ctx (map :condition (concat (:require routine) (:ensure routine))) false))
       (fresh-heap! ctx node))
-    (assume-all! (:ensure routine))))
+    (assume-all! (:ensure routine)))))
 
 (defn- fits?
   "Whether ARGS, translated, are of the kinds of ROUTINE's parameters."
   [routine args]
   (and routine
        (= (count args) (count (:params routine)))
-       (every? (fn [[p a]] (and (:sort a) (= (:kind p) (:sort a))))
+       (every? (fn [[p a]] (and (:sort a) (compatible? (:kind p) (:sort a))))
                (map vector (:params routine) args))))
 
 (defn- finish-call
   "The call NODE, its arguments translated to ARGS, run: judged by ROUTINE's
-   contract when it has one that fits them."
-  [ctx node routine args guard]
+   contract when it has one that fits them. ON, for a routine of a class:
+   see call-contract."
+  ([ctx node routine args guard] (finish-call ctx node routine args guard {:require? true}))
+  ([ctx node routine args guard on]
   (let [changes? (changes? ctx node)]
     (if (fits? routine args)
       (let [result (when-let [k (:result routine)] (fresh! ctx k {:call (:name routine)}))]
-        (call-contract ctx node routine args result guard changes?)
+        (when result (known-object! ctx (:sort result) (:term result)))
+        (call-contract ctx node routine args result guard changes? on)
         (or result {:sort :void :term "true"}))
       (do (when changes? (fresh-heap! ctx node))
-          {:opaque node}))))
+          {:opaque node})))))
+
+(declare inlined)
+
+(defn- method-call
+  "The call NODE of the routine M of the object THIS, of class C, its
+   arguments translated to ARGS: judged by the contract of the routine an
+   object of class C has. A redefinition may run in its place: its
+   postcondition holds too, but its precondition may be weaker, so the
+   precondition is assumed only when no class redefines the routine, and
+   the routine itself is no redefinition. A query a subclass redeclares as
+   a field is judged by nothing: a field's read checks no postcondition."
+  [ctx node c this m args guard]
+  (let [routine (when-not (redeclared-as-field? ctx c m) (class-routine ctx :method c m))
+        ;; the class that declares it, whose code it is
+        on {:this this :class (or (:class routine) c)
+            :require? (and (:require-holds? routine) (not (redefined? ctx c m)))}]
+    (or (inlined ctx node routine args guard on)
+        (finish-call ctx node routine args guard on))))
 
 (declare statements captured-names assigned-names)
 
@@ -550,28 +722,40 @@
    are its own proof's: here they are only assumed, as is its contract.
    nil when it cannot be looked inside: it is not pure, it is being looked
    inside already (it calls itself, and so is followed one level down), it
-   is too deep, or its arguments do not fit."
-  [ctx node routine args guard]
+   is too deep, or its arguments do not fit. With ON ({:this :class
+   :require?}, see call-contract), ROUTINE is a query of an object's, not
+   redefined by any class, and the call is one that changes nothing: its
+   body may read fields, which are part of the state."
+  ([ctx node routine args guard] (inlined ctx node routine args guard nil))
+  ([ctx node routine args guard on]
   (let [stack (or (:inlining ctx) #{})
+        key (if on [(:class routine) (:name routine)] (:name routine))
         k (:result routine)
         ek (array-kind k)]
     (when (and routine (:result routine) (seq (:body routine)) (empty? (:rescue routine))
-               ((or (:pure? ctx) (constantly false)) (:name routine))
-               (not (contains? stack (:name routine)))
+               (if on
+                 (:require? on)
+                 ((or (:pure? ctx) (constantly false)) (:name routine)))
+               (not (contains? stack key))
                (< (count stack) inline-depth)
                (fits? routine args)
                (or (nil? ek) (followed? ctx ek))
                (not (changes? ctx node)))
       (let [heap @(:heap ctx)
             names (map :name (:params routine))
-            result (if ek (:term (allocate! ctx ek "0" (empty-contents ek))) (default-value k))
-            store (merge @(:heap ctx) (zipmap names (map :term args)) {"result" result})
+            result (cond ek (:term (allocate! ctx ek "0" (empty-contents ek)))
+                         (ref-class k) "0"
+                         :else (default-value k))
+            store (cond-> (merge @(:heap ctx) (zipmap names (map :term args)) {"result" result})
+                    on (assoc "this" (:this on)))
             sub {:store store
-                 :sorts (merge (into {} (map (fn [n] [n (heap-sort n)]) (keys heap)))
-                               (zipmap names (map :sort args)) {"result" k})
+                 :sorts (cond-> (merge (into {} (map (fn [n] [n (heap-sort n)]) (keys heap)))
+                                       (zipmap names (map :sort args)) {"result" k})
+                          on (assoc "this" [:ref (:class on)]))
                  :path guard
                  :old store}
-            sub-ctx (assoc ctx :inlining (conj stack (:name routine))
+            sub-ctx (assoc ctx :inlining (conj stack key)
+                           :class (:class on)
                            :locals (:locals routine)
                            :captured (captured-names [(:body routine)])
                            :obligations (atom []) :unfollowed (atom []) :loops (atom []))
@@ -580,12 +764,28 @@
         (reset! (:heap ctx) (heap-of end))
         ;; where the call runs, it returned: else it raised
         (assume! ctx guard (:path end))
-        (call-contract ctx node routine args v guard false)
-        v))))
+        (if on
+          (call-contract ctx node routine args v guard false on)
+          (call-contract ctx node routine args v guard false))
+        v)))))
+
+(declare this-of call* constant-value)
 
 (defn- call
   "NODE, a call with no target: of a free function, judged by its contract,
-   or, for a pure one, by what its body does."
+   or, for a pure one, by what its body does; or, in a routine of a class,
+   of a routine of `this`."
+  [ctx st node guard mode]
+  (if-let [this (and (nil? (:target node))
+                     (not (contains? (:locals ctx) (:method node)))
+                     (:class ctx) (own-routine? ctx (:class ctx) (:method node))
+                     (this-of st))]
+    ;; a routine of the class is called, not a free function of that name
+    (let [args (mapv #(expression ctx st % guard mode) (:args node))]
+      (apply with-opaque (method-call ctx node (:class ctx) (:term this) (:method node) args guard) args))
+    (call* ctx st node guard mode)))
+
+(defn- call*
   [ctx st node guard mode]
   (let [routine (and (nil? (:target node)) (get (:contracts ctx) (:method node)))
         args (vec (map-indexed
@@ -784,7 +984,77 @@
                                   (str "(exists ((" q " Int)) (and " (within q) " " body "))"))}
               s)))))))
 
+(defn- this-of
+  "`this`, translated, in state ST, when it is followed."
+  [st]
+  (when-let [t (get-in st [:store "this"])]
+    {:sort (get-in st [:sorts "this"]) :term t}))
+
+(defn- object-feature
+  "NODE, a call of the feature M of the object O (translated), of class C,
+   with ARGS translated: a field read, or a call of one of its routines."
+  [ctx node c o as guard]
+  (let [m (:method node)
+        v (when (empty? as) (constant-value ctx c m))]
+    (cond
+      (map? v) (apply with-opaque (expression ctx {:store {} :sorts {}} v guard :check) o as)
+      (= :other v) {:opaque node}
+      :else
+    (if-let [[n k] (and (empty? as) (not (:has-parens node)) (field-of ctx c m))]
+      (with-opaque (read-field ctx n k (:term o) node guard) o)
+      (if (and (empty? as) (declared-field? ctx c m))
+        ;; a field not followed
+        {:opaque node}
+        (if (own-routine? ctx c m)
+          (apply with-opaque (method-call ctx node c (:term o) m as guard) o as)
+          (do (when (changes? ctx node) (fresh-heap! ctx node))
+              {:opaque node})))))))
+
+(defn- own-feature
+  "The bare name NAME, NODE, that is no variable, in a routine of a class:
+   a field of `this`, one of its constants, or a call of one of its
+   routines with no arguments. nil when it is none of these."
+  [ctx st node name guard mode]
+  (when-let [c (and (not (contains? (:locals ctx) name)) (:class ctx))]
+    (let [this (this-of st)]
+      (cond
+        (and this (field-of ctx c name))
+        (let [[n k] (field-of ctx c name)] (read-field ctx n k (:term this) node guard))
+        (declared-field? ctx c name) {:opaque node}
+        (constant-value ctx c name)
+        (let [v (constant-value ctx c name)]
+          (if (map? v) (expression ctx st v guard mode) {:opaque node}))
+        (and this (own-routine? ctx c name))
+        (method-call ctx node c (:term this) name [] guard)))))
+
+(declare call-with-target*)
+
+(defn- constant-value
+  "The value node of the constant N of class C or one it inherits from, when
+   it is a literal; :other when C has such a constant of another value; nil
+   when C has none."
+  [ctx c n]
+  (when-let [d (some #(when (contains? (get-in (:classes ctx) [% :constants]) n) %) (class-chain ctx c))]
+    (let [v (get-in (:classes ctx) [d :constants n])]
+      (if (#{:integer :boolean :string :char} (:type v)) v :other))))
+
 (defn- call-with-target
+  "NODE, a call with a target: of a constant of a class, `Account.LIMIT`,
+   its value; or else call-with-target*."
+  [ctx st node guard mode]
+  (let [t (:target node)
+        cname (cond (string? t) t
+                    (= :identifier (:type t)) (:name t))
+        v (and cname (empty? (:args node))
+               (not (contains? (:store st) cname)) (not (contains? (:locals ctx) cname))
+               (contains? (:classes ctx) cname)
+               (constant-value ctx cname (:method node)))]
+    (cond
+      (map? v) (expression ctx st v guard mode)
+      (= :other v) {:opaque node}
+      :else (call-with-target* ctx st node guard mode))))
+
+(defn- call-with-target*
   "NODE, a call with a target. The compiled code runs a call's target
    before its arguments, the interpreter after them. So what the target's
    own checks showed is not assumed while the arguments are translated;
@@ -824,7 +1094,9 @@
           (#{:int :bool :char} (:sort s))
           (value-feature ctx node s as guard mode)
           (and k (followed? ctx k))
-          (array-feature ctx node s k as guard mode))
+          (array-feature ctx node s k as guard mode)
+          (ref-class (:sort s))
+          (object-feature ctx node (ref-class (:sort s)) s as guard))
         (finish-call ctx node nil as guard))))
 
 (defn- binary
@@ -850,10 +1122,22 @@
         {:opaque (or (:opaque l) (:opaque r) node)}
         (case operator
           ("=" "/=")
-          ;; arrays are equal when what they hold is
-          (when (and (= ls rs) (not (array-kind ls)))
+          (cond
+            ;; an object is never equal to nil, whatever its `equals` says;
+            ;; two objects are equal when their `equals` says, which is not
+            ;; followed
+            (and (some #{:nil} [ls rs]) (every? #(or (= :nil %) (ref-class %)) [ls rs]))
+            (let [eq (str "(= " lt " " rt ")")]
+              {:sort :bool :term (if (= "=" operator) eq (negate eq))})
+            ;; arrays are equal when what they hold is
+            (and (= ls rs) (not (array-kind ls)) (not (ref-class ls)))
             (let [eq (str "(= " lt " " rt ")")]
               {:sort :bool :term (if (= "=" operator) eq (negate eq))}))
+          ("==" "!=")
+          ;; the same object
+          (when (every? #(or (= :nil %) (ref-class %)) [ls rs])
+            (let [eq (str "(= " lt " " rt ")")]
+              {:sort :bool :term (if (= "==" operator) eq (negate eq))}))
           ("<" "<=" ">" ">=")
           (cond
             (= :int ls rs)
@@ -912,13 +1196,16 @@
              (swap! (:heap ctx) merge (heap-of old-st))
              (try (expression ctx old-st (:expr node) guard mode)
                   (finally (reset! (:heap ctx) saved))))
+      :this (or (this-of st) {:opaque node})
+      :nil {:sort :nil :term "0"}
       (:identifier :call)
       (if-let [name (ranges/bound-name node)]
         (if-let [term (get (:store st) name)]
           (if (contains? (:captured ctx) name)
             (fresh! ctx (get (:sorts st) name) {:captured name})
             {:sort (get (:sorts st) name) :term term})
-          (if (= :call (:type node)) (call ctx st node guard mode) {:opaque node}))
+          (or (own-feature ctx st node name guard mode)
+              (if (= :call (:type node)) (call ctx st node guard mode) {:opaque node})))
         (cond
           (and (= :call (:type node)) (:target node)) (call-with-target ctx st node guard mode)
           (= :call (:type node)) (call ctx st node guard mode)
@@ -934,8 +1221,17 @@
                       (apply with-opaque
                              (allocate! ctx k (:term n) (str "((as const (Array Int " (sort-name k) ")) " (:term v) ")"))
                              as))
-                  (do (when (changes? ctx node) (fresh-heap! ctx node))
-                      {:opaque node})))
+                  (if-let [c (and (get-in (:classes ctx) [(:class-name node) :followed?]) (:class-name node))]
+                    ;; a new object, as its constructor's contract says
+                    (let [routine (get-in (:routines ctx) [:constructor c (:constructor node)])
+                          o (new-object! ctx c)]
+                      (if (fits? routine as)
+                        (call-contract ctx node routine as nil guard (changes? ctx node)
+                                       {:this (:term o) :class c :require? true})
+                        (when (changes? ctx node) (fresh-heap! ctx node)))
+                      (apply with-opaque o as))
+                    (do (when (changes? ctx node) (fresh-heap! ctx node))
+                        {:opaque node}))))
       :unary (case (:operator node)
                "not" (let [e (bool-or-fresh ctx st (:expr node) guard mode)]
                        (with-opaque {:sort :bool :term (negate (:term e))} e))
@@ -1059,12 +1355,30 @@
                   (block ctx else-st (:else node)))]
     (merge-states ctx then-st else-st)))
 
+(defn- assigned-fields
+  "The names of the fields STMTS may assign, at any depth: of `this`, or
+   of another object. (A name assigned may be a local variable's: that
+   errs towards forgetting.)"
+  [stmts]
+  (set (keep (fn [n] (when (map? n)
+                       (case (:type n)
+                         :member-assign (:field n)
+                         :assign (when (string? (:target n)) (:target n))
+                         nil)))
+             (tree-seq coll? seq stmts))))
+
 (defn- changed-names
-  "The variables of ST that STMTS may change: those they assign, and what
-   the arrays hold when they may change it."
+  "The variables of ST that STMTS may change: those they assign, the
+   fields they assign, and what every array and object holds when they may
+   change it."
   [ctx st stmts]
-  (cond-> (filterv #(contains? (:store st) %) (sort (assigned-names stmts)))
-    (writes? ctx stmts true) (into (sort (keys (heap-of st))))))
+  (let [fields (assigned-fields stmts)]
+    (cond-> (filterv #(contains? (:store st) %) (sort (assigned-names stmts)))
+      true (into (sort (filter #(and (field-heap-name? %)
+                                     (contains? fields (subs % (inc (str/last-index-of % ".")))))
+                               (keys (heap-of st)))))
+      (writes? ctx stmts true) (into (sort (keys (heap-of st))))
+      true (-> distinct vec))))
 
 (defn- unfollowed
   "ST after STMT, a statement not followed: each variable it may change is
@@ -1269,6 +1583,37 @@
     (array-literal ctx st node (:path st) mode (array-kind kind))
     (expression ctx st node (:path st) mode)))
 
+(defn- field-assignment
+  "ST after the field of the object O (translated) whose heap variable is
+   N, of kind K, is given the value of NODE."
+  [ctx st n k o node]
+  (let [[e st] (with-heap ctx st #(value-of ctx st node k :check))
+        v (if (and (compatible? k (:sort e)) (:term e) (not (:opaque e)))
+            (:term e)
+            (:term (fresh! ctx k {:opaque (or (:opaque e) node)})))]
+    (second (with-heap ctx st #(write-field! ctx n (:term o) v)))))
+
+(defn- forget-field
+  "ST with the field F of every class unknown: some object's may have
+   changed, at STMT."
+  [ctx st f stmt]
+  (reduce (fn [st n]
+            (if (and (field-heap-name? n) (str/ends-with? n (str "." f)))
+              (assoc-in st [:store n] (:term (fresh! ctx (heap-sort n) {:changed stmt :name n})))
+              st))
+          st (keys (heap-of st))))
+
+(defn- member-assignment
+  "ST after STMT, `o.f := v`: o's field f is given v. The target runs
+   first. When o is not followed, the field f of every object is forgotten."
+  [ctx st {:keys [object field value] :as stmt}]
+  (let [[o st] (with-heap ctx st #(expression ctx st object (:path st) :check))
+        c (ref-class (:sort o))]
+    (if-let [[n k] (and c (not (:opaque o)) (field-of ctx c field))]
+      (field-assignment ctx st n k o value)
+      (let [[_ st] (with-heap ctx st #(expression ctx st value (:path st) :check))]
+        (forget-field ctx st field stmt)))))
+
 (declare statement*)
 
 (defn- statement
@@ -1300,15 +1645,22 @@
                    [e st] (with-heap ctx st #(value-of ctx st (:value stmt) kind :check))]
                (set-var ctx st (:name stmt) kind e)))
       :assign (if (string? (:target stmt))
+                (if-let [[fname k] (and (not (contains? (:store st) (:target stmt)))
+                                        (not (contains? (:locals ctx) (:target stmt)))
+                                        (:class ctx) (this-of st)
+                                        (field-of ctx (:class ctx) (:target stmt)))]
+                  ;; a field of `this`
+                  (field-assignment ctx st fname k (this-of st) (:value stmt))
                 (let [n (:target stmt)
                       kind (when (contains? (:store st) n) (get-in st [:sorts n]))
                       ;; `repeat`'s count goes up by 1 only while it is below
                       ;; an Integer, so that cannot overflow.
                       [e st] (with-heap ctx st #(value-of ctx st (:value stmt) kind
                                                           (if (synthetic? n) :assume :check)))]
-                  (set-var ctx st n kind e))
-                ;; a field or an element: not followed
+                  (set-var ctx st n kind e)))
+                ;; an element: not followed
                 (second (with-heap ctx st #(expression ctx st (:value stmt) (:path st) :check))))
+      :member-assign (member-assignment ctx st stmt)
       :if (if-statement ctx st stmt)
       :raise (-> (second (with-heap ctx st #(expression ctx st (:value stmt) (:path st) :check)))
                  (assoc :path "false"))
@@ -1338,11 +1690,70 @@
 
 (defn in-scope?
   "Whether ROUTINE (nex.typechecker/record-routine!) can be proved here: each
-   parameter, and its result, of a type followed, and no rescue."
-  [{:keys [params rescue entry?]}]
+   parameter, and its result, of a type followed, and no rescue; and not a
+   constructor."
+  [{:keys [params rescue entry? kind]}]
   (and entry?
+       (not= :constructor kind)
        (every? :kind params)
        (empty? rescue)))
+
+(declare obligations*)
+
+(defn- object-values
+  "For the objects of OBJS ([[name kind]], parameters and `this`), as they
+   are where the routine starts: {:names [...] :defines [...]}, Z3's
+   values to show for them: whether one is nil, whether two are the same
+   object, and the value of each field followed of a value type, `a.f`,
+   or `f` for `this`'s when no parameter of NAMES is named f."
+  [ctx objs names]
+  (let [parts (concat
+               (for [[o k] objs :when (= 3 (count k))
+                     :let [n (str o " = nil")]]
+                 [n (str "(define-fun " (smt/symbol-for n) " () Bool (= " (smt/symbol-for o) " 0))")])
+               (for [[[a _] [b _]] (for [[i x] (map-indexed vector objs) y (drop (inc i) objs)] [x y])
+                     :let [n (str a " == " b)]]
+                 [n (str "(define-fun " (smt/symbol-for n) " () Bool (= " (smt/symbol-for a) " "
+                         (smt/symbol-for b) "))")])
+               (for [[o k] objs
+                     c (class-chain ctx (ref-class k))
+                     [f fk] (get-in (:classes ctx) [c :fields])
+                     :let [hn (field-heap-name c f)]
+                     :when (and (#{:int :bool :str :char} fk) (contains? *field-kinds* hn))
+                     :let [n (if (and (= "this" o) (not (contains? names f))) f (str o "." f))]]
+                 [n (str "(define-fun " (smt/symbol-for n) " () " (sort-name fk) " (select "
+                         (smt/symbol-for hn) " " (smt/symbol-for o) "))")]))]
+    {:names (mapv first parts) :defines (mapv second parts)}))
+
+(defn- mentioned
+  "Every name NODES read or assign, or call."
+  [nodes]
+  (set (keep (fn [n] (when (map? n)
+                       (case (:type n)
+                         :identifier (:name n)
+                         :call (:method n)
+                         :member-assign (:field n)
+                         :assign (when (string? (:target n)) (:target n))
+                         nil)))
+             (tree-seq coll? seq nodes))))
+
+(defn- followed-fields
+  "{heap name kind} of the fields ROUTINE may read or assign, of the
+   program's CLASSES: each field followed whose name it names, or a
+   routine it calls (by name, from BY-NAME, {name [routine]}) does, in its
+   contract or body."
+  [routine classes by-name]
+  (let [parts (fn [r] [(:require r) (:ensure r) (:body r) (:rescue r)])
+        names (loop [todo (mentioned (parts routine)) seen #{}]
+                (if-let [n (first todo)]
+                  (if (contains? seen n)
+                    (recur (disj todo n) seen)
+                    (recur (into (disj todo n) (mentioned (map parts (get by-name n)))) (conj seen n)))
+                  seen))]
+    (into {} (for [[c {:keys [fields]}] classes
+                   [f k] fields
+                   :when (and k (contains? names f))]
+               [(field-heap-name c f) k]))))
 
 (defn- contract-writes?
   "Whether a clause of ROUTINE's contract, or of a loop's in its body, may
@@ -1368,11 +1779,24 @@
    body."
   ([routine contracts] (obligations routine contracts {}))
   ([routine contracts opts]
+  (let [classes (or (:classes routine) {})
+        fields (followed-fields routine classes (or (:by-name opts) {}))]
+    (binding [*field-kinds* fields]
+      (obligations* routine contracts opts classes fields)))))
+
+(defn- obligations*
+  [routine contracts opts classes fields]
   (let [params (:params routine)
-        kinds (set (keep array-kind (concat (map :kind params) [(:result routine)] (vals (:locals routine)))))
-        heap0 (into {} (for [k (sort kinds) n [(elems-name k) (length-name k)]] [n (smt/symbol-for n)]))
+        kinds (set (keep array-kind (concat (map :kind params) [(:result routine)] (vals (:locals routine))
+                                            (vals fields))))
+        heap0 (merge (into {} (for [k (sort kinds) n [(elems-name k) (length-name k)]] [n (smt/symbol-for n)]))
+                     (into {} (for [n (keys fields)] [n (smt/symbol-for n)])))
+        this-class (when (and (= :method (:kind routine)) (get-in classes [(:class routine) :followed?]))
+                     (:class routine))
         ctx {:decls (atom {}) :assumes (atom []) :obligations (atom []) :unfollowed (atom [])
              :loops (atom []) :fresh (atom 0) :origins (atom {}) :contracts contracts
+             :classes classes :class this-class :routines (or (:routines opts) {})
+             :objects (atom [])
              :made (atom {})
              :line (atom (:line routine)) :phase (atom nil)
              :locals (:locals routine)
@@ -1381,24 +1805,36 @@
              :captured (captured-names [(:body routine) (:require routine) (:ensure routine)])}
         ;; A contract that changes an array: what any holds is known nowhere.
         ctx (assoc ctx :chaotic (boolean (or (:chaotic? opts) (contract-writes? ctx routine))))
-        entry (merge (into {} (map (fn [p] [(:name p) (smt/symbol-for (:name p))]) params)) heap0)
+        entry (cond-> (merge (into {} (map (fn [p] [(:name p) (smt/symbol-for (:name p))]) params)) heap0)
+                this-class (assoc "this" (smt/symbol-for "this")))
         _ (doseq [p params] (swap! (:decls ctx) assoc (:name p) (:kind p)))
+        _ (when this-class
+            (swap! (:decls ctx) assoc "this" [:ref this-class])
+            (known-object! ctx [:ref this-class] (smt/symbol-for "this")))
+        _ (doseq [p params] (known-object! ctx (:kind p) (smt/symbol-for (:name p))))
         _ (doseq [[n _] heap0] (swap! (:decls ctx) assoc n (heap-sort n)))
         _ (doseq [p params :when (array-kind (:kind p))]
             (swap! (:refs ctx) update (array-kind (:kind p)) (fnil conj []) (smt/symbol-for (:name p))))
         ;; `result` starts as its type's default: an array, a new empty one
         result (when-let [k (:result routine)]
-                 (if-let [ek (array-kind k)]
-                   (:term (allocate! ctx ek "0" (empty-contents ek)))
-                   (default-value k)))
+                 (cond
+                   (array-kind k) (:term (allocate! ctx (array-kind k) "0" (empty-contents (array-kind k))))
+                   ;; an object, nil
+                   (ref-class k) "0"
+                   :else (default-value k)))
         st {:store (cond-> (merge entry @(:heap ctx)) result (assoc "result" result))
             :sorts (cond-> (merge (into {} (map (fn [p] [(:name p) (:kind p)]) params))
                                   (into {} (map (fn [[n _]] [n (heap-sort n)]) heap0)))
-                     (:result routine) (assoc "result" (:result routine)))
+                     (:result routine) (assoc "result" (:result routine))
+                     this-class (assoc "this" [:ref this-class]))
             :path "true"
             :old entry}]
-    ;; The precondition held, or the routine did not run.
-    (doseq [{:keys [condition]} (:require routine)
+    ;; The precondition held, or the routine did not run. A redefinition's
+    ;; own may not: it runs where an ancestor's holds, and what holds is
+    ;; what Nex checks in its place.
+    (doseq [{:keys [condition]} (if (contains? routine :entry-require)
+                                  (:entry-require routine)
+                                  (:require routine))
             :when condition]
       (let [e (in-state ctx st #(expression ctx st condition "true" :assume))]
         (when (= :bool (:sort e)) (assume! ctx "true" (:term e)))))
@@ -1415,7 +1851,10 @@
      :decls @(:decls ctx)
      :facts (vec (mapcat (fn [p] (smt/range-facts (:name p) (:range p))) params))
      :params (mapv :name params)
-     :arrays (into {} (keep (fn [p] (when-let [k (array-kind (:kind p))] [(:name p) k]))) params)})))
+     :arrays (into {} (keep (fn [p] (when-let [k (array-kind (:kind p))] [(:name p) k]))) params)
+     :objects (object-values ctx (cond-> (vec (keep (fn [p] (when (ref-class (:kind p)) [(:name p) (:kind p)])) params))
+                                   this-class (conj ["this" [:ref this-class]]))
+                             (set (map :name params)))}))
 
 (def shown-elements
   "How many of an array parameter's elements Z3 is asked for: a run can
@@ -1456,10 +1895,12 @@
    query for nex.z3/check: {:script :names :small}, SMALL what keeps the
    values of the names small enough for a run, beyond each Integer's
    bounds."
-  [{:keys [decls facts params arrays]} {:keys [guard goal assumes loop-values]}]
-  (let [av (array-values arrays)]
-  {:names (-> (vec (remove #(contains? arrays %) params))
+  [{:keys [decls facts params arrays objects]} {:keys [guard goal assumes loop-values]}]
+  (let [av (array-values arrays)
+        refs (set (keep (fn [[n sort]] (when (ref-class sort) n)) decls))]
+  {:names (-> (vec (remove #(or (contains? arrays %) (contains? refs %)) params))
               (into (:names av))
+              (into (:names objects))
               (into (sort (keys loop-values))))
    :small (:small av)
    :script (str/join
@@ -1468,6 +1909,7 @@
              (for [[n sort] (sort-by key decls)]
                (str "(declare-const " (smt/symbol-for n) " " (sort-name sort) ")"))
              (:defines av)
+             (:defines objects)
              ;; Every Integer fits in 64 bits, and every String in Java's limit.
              (for [[n sort] (sort-by key decls) :when (= :int sort)]
                (str "(assert (int64 " (smt/symbol-for n) "))"))
@@ -1475,6 +1917,9 @@
                (str "(assert " (smt/string-length-limit (smt/symbol-for n)) ")"))
              (for [[n sort] (sort-by key decls) :when (= :char sort)]
                (str "(assert (= (str.len " (smt/symbol-for n) ") 1))"))
+             ;; an attached object is not nil
+             (for [[n sort] (sort-by key decls) :when (and (ref-class sort) (= 2 (count sort)))]
+               (str "(assert (not (= " (smt/symbol-for n) " 0)))"))
              (for [f facts] (str "(assert " f ")"))
              (for [a assumes] (str "(assert " a ")"))
              [(str "(assert " guard ")")

@@ -1624,6 +1624,51 @@ B](#what-is-still-unknown-after-stage-b).)
        them. Pure queries are followed into their bodies, and class constants
        are their values. A call on an object, or one that may change
        anything, forgets every field: there are no summaries yet.
+
+       Done for objects of the program's own classes, not generic ones. An
+       object is an `Int`, `nil` being 0, and each field a map from objects
+       to values, named by the class that declares it. Only the fields a
+       routine names, or a routine it may call names, are in its proof. An
+       object that is not `?` is not `nil`, since Nex sees that each such
+       field is set before it is read. A new object is none of those that
+       exist. Writes are followed with reads, since a read must see them;
+       so `old` of a field is too. `=` between objects is their `equals`,
+       and is not followed; `= nil` is. A class constant whose value is
+       written as a literal is that value.
+
+       A method's call is judged by its contract, with `this` the object it
+       is called on: its postcondition always, its precondition only where
+       no class redefines it and it redefines nothing, since a redefinition
+       may accept more. A query a subclass redeclares as a field is judged
+       by nothing, since a field's read checks no postcondition. A query
+       that changes nothing, that no class redefines and that redefines
+       none, is followed into its body. In a class, a bare call is of its
+       own routine, not of a free function of that name, as Nex runs it. A
+       `fn` that assigns a field changes it where it is called.
+
+       This found a mistake from step 7: a method that redefines another
+       was proved with its own `require` assumed where its body starts.
+       Nex checks there the `require` of every declaration, each group's
+       assertions AND-ed and the groups OR-ed, and that is what is assumed
+       now.
+
+       Not done, and left for a part of its own: `?String`, `?Integer` and
+       other `?` values, which need a `nil` beside every value of their
+       type; an object's class, for `is` and `convert`; objects in arrays;
+       and generic classes. A routine that takes an object is not run with
+       what Z3 finds, since Z3's values give no object. Class invariants
+       are part 4.
+
+       Over `examples/` and `lib/`, counted on `main` and on this part
+       alike (the count differs from that of part 1, whose script was
+       lost): 779 routines have an obligation instead of 549, and 197 of
+       them are proved instead of 148. Postconditions proved went from 75
+       to 130, overflow checks from 399 to 507, positions from 304 to 329,
+       and `assert`s from 39 to 54. Failed obligations are the same 23.
+       One routine proved before is not now: `send_dispatch`, in
+       `examples/beyond_code/studio_5/level3_incident_drills.nex`, adds to
+       a field that may hold the largest `Integer`. Calls are unchanged.
+       The run takes 236 seconds instead of 174.
     3. **What a routine may change.** The summaries, the union over
        overrides, the set of what exists, and `old` of fields. After a call,
        only what it may change is forgotten.

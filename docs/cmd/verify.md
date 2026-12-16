@@ -231,11 +231,12 @@ judged the same way: the proof says the result is right *if* the routine
 returns, not that it does.
 
 A routine is proved when each of its parameters is an `Integer`, a
-`Boolean`, a `String`, a `Char`, or an `Array` of one of these, and it has
-no `rescue`. What `nex verify` does not follow yet is reported instead of
+`Boolean`, a `String`, a `Char`, an `Array` of one of these, or an object
+of one of the program's classes (see [Objects](#objects)), and it has no
+`rescue`. What `nex verify` does not follow yet is reported instead of
 guessed at:
 
-- a value read from an object, a `Real`, or a feature call other than
+- a field of a type not followed, a `Real`, or a feature call other than
   these: of a `String`, `length`, `index_of`, `contains`, `starts_with`,
   `ends_with`, `substring`, `char_at`, `trim`, `to_integer` and
   `to_string`; of an `Integer`, `to_string`, `to_integer`, `abs`, `min`
@@ -342,6 +343,63 @@ any time, so there nothing any array holds is known.
 `=` on two arrays compares what they hold, which is not followed yet: it
 is neither proved nor relied on. When an array parameter is given to a
 run, Z3 is asked for one of at most 8 elements.
+
+### Objects
+
+An object of one of the program's own classes is followed, unless the class
+is generic: a method of such a class is proved, and so is a routine that
+takes, returns or makes such objects. `?Account`, an object or `nil`, is
+followed too. Each field that holds an `Integer`, a `Boolean`, a `String`,
+a `Char`, an array of one of these or another object is known as it is
+assigned and read, of `this` and of any other object; so is `old` of one.
+A class's constant is its value, `Account.LIMIT` as well as `LIMIT`.
+
+```nex
+function richest(a, b: Account): Account
+  do
+    if a.balance >= b.balance then
+      result := a
+    else
+      result := b
+    end
+  ensure
+    one_of_them: result == a or result == b
+    largest: result.balance >= a.balance and result.balance >= b.balance
+  end
+```
+
+Both postconditions are proved. `==` and `!=` ask whether two names are
+one object; `= nil` and `/= nil` whether one is `nil`. `=` between two
+objects calls their `equals`, which is not followed. An object that is not
+`?` is never `nil`: Nex sees to it that each such field is set before it
+is read. A new object, from `create`, is none of those that already exist.
+
+Two names may be one object, as two names may be one array: after
+`a.set_balance(1)` and `b.set_balance(2)`, `a.balance` is 2 when `a` and
+`b` are one object. Z3's values say so, as in "a and b are the same
+object", and give the fields' values, as in "a.balance is 0", or "balance
+is 0" for `this`'s. A routine that takes an object is not run with the
+values Z3 finds, since they give no object to run it with.
+
+A call of a method is judged by its contract, with `this` the object it is
+called on. Its postcondition holds after the call. Its precondition is
+known to hold there only when no class redefines the method, since a
+redefinition may accept more, and only when the method itself is no
+redefinition. For the same reason, a redefinition's own `require` is not
+assumed where its body starts. A query that a subclass redeclares as a
+field is judged by nothing: reading the field checks no postcondition.
+A query that changes nothing, that no class redefines and that redefines
+none, is followed into its body, as a pure function is: `p.sum`, whose body is `result := a + b`, is known to be `p.a
++ p.b` without a postcondition saying so.
+
+A call that may change something forgets every field of every object, and
+what every array holds: what each routine may change is not yet worked out.
+So is a statement `nex verify` does not follow, when it assigns a field. A
+loop forgets the fields it assigns, of any object, unless its invariant
+says what they hold. A `fn` that assigns a field changes it when it is
+called, so a call given one forgets the fields.
+
+A class's invariant is not yet assumed or proved.
 
 ### `all`, `any` and pure functions
 

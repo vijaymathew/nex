@@ -408,8 +408,8 @@ function f(n: Integer): Integer
     positive_here: n > 0
   end" "f" path))
           "where the call ran, its precondition held"))
-    (testing "a value nothing is known of: a field, through a method"
-      (is (= [[:ensure :unknown]]
+    (testing "a field, read by a method of its class (step 11.2)"
+      (is (= [[:ensure :proved]]
              (proved "class Box
   create
     make(v: Integer) do value := v end

@@ -446,13 +446,20 @@
 ;; ---------------------------------------------------------------------------
 ;; Routines
 
+(defn- runnable?
+  "Whether the routine R can be run with values Z3 finds: a free function
+   whose parameters are values, not objects."
+  [r]
+  (and (= :function (:kind r))
+       (not-any? #(and (vector? (:kind %)) (= :ref (first (:kind %)))) (:params r))))
+
 (defn- confirm-obligation
   "Obligation O of the routine R, which Z3 found the values MODEL break,
    checked by running R with them when it is a free function and RUNNER
    (nex.confirm/runner) is given: failed when the run breaks O, else
    unknown still, with the run as :run in its reason."
   [o r model runner]
-  (if (and runner (= :function (:kind r)))
+  (if (and runner (runnable? r))
     (let [run (confirm/run-function runner (:name r) model)
           broke? (and (not (:skipped run)) (confirm/breaks? o run))]
       (cond-> (assoc-in o [:reason :run] (confirm/summary run broke?))
@@ -491,7 +498,14 @@
   ([routines z3-path runner ctx]
   (when z3-path
     (let [contracts (into {} (keep (fn [r] (when (= :function (:kind r)) [(:name r) r]))) routines)
-          opts (prove-options ctx)
+          opts (assoc (prove-options ctx)
+                      ;; the routines of the program's classes, by kind, class and name
+                      :routines (reduce (fn [m r]
+                                          (if (#{:method :constructor} (:kind r))
+                                            (assoc-in m [(:kind r) (:class r) (:name r)] r)
+                                            m))
+                                        {} routines)
+                      :by-name (group-by :name routines))
           proofs (vec (for [r routines
                             :when (prove/in-scope? r)
                             :let [p (prove/obligations r contracts opts)]
@@ -507,7 +521,7 @@
                   (smaller-values z3-path
                                   (for [[[i j :as place] q] asked
                                         :let [r (:routine (get proofs i))]
-                                        :when (and (= :function (:kind r))
+                                        :when (and (runnable? r)
                                                    (= :sat (:status (get by-place place))))]
                                     [place q (map :name (:params r))])))]
       (vec (for [[i p] (map-indexed vector proofs)]
@@ -631,8 +645,13 @@
   "Values Z3 found, MODEL, in words: `low is 5, high is 3`, `xs and ys
    are one array, [1]`."
   [model]
-  (str/join ", " (for [[n v] (sort-by key (with-arrays model))]
+  (str/join ", " (for [[n v] (sort-by key (with-arrays model))
+                       ;; of objects, only that one is nil, or two are the same
+                       :when (not (and (or (str/ends-with? n " = nil") (str/includes? n " == "))
+                                       (not= true v)))]
                    (cond
+                     (str/ends-with? n " = nil") (str (subs n 0 (- (count n) 6)) " is nil")
+                     (str/includes? n " == ") (str (str/replace n " == " " and ") " are the same object")
                      (str/includes? n " and ") (str n " are one array, " (value-text v))
                      (str/ends-with? n " length") (str (subs n 0 (- (count n) 7)) " has "
                                                        v " elements")
@@ -747,7 +766,13 @@
   (cond
     call (str "what " call " returns, beyond what its postcondition says")
     captured (str "`" captured "`, which a `fn` written here assigns, and so may change whenever it is called")
+    (and changed (prove/field-name (:name origin)))
+    (str "the field `" (prove/field-name (:name origin)) "` of every object after `"
+         (or (source changed) "...") "`, which may change it")
     changed (str "what the arrays hold after `" (or (source changed) "...") "`, which may change them")
+    (prove/field-name (:name origin)) (str "the field `" (prove/field-name (:name origin))
+                                           "` of every object after some passes of the loop at line "
+                                           (line-of (:loop origin)))
     (prove/heap-name? (:name origin)) (str "what the arrays hold after some passes of the loop at line "
                                            (line-of (:loop origin)))
     element (str "`" element "`, an element of what the loop goes over")
