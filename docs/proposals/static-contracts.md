@@ -16,7 +16,8 @@ functions, and `across ... after` (but for `Set` and `Map` in proofs).
 Stage C, objects, is designed as step 11, and its five parts are done:
 conversions, objects read, what a routine may change, constructors and
 class invariants, and `Map` and `Set`. Stage D, help for hard proofs, is
-designed as step 12, and generics and function values as step 13.
+designed as step 12, and its first part, termination, is done; generics and
+function values are designed as step 13.
 
 ## Summary
 
@@ -2147,6 +2148,27 @@ B](#what-is-still-unknown-after-stage-b).)
     1. **Termination.** A routine's `variant`, checked at each call in a
        cycle when the program runs, on both backends, and an obligation
        "the recursion ends" in `nex verify` ([Termination](#termination)).
+       *Done.* Cycles are found by the type checker from the calls it
+       records of each routine, in its body and its contracts, a method's
+       call reaching every override; a routine in a cycle where another has
+       a variant and it has none is a type error. Each routine with a
+       variant in a cycle is marked with the cycle, and when the program
+       runs, the variant each cycle has in force is kept per thread: a
+       routine's variant is evaluated once its `old` values are recorded,
+       compared with the one in force for its cycle, if any, and put in
+       force for its body; a return, or an exception, puts back the one
+       before, and so does a `rescue` on the compiled backend, which keeps
+       no `finally`. The call that enters a cycle is compared with nothing,
+       and a `retry` does not evaluate the variant again. A program, and
+       each input of the REPL, starts with none in force. In `nex verify`,
+       each call within the caller's cycle is an obligation where the call
+       is, after the callee's precondition is assumed, and a run that
+       raises `Variant_Violation` at that call confirms a failure. The REPL,
+       and interned files on the interpreter, are not given cycles: there
+       each routine is its own cycle, compared only with its own earlier
+       call, so a recursion that never ends is still stopped, but a call
+       from one routine of a cycle to another is not compared. Programs in `examples/` have no routine variants,
+       so the measurement there is unchanged.
     2. **Quantifiers.** The `across ... all ... end` and `some` expressions,
        and `lo |..| hi` after `across`, in statements too
        ([Quantifiers](#quantifiers)).

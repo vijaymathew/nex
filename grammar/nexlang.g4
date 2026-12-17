@@ -75,7 +75,7 @@ extendTarget
 // closure, bound exactly as `let f := fn (...) ... end` binds `f` (see
 // `handle-program` and `handle-local-function-decl` in walker.clj).
 functionDecl
-    : FUNCTION IDENTIFIER genericParams? '(' paramList? ')' (':' type)? noteClause? requireClause? DO block ensureClause? rescueClause? END
+    : FUNCTION IDENTIFIER genericParams? '(' paramList? ')' (':' type)? noteClause? requireClause? variantClause? DO block ensureClause? rescueClause? END
     ;
 
 declareFunctionDecl
@@ -149,7 +149,7 @@ fieldDecl
     ;
 
 constructorDecl
-    : IDENTIFIER ('(' paramList? ')')? requireClause? DO block ensureClause? rescueClause? END
+    : IDENTIFIER ('(' paramList? ')')? requireClause? variantClause? DO block ensureClause? rescueClause? END
     ;
 
 // A deferred routine may state the contract every implementation inherits:
@@ -162,7 +162,7 @@ constructorDecl
 // on its own is a field.
 //
 methodDecl
-    : IDENTIFIER ('(' paramList? ')')? (':' type)? aliasClause? noteClause? requireClause? DO block ensureClause? rescueClause? END
+    : IDENTIFIER ('(' paramList? ')')? (':' type)? aliasClause? noteClause? requireClause? variantClause? DO block ensureClause? rescueClause? END
     | IDENTIFIER '(' paramList? ')' (':' type)? aliasClause? noteClause? (requireClause? DEFERRED (ensureClause END)?)?
     | IDENTIFIER (':' type)? aliasClause? noteClause? requireClause? DEFERRED (ensureClause END)?
     ;
@@ -406,6 +406,10 @@ spawnExpression
     : SPAWN DO block rescueClause? END
     ;
 
+// A loop's variant, and a recursive routine's, after its `require`: an
+// Integer that each pass, or each call in a cycle of routines calling one
+// another, must make smaller, and never below 0
+// (docs/proposals/static-contracts.md, Termination).
 variantClause
     : VARIANT expression
     ;

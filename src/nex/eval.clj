@@ -9,6 +9,7 @@
             [nex.intern :as intern]
             [nex.typechecker :as tc]
             [nex.types.runtime :as rt]
+            [nex.types.builtins :as bi]
             [nex.types.concurrency :as conc]
             [nex.compiler.jvm.emit :as jvm-emit]
             [nex.compiler.jvm.file :as jvm-file]
@@ -45,8 +46,11 @@
                      ;; its check.
                      (extend/rewrite-checked-sites (:extension-calls result)
                                                    (:refinement-sites result))
-                     (tc/apply-inferred-lambda-types (:lambda-types result)))
+                     (tc/apply-inferred-lambda-types (:lambda-types result))
+                     ;; each recursive routine with a variant, its cycle
+                     (tc/apply-recursion-cycles (:cycles result)))
      :lambda-types (:lambda-types result)
+     :cycles (:cycles result)
      :refinement-sites (:refinement-sites result)
      :call-sites (:call-sites result)
      :routines (:routines result)
@@ -228,6 +232,7 @@
    warning rather than failing a valid program."
   ([source-id ast opts] (run-ast source-id ast nil opts))
   ([source-id ast module-ast {:keys [interpret? program-args skip-contracts?]}]
+  (bi/variant-reset!)
   (let [program-args (or program-args [])
         ;; what is there only for contracts is not run without them
         ast (cond-> ast skip-contracts? contracts/without-contract-only)
@@ -302,7 +307,7 @@
         ;; `console` and `program` (see nex.predeclared), declared before
         ;; the program's first statement.
         ast (predeclared/add (parser/ast source))
-        {:keys [module-ast lambda-types refinement-sites call-sites routines purity effects]} (type-check-ast! source-id ast opts)]
+        {:keys [module-ast lambda-types refinement-sites call-sites routines purity effects cycles]} (type-check-ast! source-id ast opts)]
     ;; The interpreter loads interned files itself, so it gets the program's
     ;; own AST (with its lambdas' inferred types and refinement-site checks,
     ;; the latter found by value in the merged program the checker saw),
@@ -312,12 +317,22 @@
               (with-interned-refinements module-ast)
               (with-generated-checks module-ast)
               (extend/rewrite-checked-sites nil refinement-sites)
-              (tc/apply-inferred-lambda-types lambda-types))
+              (tc/apply-inferred-lambda-types lambda-types)
+              (tc/apply-recursion-cycles cycles))
      :module-ast module-ast
      :call-sites call-sites
-     :routines routines
+     ;; each with a variant, with the cycle of calls it is in
+     :routines (when routines
+                 (mapv (fn [r]
+                         (if-let [c (get cycles (if (= :function (:kind r))
+                                                  [:function (:name r)]
+                                                  [(:kind r) (:class r) (:name r)]))]
+                           (assoc r :cycle c)
+                           r))
+                       routines))
      :purity purity
-     :effects effects}))
+     :effects effects
+     :cycles cycles}))
 
 (defn eval-file
   "Parse and evaluate a Nex file. opts: {:interpret? bool} to force the

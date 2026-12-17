@@ -1285,6 +1285,73 @@ assert                             -- several at once, like require
 A failed `assert` raises the same contract violation as a failed `require` or
 `ensure`. Assertions always run; there is no mode that strips them.
 
+### Recursion variants
+
+A recursive routine may say why its recursion ends, as a `from` loop does
+with its `variant`. The routine's `variant`, written after its `require`,
+is an `Integer` that is never negative and is smaller at each recursive
+call:
+
+```nex
+function sum_to(n: Integer): Integer
+  require
+    natural: n >= 0
+  variant
+    n
+  do
+    if n = 0 then
+      result := 0
+    else
+      result := n + sum_to(n - 1)
+    end
+  end
+```
+
+Functions, methods and constructors may have one; a function declared
+inside a block may not. The variant is checked at each call from a routine
+to itself, or to another routine that may call it back: such routines form
+a *cycle*. A call within a cycle must give the callee a variant that is at
+least 0 and less than the one its caller started with. Otherwise it raises
+`Variant_Violation`. The call that enters a cycle from outside it has
+nothing to be compared with, and is not checked:
+
+```nex
+function is_even(n: Integer): Boolean
+  variant
+    n
+  do
+    if n = 0 then
+      result := true
+    else
+      result := is_odd(n - 1)
+    end
+  end
+
+function is_odd(n: Integer): Boolean
+  variant
+    n
+  do
+    if n = 0 then
+      result := false
+    else
+      result := is_even(n - 1)
+    end
+  end
+```
+
+Here `is_even` and `is_odd` form one cycle, and each call within it passes
+`n - 1`. A call of a method may reach any override of it, so overrides are
+part of the same cycle. If one routine in a cycle has a variant, each must:
+otherwise the type checker reports the one without. A routine that calls
+others but is in no cycle has no use for a variant, and its variant is
+never checked.
+
+When an exception leaves a recursion, a `rescue` that catches it starts
+again from the variants in force where the `rescue` is. With
+`--skip-contracts` variants of recursion are not checked.
+[`nex verify`](../cmd/verify.md) proves that each call within a cycle makes
+the variant smaller.
+
 ### Contracts and inheritance
 
 An override inherits every ancestor's contract. Its own `require` is OR-ed with

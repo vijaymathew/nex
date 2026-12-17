@@ -228,7 +228,8 @@ contract: where the call runs, its `require` held and its `ensure` holds,
 since both are checked when the program runs. So a proof assumes contracts
 are checked, which is not so under `--skip-contracts`. A recursive call is
 judged the same way: the proof says the result is right *if* the routine
-returns, not that it does.
+returns. That it does return is shown by its variant (see
+[Recursion](#recursion)).
 
 A routine is proved when each of its parameters is an `Integer`, a
 `Boolean`, a `String`, a `Char`, an `Array` of one of these, or an object
@@ -706,6 +707,53 @@ This holds only when the body changes no array, map or set and does not
 call something that may. Otherwise, and for a `Map`, a `Cursor` or a
 class of the program's own, only what the invariant says is known, as in
 any other loop.
+
+### Recursion
+
+A routine with a `variant` that calls itself, directly or through other
+routines that call it back, gets one more obligation at each such call:
+the variant the callee is given is at least 0 and less than the one the
+caller started with. This is what is checked when the program runs, and
+it shows the recursion ends.
+
+```nex
+function sum_to(n: Integer): Integer
+  require
+    natural: n >= 0 and n <= 1000
+  variant
+    n
+  do
+    if n > 0 then
+      result := n + sum_to(n - 1)
+    end
+  end
+
+function steps(n: Integer): Integer
+  variant
+    n
+  do
+    if n /= 0 then
+      result := 1 + steps(n - 1)
+    end
+  end
+```
+
+```text
+$ nex verify --all recursion.nex
+...
+  sum_to, line 1
+    line 8    the recursion ends: `sum_to(n - 1)` makes the variant of sum_to smaller, and not below 0
+              proved by Z3
+  ...
+  steps, line 12
+    line 17   FAILED  the recursion ends: `steps(n - 1)` makes the variant of steps smaller, and not below 0
+              steps(-1) breaks it
+```
+
+`steps` has no precondition, so `n` may be negative, and then the variant
+goes below 0. A call of a routine outside the caller's cycle is no such
+obligation. A routine whose cycle has no variant at all gets none either,
+and nothing shows it ends.
 
 ### Running what Z3 finds
 

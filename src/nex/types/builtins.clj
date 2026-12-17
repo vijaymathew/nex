@@ -238,6 +238,60 @@
   (ThreadLocal/withInitial (reify java.util.function.Supplier
                              (get [_] (object-array 3)))))
 
+;; A recursion's variant (docs/proposals/static-contracts.md, Termination).
+;; Per thread, the variant in force for each cycle of routines that call one
+;; another: {cycle value}. A routine with a variant, on entry, checks its own
+;; against the one its cycle has in force, if any, and puts its own in force
+;; for the calls it makes; on exit it puts back what was there. Both backends
+;; call these. An exception that leaves a routine skips its exit, so a
+;; `rescue` puts back what was in force where it was entered (variant-mark).
+
+(def ^ThreadLocal recursion-variants (ThreadLocal.))
+
+(defn variant-enter!
+  "On entry to ROUTINE (its name), in CYCLE, with variant VALUE: check it
+   against the variant CYCLE has in force, and put VALUE in force instead.
+   Returns what was in force, for variant-exit!."
+  [cycle value routine]
+  (let [prev (.get recursion-variants)
+        outer (get prev cycle)
+        v (long value)]
+    (when (some? outer)
+      (when (neg? v)
+        (throw (ex-info (str "Recursion variant must be non-negative: " routine
+                             " was called with variant " v)
+                        {:builtin-kind "Variant_Violation"
+                         :recursion? true
+                         :routine routine
+                         :current-variant v})))
+      (when-not (< v (long outer))
+        (throw (ex-info (str "Recursion variant must decrease: " routine
+                             " was called with variant " v ", from a call whose variant was " outer)
+                        {:builtin-kind "Variant_Violation"
+                         :recursion? true
+                         :routine routine
+                         :previous-variant outer
+                         :current-variant v}))))
+    (.set recursion-variants (assoc prev cycle v))
+    prev))
+
+(defn variant-exit!
+  "On exit from a routine variant-enter! entered: put PREV back in force."
+  [prev]
+  (.set recursion-variants prev)
+  nil)
+
+(defn variant-reset!
+  "No variant in force: where a program, or an input of the REPL, starts.
+   One that ended in an exception may have left its own."
+  []
+  (.set recursion-variants nil))
+
+(defn variant-mark
+  "The variants in force, for a `rescue` to put back (variant-exit!)."
+  []
+  (.get recursion-variants))
+
 (defn on-entry-data
   "DATA, tagged with the routines an invariant check is running for when
    CONTRACT-TYPE is a class invariant (see invariant-check-state): :routine,

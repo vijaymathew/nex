@@ -759,6 +759,8 @@
                            ", before `" text "`")
       :variant-bound (str "variant `" text "` is not negative")
       :variant-decreases (str "each pass makes variant `" text "` smaller")
+      :recursion (str "the recursion ends: `" text "` makes the variant of " (:called o)
+                      " smaller, and not below 0")
       :overflow (str "`" text "` fits in an Integer" (phase-text phase))
       :division (str "`" text "` divides by a number other than 0"
                      (when (= "/" (:operator node)) ", and is not MIN / -1")

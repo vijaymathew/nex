@@ -3559,6 +3559,16 @@
   {"validate-object-state"
    (fn [state args] (validate-object-state state (first args) (second args)))
 
+   ;; a recursion's variant (bi/variant-enter!)
+   "variant-enter"
+   (fn [_state [cycle value routine]] (bi/variant-enter! cycle value routine))
+
+   "variant-exit"
+   (fn [_state [prev]] (bi/variant-exit! prev))
+
+   "variant-mark"
+   (fn [_state _args] (bi/variant-mark))
+
    "validate-object-state-on-entry"
    (fn [state args] (apply validate-object-state-on-entry state args))
 

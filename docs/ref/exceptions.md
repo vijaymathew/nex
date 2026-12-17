@@ -94,7 +94,7 @@ The subclasses below inherit both constructors.
 | `Postcondition_Violation` | an `ensure` clause |
 | `Invariant_Violation` | a class invariant |
 | `Loop_Invariant_Violation` | a loop invariant |
-| `Variant_Violation` | a loop variant that is negative or does not decrease (`label` is `nil`) |
+| `Variant_Violation` | a loop variant, or the variant of a recursive routine, that is negative or does not decrease (`label` is `nil`) |
 | `Assertion_Violation` | an `assert` |
 | `Refinement_Violation` | a refinement type's predicate at a narrowing site (a typed `let`, parameter, return, or field assignment) |
 

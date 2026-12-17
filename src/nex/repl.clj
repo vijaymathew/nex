@@ -2130,6 +2130,7 @@
   ([ctx input]
    (eval-code ctx input "<repl>"))
   ([ctx input source-id]
+   (bi/variant-reset!)
    (let [exec-ctx* (atom ctx)]
      (try
        ;; Clear output from previous evaluation -- the compiled session's

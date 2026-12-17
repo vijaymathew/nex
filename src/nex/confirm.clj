@@ -214,6 +214,10 @@
             :invariant-kept (and (clause? "Loop invariant") (= :kept (:extra a-loop)))
             :variant-bound (variant? false)
             :variant-decreases (variant? true)
+            ;; a call in a cycle whose callee's variant is not smaller
+            :recursion (and (= "Variant_Violation" (:builtin-kind data))
+                            (:recursion? data)
+                            (innermost-call?))
             false)))))
 
 (defn breaks-call?

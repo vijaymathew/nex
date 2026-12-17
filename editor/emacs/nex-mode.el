@@ -239,7 +239,7 @@
 
 (defconst nex-fmt--clause-words
   '((class "feature" "private" "create" "invariant")
-    (routine "require" "do" "ensure" "rescue" "deferred")
+    (routine "require" "variant" "do" "ensure" "rescue" "deferred")
     (do "ensure" "rescue")
     (if "then" "elseif" "else")
     (loop "invariant" "variant" "until" "do" "rescue")
@@ -453,7 +453,7 @@ the line after (absent inside an expression)."
         ;; A header followed by `require' or `do' on a line of its own is a
         ;; routine.  Its clauses go flush with the header.
         (when (and (not continues) pending
-                   (member w0 '("require" "do" "deferred"))
+                   (member w0 '("require" "variant" "do" "deferred"))
                    (not (plist-get (car stack) :await-do)))
           (push (nex-fmt--frame 'routine head :await-do t :rid (setq rid (1+ rid))) stack))
         ;; A class's sections go flush with `class'.
