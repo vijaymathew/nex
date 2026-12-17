@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **`nex verify` proves routines with maps and sets.** A `Map` with
+  `Integer`, `Boolean`, `String` or `Char` keys, and values of those
+  kinds, arrays of them or objects, and a `Set` of those kinds, are
+  followed as arrays are: what each holds, how many, and that two names
+  may be one map. A map's `get` must be of a key it holds, and is checked:
+  a function whose `get` of a literal map lacks the key is reported
+  failed. An `across` over a set gives each of its elements once, in an
+  order not known, so `seen` is exactly its elements after the loop.
 - **`nex verify` proves constructors and class invariants.** A
   constructor starts on a new object with each field at its default, and
   a call of a parent's constructor runs it. A class's invariant is assumed
