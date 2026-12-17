@@ -345,6 +345,52 @@ any time, so there nothing any array holds is known.
 is neither proved nor relied on. When an array parameter is given to a
 run, Z3 is asked for one of at most 8 elements.
 
+### Maps and sets
+
+A `Map` whose keys are `Integer`s, `Boolean`s, `String`s or `Char`s, and
+whose values are of one of those kinds, an array of them, or an object of
+the program, is followed; so is a `Set` of those kinds. Of a map: `size`,
+`is_empty`, `contains_key`, `get`, `try_get`, `put` and `set`, `remove`,
+`keys`, `values` and `clone`; of a set: `size`, `is_empty`, `contains`,
+`add`, `remove`, `union`, `intersection`, `difference`,
+`symmetric_difference`, `to_array` and `clone`. So are `{k: v}`, `#{a,
+b}`, `create Map[K, V]`, `create Set[T]` and `create Set[T].from_array`.
+A map's `get` of a key it does not hold raises, and is checked not to:
+
+```nex
+function bump(counts: Map[String, Integer], w: String)
+  require
+    small: counts.try_get(w, 0) < 1000
+  do
+    counts.put(w, counts.try_get(w, 0) + 1)
+  ensure
+    has: counts.contains_key(w)
+    one_more: counts.get(w) = old counts.try_get(w, 0) + 1
+  end
+```
+
+```text
+  bump, line 1
+    line 5    `counts.try_get(w, 0) + 1` fits in an Integer
+              proved by Z3
+    line 7    has: counts.contains_key(w)
+              proved by Z3
+    line 8    `counts.get(w)` gets a key the map holds
+              proved by Z3
+    ...
+```
+
+What `keys`, `values` and `to_array` put where is not followed, only how
+many there are, and that each of the keys listed is one the map holds. A
+map or a set is shared, as an array is: two names may be one map, and a
+new one is none of those there were. A call that may change an array, a
+map or a set may change any of them. `=` on two maps or sets compares
+what they hold, which is not followed.
+
+A function with a map or a set parameter is not run, so Z3's values that
+break one of its obligations are not confirmed. One that only makes maps
+is: `get` of a key a literal lacks is reported failed.
+
 ### Objects
 
 An object of one of the program's own classes is followed, unless the class
@@ -650,8 +696,14 @@ After the loop, `seen` is the whole collection, so `at_most` follows from
 the number of elements seen. `seen` can be used only in the invariant, and is not built
 with `--skip-contracts`.
 
-This holds only when the body changes no array and does not call
-something that may. Otherwise, and for a `Set`, a `Map`, a `Cursor` or a
+A `Set` of a kind followed is followed the same way, but its elements
+come in an order that is not known: each is in the set, each comes once,
+and every element comes, so after the loop `seen` holds exactly the set's
+elements. A function that counts the elements of `s` this way proves
+`result = s.size`.
+
+This holds only when the body changes no array, map or set and does not
+call something that may. Otherwise, and for a `Map`, a `Cursor` or a
 class of the program's own, only what the invariant says is known, as in
 any other loop.
 

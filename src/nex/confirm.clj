@@ -204,6 +204,8 @@
             :index (and (or (= "Index_Out_Of_Bounds" (:class outcome))
                             (and (= "slice" (:method node)) (= "Host_Exception" (:class outcome))))
                         (innermost-call?))
+            ;; a map's `get` of a key it lacks
+            :key (and (= "Map.get" (:routine data)) (innermost-call?))
             :division (and (#{"Division_by_Zero" "Arithmetic_Overflow"} (:class outcome))
                            (same-node? node operation))
             :ensure (clause? "Postcondition")
