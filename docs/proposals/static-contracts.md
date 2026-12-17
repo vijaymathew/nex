@@ -2471,15 +2471,24 @@ None of these come from the contract check.
    and the interpreter finds `0.0` and not `NaN`, comparing them with `=`.
    `[nan] = [nan]` is `false` compiled and `true` interpreted. The two must
    agree before a map or set of `Real` can be proved.
-5. **An obligation on a value `nex verify` cannot translate is dropped.** Not
-   fixed. In `result := xs.get(1) + 100 / r.to_real.round`, `r.to_real.round`
+5. **An obligation on a value `nex verify` cannot translate is dropped.**
+   Fixed. In `result := xs.get(1) + 100 / r.to_real.round`, `r.to_real.round`
    is not translated, so `nex verify` asks nothing of the division or of the
    `+`: the routine is reported with only `xs.get(1)`'s obligation, and is
    counted as proved in full once that one is. An operation that may raise,
    with an operand not translated, should be an obligation reported unknown,
    with that operand as the reason. Found while testing a quantifier over a
    class of the program's own, whose condition meets the same gap when its
-   variable's type is not followed.
+   variable's type is not followed. The same held for `abs` of a value not
+   translated, for `char_at` and `substring` with a position or a `String`
+   not translated, and for `^`, which had no obligation at all. Now the
+   type checker marks each operation on `Integer`s, and each `abs` of an
+   `Integer` and `char_at` or `substring` of a `String`, and `nex verify`
+   reads a part it cannot translate as a value of that type nothing is known
+   of: the obligation stays, unknown, with that part as the reason, and a
+   run can still confirm it. `^` is two obligations, a negative exponent,
+   which Z3 decides, and a result that does not fit, which it decides only
+   for two literals.
 
 ## Appendix: the obligations for `quotient`
 

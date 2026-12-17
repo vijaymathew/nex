@@ -75,6 +75,15 @@
    (prove-kind); TABLE, what it needs to know of each (prove-class-table)."
   nil)
 
+(def ^:dynamic *int-ops*
+  "While *routines* is on, an IdentityHashMap whose keys are the arithmetic
+   operations (binary + - * / % ^, unary -) whose operands are Integers, and
+   the calls of `abs` on an Integer (value :int) and of `char_at` and
+   `substring` on a String (:str): what may raise, so that nex.prove makes
+   each an obligation even when it cannot translate an operand or the
+   target, whose type it then does not know."
+  nil)
+
 (def ^:dynamic *routine-locals*
   "While *routines* is on and a routine's body is checked, an atom of
    {name #{kind}}: the kind of range (type-kind) of each `let` in it, nil
@@ -3250,6 +3259,9 @@
         ;; seen as its base `Integer` for arithmetic/comparison.
         left-type (expand-type-aliases env (check-expression env left))
         right-type (expand-type-aliases env (check-expression env right))
+        _ (when (and *int-ops* (#{"+" "-" "*" "/" "%" "^"} operator)
+                     (= "Integer" left-type right-type))
+            (.put ^java.util.IdentityHashMap *int-ops* expr true))
         left-base (let [t (attachable-type left-type)]
                     (if (map? t) (:base-type t) t))
         right-base (let [t (attachable-type right-type)]
@@ -3321,6 +3333,8 @@
   [env {:keys [operator operand expr] :as unary-expr}]
   (let [operand-node (or operand expr)
         operand-type (check-expression env operand-node)]
+    (when (and *int-ops* (= "-" operator) (= "Integer" (expand-type-aliases env operand-type)))
+      (.put ^java.util.IdentityHashMap *int-ops* unary-expr true))
     (case operator
       "-" (if (is-numeric-type? operand-type)
             (unary-minus-result-type (normalize-type operand-type) operand-type)
@@ -5544,6 +5558,11 @@
       (describe-call! expr (try (target-call-effect env expr call-info)
                                 (catch Exception _ unknown-effect))))
     (reject-undefined-target! env expr call-info)
+    (when (and *int-ops* (#{"abs" "char_at" "substring"} method))
+      (let [t (try (expand-type-aliases env (:target-type call-info)) (catch Exception _ nil))]
+        (when (or (and (= "abs" method) (= "Integer" t))
+                  (and (not= "abs" method) (= "String" t)))
+          (.put ^java.util.IdentityHashMap *int-ops* expr (if (= "abs" method) :int :str)))))
     (reject-unguarded-detachable-target! env expr call-info)
     (reject-ambiguous-target-member! env expr call-info)
     (cond
@@ -12742,6 +12761,7 @@
                                   (java.util.HashMap.))
              *call-sites* (when (:call-sites? opts) (atom []))
              *routines* (when (:call-sites? opts) (atom []))
+             *int-ops* (when (:call-sites? opts) (java.util.IdentityHashMap.))
              *prove-classes* (when (:call-sites? opts) (atom nil))
              *purity* (when (:call-sites? opts) (atom {}))
              ;; on for `nex verify`, and for a program with a variant, whose
@@ -12765,7 +12785,7 @@
        *call-sites* (assoc :call-sites @*call-sites* :purity @*purity*
                            ;; each with the program's classes, which nex.prove needs
                            :routines (let [table (or (:table @*prove-classes*) {})]
-                                       (mapv #(assoc % :classes table) @*routines*))
+                                       (mapv #(assoc % :classes table :int-ops *int-ops*) @*routines*))
                            :classes (:table @*prove-classes*)
                            :effects {:log @(:log *effects*)
                                      :notes (assoc @(:notes *effects*) [:heap-comparators]

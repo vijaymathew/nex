@@ -208,6 +208,9 @@
             :key (and (= "Map.get" (:routine data)) (innermost-call?))
             :division (and (#{"Division_by_Zero" "Arithmetic_Overflow"} (:class outcome))
                            (same-node? node operation))
+            ;; `^` raises only for this and for overflow
+            :power (and (not= "Arithmetic_Overflow" (:class outcome))
+                        (same-node? node operation))
             :ensure (clause? "Postcondition")
             :assert (clause? "Assertion")
             :invariant-entry (and (clause? "Loop invariant") (= :entry (:extra a-loop)))
