@@ -15,8 +15,8 @@ step 10, stage B: strings and arrays in proofs, `all` and `any` with pure
 functions, and `across ... after` (but for `Set` and `Map` in proofs).
 Stage C, objects, is designed as step 11, and its five parts are done:
 conversions, objects read, what a routine may change, constructors and
-class invariants, and `Map` and `Set`. This proposal covers the steps
-after them.
+class invariants, and `Map` and `Set`. Stage D, help for hard proofs, is
+designed as step 12, and generics and function values as step 13.
 
 ## Summary
 
@@ -450,15 +450,15 @@ The first part measures it.
 
 Checking a call asks "is this precondition met?". Proving a routine asks more:
 if the precondition holds, does the body always meet the postcondition? The
-work is in four stages. Stages A and B are done, stage C is designed (Plan,
-step 11), and D is a direction, which the others must leave room for.
+work is in four stages. Stages A to C are done, and stage D is designed
+(Plan, step 12).
 
 | Stage | Covers | What it can prove |
 |---|---|---|
 | **A** | numbers and booleans | postconditions, loops, no overflow, no division by zero |
 | **B** | strings and arrays | indexes in bounds, statements about every element |
 | **C** | objects | class invariants, what a call leaves unchanged |
-| **D** | help for hard proofs | facts the solver cannot find by itself |
+| **D** | help for hard proofs | termination, and facts that need induction or a witness |
 
 ### What it is for
 
@@ -959,6 +959,9 @@ callback's entry check is an obligation that fails.
   change anything.
 - **A program that starts tasks** keeps no fact about objects, as with arrays.
 
+Generic fields and function values are designed in [Generics and function
+values](#generics-and-function-values).
+
 #### Is `modifies` needed?
 
 Not to be sound. Every summary is worked out from bodies, and every override
@@ -978,11 +981,341 @@ author knows the call changes less, that is the case for `modifies`.
 
 ### Stage D: help for hard proofs
 
-When the solver cannot find a proof, the programmer can supply a step. Dafny has
-*lemmas*, which are proved facts that other proofs can use, and *ghost* code,
-which exists only for proofs and is not compiled. `assert` already does a little
-of this, since it gives the solver a fact to prove first and then use. Stage D
-would be designed from the cases where `assert` is not enough.
+Stages A to C prove what Z3 finds by itself. Some true contracts it cannot
+prove: anything that needs induction, such as a closed form for a recursive
+sum, and many statements about every element that need a witness or a
+chain of steps. Stage D gives the programmer ways to supply what is missing,
+in five parts:
+
+1. **Termination**: a `variant` for a recursive routine, as loops have.
+2. **Quantifiers**: "for every" and "for some" over an interval of integers
+   or a collection, in any expression.
+3. **Functions as definitions**: a recursive function whose body Z3 can
+   unfold as far as a proof needs, not one level.
+4. **Lemmas**: routines that state a fact and prove it, which other proofs
+   call to use it.
+5. **Ghost code**: variables and statements that exist only for proofs and
+   are never run.
+
+Termination comes first because the others depend on it: a definition or a
+lemma that may not end can be used to prove anything.
+
+#### Every contract can still be run
+
+Nex checks contracts when the program runs, and `nex verify` never decides
+whether a program compiles. Stage D keeps both. The hardest choice in it is
+what a quantifier means when the program runs: `for every Integer i` cannot be
+checked by running it.
+
+So a quantifier in Nex always ranges over something finite: an interval of
+integers or a collection, which the program can go through. An unbounded
+"for every" is a lemma's parameter: a lemma `sum_formula(n: Integer)` states
+its `ensure` for every `n` that meets its `require`, and a proof uses it at
+the values it needs by calling it. Nothing in a contract is left unchecked
+at run time because only a proof could decide it.
+
+Dafny allows unbounded quantifiers anywhere, because nothing in Dafny is
+checked at run time. The cost of Nex's rule is that some facts take a lemma
+where Dafny would write a `forall`. The gain is that every contract a
+program states is still one its runs check, and that lemmas and ghost code,
+which are never run, can still be run as tests (see [Lemmas](#lemmas)).
+
+Proofs so far are of *partial* correctness: if a routine returns, its
+postcondition holds. A loop with a `variant` is proved to end. Stage D adds
+the same for recursion, and requires it where a proof would otherwise rest
+on something that never ends.
+
+#### Termination
+
+A routine that calls itself, directly or through others, may have a
+`variant`, after its `require`:
+
+```nex
+function sum_to(n: Integer): Integer
+  require
+    in_range: 0 <= n and n <= 1000000
+  variant
+    n
+  do
+    if n = 0 then
+      result := 0
+    else
+      result := n + sum_to(n - 1)
+    end
+  ensure
+    bounded: 0 <= result and result <= n * 1000000
+  end
+```
+
+Its `ensure` bounds what it returns, so that `n + sum_to(n - 1)` is proved
+not to overflow, which [Functions as
+definitions](#functions-as-definitions) needs.
+
+The routines that call each other in a cycle are found by name, with every
+override of a method, as summaries are. If one routine in a cycle has a
+variant, each must, and at every call from one of them to another, the
+callee's variant, with the call's arguments, must be at least 0 and less
+than the caller's when the caller started.
+
+- **When the program runs**, both are checked at each such call, as a loop's
+  variant is checked on each pass. A variant that does not decrease, or is
+  negative, raises `Variant_Violation`, as a loop's does.
+  `--skip-contracts` skips it.
+- **In `nex verify`**, each call in a cycle is an obligation: under the path
+  to it, `0 <= V(args) < V0`. It is reported as "the recursion ends".
+- **Where it is required**: a function used as a definition, a lemma, and a
+  ghost loop or recursion, for the reasons given with each. Elsewhere it is
+  optional; a recursive routine without one is proved only partly, as a loop
+  without a variant is.
+
+A variant is one `Integer`. Lexicographic variants (`variant a, b`), which
+Ackermann's function needs, are left until an example needs them.
+
+#### Quantifiers
+
+An `across` expression says that a condition holds for every element, or for
+some element, of what an `across` statement can go through:
+
+```nex
+function is_sorted(xs: Array[Integer]): Boolean
+  do
+    result := across 1 |..| xs.length - 1 as i all xs.get(i - 1) <= xs.get(i) end
+  end
+
+function holds(xs: Array[Integer], x: Integer): Boolean
+  do
+    result := across xs as y some y = x end
+  end
+```
+
+- `lo |..| hi` is the integers from `lo` to `hi`, both included, and none when
+  `hi < lo`. It can follow `across`, in a statement or an expression, and
+  nowhere else: it is not a value of its own, so there is no new type. Eiffel
+  writes intervals the same way.
+- `all` and `some` are words only in that position, after `across ... as x`,
+  so programs that use them as names still compile. `xs.all(fn ...)` stays,
+  and means the same as `across xs as x all ... end`.
+- **When the program runs**, the elements are gone through in order, and the
+  first that decides the answer stops it, as `and` and `or` stop.
+- **In `nex verify`**, it becomes `forall` or `exists` over the positions of
+  the collection, or over the interval, as `all` and `any` do
+  ([Stage B](#stage-b-strings-and-arrays), step 10.3). Anything in the
+  condition that can raise is an obligation for every element.
+- Quantifiers nest. When Z3 cannot use one, which happens, an `assert` that
+  names the element it needs, or a lemma, gives it the step.
+
+#### Functions as definitions
+
+Today a call of a pure function is followed into its body, four calls deep,
+and a function that calls itself one level down. So `sum_to(k)` is known for
+`k` a constant, but not for a `k` that may be anything: proving
+`2 * sum_to(n) = n * (n + 1)` needs `sum_to` at every smaller `n`.
+
+A free function is *used as a definition* when:
+
+1. it is **pure**, as [Known conditions](#known-conditions) define it;
+2. its body has **no loop**: `let`, assignment, `if`, `when` and calls, so
+   that what it returns is one term;
+3. its recursion, if any, has a **variant that is proved**;
+4. **every obligation in it is proved**, under its `require`.
+
+Then Z3 is given its definition, with the routines it calls in a cycle, as
+`define-funs-rec`, guarded by its precondition:
+
+```smt2
+(define-fun-rec sum_to ((n Int)) Int
+  (ite (and (<= 0 n) (<= n 1000000))
+       (ite (= n 0) 0 (+ n (sum_to (- n 1))))
+       (sum_to_outside n)))
+```
+
+and each use, a call as today, with its precondition an obligation where it
+runs, is the term `(sum_to k)`, which Z3 unfolds as far as a proof needs.
+
+Each condition stops a way of proving something false:
+
+- **Without termination**, a definition can say `f(x) = f(x) + 1`, and then
+  every obligation in the file is proved. The guard makes the recursion run
+  only where the variant is proved to decrease.
+- **Without its obligations proved**, the definition computes with
+  mathematical integers where the program would raise: a contract proved
+  with it could still fail when the program runs. Proved, the two agree on
+  every input that meets its `require`.
+- **With a loop**, the body's result is known only through the loop's
+  invariant, so it is not a term. Such a function is still used by its
+  contract, and followed four calls deep, as now.
+
+A function's own proof never uses its own definition, or those of its
+cycle: a recursive call is judged by its contract, as now. That is
+induction, and it is sound because the recursion is proved to end.
+
+At first, definitions are of functions whose parameters and result are
+values: `Integer`, `Boolean`, `Char` and `String`. Functions that read
+arrays come next: the definition takes the heaps it reads as more
+arguments, and each use passes the heap at that point, so that a definition
+read before an array changes is not used after.
+
+`nex verify` says, for each function used in a proof, whether it was used as
+a definition, and if not, which condition it does not meet.
+
+#### Lemmas
+
+A lemma states a fact and proves it. Its parameters stand for every value
+that meets its `require`:
+
+```nex
+lemma sum_formula(n: Integer)
+  require
+    in_range: 0 <= n and n <= 1000000
+  variant
+    n
+  do
+    if n > 0 then
+      sum_formula(n - 1)
+    end
+  ensure
+    closed_form: 2 * sum_to(n) = n * (n + 1)
+  end
+
+function triangle(n: Integer): Integer
+  require
+    in_range: 0 <= n and n <= 1000000
+  do
+    sum_formula(n)
+    result := n * (n + 1) / 2
+  ensure
+    same: result = sum_to(n)
+  end
+```
+
+Z3 cannot prove `triangle` alone: it needs `sum_to` at every `n`. The call
+`sum_formula(n)` gives it the closed form at the `n` it needs, and the lemma
+proves the closed form by induction: its body calls itself at `n - 1`, whose
+`ensure` is assumed, and the definition of `sum_to` does the rest.
+
+- **Syntax.** `lemma` begins a top-level declaration, as `function` does, and
+  takes no result. It is a word only there, before a name and `(`. Its body
+  is ghost code.
+- **A call** is a statement, in a routine, a loop or another lemma. In a
+  proof, its `require` is an obligation and its `ensure` is assumed after it.
+- **A lemma is proved** as a routine is, and must also end and raise nothing:
+  its recursion needs a variant, and every obligation in its body must be
+  proved. The calls of it are removed when the program runs, so a lemma that
+  never ended, or raised, would never be caught: the proofs that call it
+  would rest on a fact no run checks.
+- **A lemma that is not proved** can still be called. The routines whose
+  proofs call it are reported as "proved, assuming `sum_formula`, which is
+  not proved", as decision 13's assumption is named.
+- **When the program runs**, calls of lemmas are removed, by both backends.
+- **`nex check` runs lemmas as tests**: it calls each one with inputs that
+  meet its `require` and checks its `ensure`, which finds a false lemma before
+  any time is spent proving it. That works because quantifiers range over
+  finite things, so a lemma's body and contracts can be run.
+
+Lemmas about an object's state, in a class, are left until an example needs
+them.
+
+#### Ghost code
+
+A ghost variable exists only for proofs. It records something the program
+does not need, such as where an element was found, so that an invariant can
+say it:
+
+```nex
+function largest(xs: Array[Integer]): Integer
+  require
+    not_empty: not xs.is_empty
+  do
+    ghost let found_at := 0
+    result := xs.get(0)
+    across 1 |..| xs.length - 1 as i
+    invariant
+      known: 0 <= found_at and found_at < xs.length and result = xs.get(found_at)
+    do
+      if xs.get(i) > result then
+        result := xs.get(i)
+        found_at := i
+      end
+    end
+  ensure
+    an_element: across xs as x some x = result end
+  end
+```
+
+Without `found_at`, the invariant would need a `some`, which Z3 finds harder
+to keep than an equation.
+
+- **Ghost statements** are a `ghost let`, an assignment to a ghost variable,
+  and a call of a lemma. An `if` or a loop whose body has only ghost
+  statements is ghost too.
+- **The type checker keeps ghost values out of the program:**
+  - a variable that is not ghost cannot be given a value that reads a ghost
+    variable;
+  - a statement that is not ghost cannot be under a condition that reads one;
+  - ghost code changes nothing the program has: it calls only pure
+    functions, queries and lemmas, and assigns no field, array, map or set.
+- **Ghost loops and recursion must end, and ghost code must raise nothing,**
+  for the reason lemmas must: they are removed when the program runs.
+- **When the program runs**, ghost statements are removed, by both backends,
+  so a program with ghost code runs exactly as it would without it.
+
+`ghost` is a word only before `let`. Ghost fields and parameters are left
+until an example needs them.
+
+#### What stage D leaves out
+
+- `calc` blocks: a chain of `assert`s does the same.
+- Definitions hidden from Z3 until asked for (Dafny's `opaque` and
+  `reveal`), which large proofs use to keep Z3 fast.
+- Unbounded quantifiers, quantifiers over every object of a class, lemmas in
+  classes, and ghost fields and parameters.
+- Lexicographic variants.
+
+Each is added when an example needs it.
+
+### Generics and function values
+
+These are the parts of the language stage C leaves out, besides `Real`. They
+change no syntax.
+
+#### Generic routines and classes
+
+A generic routine or class is proved once, for every type its parameters may
+be. A type parameter `T` is a sort of its own in Z3, with nothing known of its
+values.
+
+- **`=` on `T` has no properties at all,** not even that `x = x`: for `Real`,
+  `0.0 / 0.0` is not equal to itself, and `T` may be `Real`. So a postcondition
+  `value = v` after `value := v` is not proved, rightly; `value == v` and
+  contracts that do not compare `T`s are.
+- **A constraint** `T -> Comparable` gives the contracts of `Comparable`'s
+  features at calls of them, as a call bound at run time is judged by the
+  declared class's contract.
+- **Fields of a generic class** are kept per instance: each object is a
+  `Box[Integer]` or a `Box[String]`, never both, so `Box[Integer].value` is a
+  map of its own, from references to `Integer`s. The class's own methods are
+  proved with the map for `Box[T]`; callers use their contracts with `T`
+  replaced, and read fields through the map of their instance.
+
+In the measurement after step 11.2, 88 routines were left out because of a
+generic class.
+
+#### Function values
+
+Today a call of a function value may change anything, and what it returns is
+not known.
+
+- **What a call may change** is the union of what every `fn` literal and
+  routine in the program that fits the function's type may change. A
+  program is checked whole, so every one is known, as every override is,
+  and the union is sound.
+- **What it returns** is known when the value is: a local given a `fn`
+  literal once, and never assigned again, is followed into the literal's
+  body, with the literal's `require` an obligation at the call. Otherwise
+  nothing is known of it.
+- **Contracts on function types**, such as a parameter that must be given a
+  function returning at least its argument, would need new syntax. They are
+  left until a measurement shows how many proofs they would help.
 
 ### Keeping C and D possible
 
@@ -1000,7 +1333,9 @@ These choices cost little now and avoid rewriting A and B later:
    about the second.
 4. **New words are not reserved.** `modifies` and any words for stage D should
    be keywords only where the clause can appear, so that existing programs that
-   use them as names still compile.
+   use them as names still compile. Stage D's words are `lemma`, before a
+   name and `(` at the top level; `ghost`, before `let`; and `all` and
+   `some`, after `across ... as x`. Its one new symbol is `|..|`.
 
 ### What is not covered
 
@@ -1803,6 +2138,43 @@ B](#what-is-still-unknown-after-stage-b).)
     Whether to add a `modifies` clause was decided after part 5: not for
     now ([Is `modifies` needed?](#is-modifies-needed)).
 
+12. **Stage D: help for hard proofs.** In five parts, in this order, since
+    each later one needs the earlier: a definition or a lemma that may not
+    end can prove anything. Parts 1, 2, 4 and 5 change the syntax, so each
+    also changes the grammar, the walker, both backends, the type checker,
+    the formatter, `docs/ref`, the editor modes, the Definition of Nex and,
+    where it teaches the feature, Programming with Nex.
+    1. **Termination.** A routine's `variant`, checked at each call in a
+       cycle when the program runs, on both backends, and an obligation
+       "the recursion ends" in `nex verify` ([Termination](#termination)).
+    2. **Quantifiers.** The `across ... all ... end` and `some` expressions,
+       and `lo |..| hi` after `across`, in statements too
+       ([Quantifiers](#quantifiers)).
+    3. **Functions as definitions.** First for functions of values, then
+       for functions that read arrays ([Functions as
+       definitions](#functions-as-definitions)).
+    4. **Lemmas.** Declarations, calls removed by both backends, their
+       proofs, the report of proofs that assume a lemma not proved, and
+       `nex check` running lemmas as tests ([Lemmas](#lemmas)).
+    5. **Ghost code.** `ghost let`, the type checker's rules that keep ghost
+       values out of the program, and ghost statements removed by both
+       backends ([Ghost code](#ghost-code)).
+
+    Programs in `examples/` rarely need any of this, so the measure of
+    stage D is a set of programs written for it, in `examples/proofs/`:
+    binary search, insertion sort, sums and their closed forms, the greatest
+    common divisor and the largest element, each proved in full with what
+    stage D gives. They are also the examples for the first use in [What it
+    is for](#what-it-is-for): teaching the difference between a test and a
+    proof.
+13. **Generics and function values.** No syntax changes.
+    1. **Generic routines and classes**, proved once for every type, with
+       fields kept per instance ([Generic routines and
+       classes](#generic-routines-and-classes)).
+    2. **Function values**: what a call may change, from every `fn` literal
+       and routine that fits, and what it returns where the value is known
+       ([Function values](#function-values)).
+
 Expect step 2 to find few errors by itself, since code that *always* fails is
 rare. Its main value is the base it gives step 3.
 
@@ -1835,6 +2207,19 @@ rare. Its main value is the base it gives step 3.
 - **Installing Z3:** both installers and the first run of `nex verify`, on each
   system Z3 is built for. Also a download that does not match its checksum, a
   system with no built Z3, `NEX_Z3`, and a different version on the `PATH`.
+- **Termination:** a variant that does not decrease raises when the program
+  runs, on both backends, through direct and mutual recursion and an
+  override; and a function whose variant is not proved is never used as a
+  definition.
+- **Definitions:** planted functions that do not end, that overflow on some
+  input meeting their `require`, or that have a loop, are not used as
+  definitions, and nothing false is proved with them. Proofs that use a
+  definition are checked by running them, as stage B's are.
+- **Lemmas:** a false lemma is not proved, `nex check` finds an input that
+  breaks it, and a routine that calls it is reported as assuming it.
+- **Ghost code:** the type checker rejects each way a ghost value could reach
+  the program; and every program in `examples/proofs/` prints exactly the
+  same with its ghost code and lemma calls deleted by hand.
 - **Existing programs:** the full test suite and every file in `examples/`
   still pass. A new rejection there is either a real mistake or a bug in this
   check.
@@ -1846,7 +2231,7 @@ rare. Its main value is the base it gives step 3.
 - Requiring a program to be proved. `nex verify` reports, and nothing else
   depends on what it finds.
 - Guessing loop invariants.
-- Stages C and D, for now.
+- Unbounded quantifiers in contracts that run (decision 14).
 
 ## Decisions
 
@@ -1889,6 +2274,19 @@ rare. Its main value is the base it gives step 3.
     routine starts, but for a parameter that may be `this` in a helper. Nex
     does not check them there, so the report names each routine that
     assumes them. See [Class invariants](#class-invariants).
+14. **Every contract can still be run.** A quantifier ranges over an
+    interval of integers or a collection; an unbounded "for every" is a
+    lemma's parameter. See [Every contract can still be
+    run](#every-contract-can-still-be-run).
+15. **A recursion's variant is checked when the program runs**, at each call
+    in a cycle, as a loop's is on each pass.
+16. **A function is used as a definition only when it is pure, has no loop,
+    is proved to end, and has every obligation proved**, so that Z3's
+    definition can neither prove something false nor disagree with a run.
+17. **Lemmas and ghost code are never run, so they must be proved to end and
+    to raise nothing.** A proof that calls a lemma not proved says so.
+18. **Generic code is proved once for every type**, and `=` on a type
+    parameter has no properties, since for `Real` it is not even reflexive.
 
 ## Bugs found while writing this
 
