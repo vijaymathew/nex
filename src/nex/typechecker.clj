@@ -3672,7 +3672,10 @@
   "The kind of value nex.prove follows a value of type T as: type-kind's,
    :char for a Char, [:array k] for an Array (not detachable) of a type of
    kind k but an array, or [:ref C] for an object of the program's class
-   C, [:ref C :nil] when the type is detachable, `?C`."
+   C, [:ref C :nil] when the type is detachable, `?C`. A Map (not
+   detachable) whose keys are Integers, Booleans, Strings or Chars is
+   [:map k v], with v the kind of its values when they are of one of those,
+   an array of them, or an attached object; a Set of them, [:set k]."
   [env t]
   (or (type-kind env t)
       (when (or (string? t) (map? t))
@@ -3687,7 +3690,19 @@
             (and (map? e) (= "Array" (:base-type e)) (not (:detachable e))
                  (= 1 (count (or (:type-args e) (:type-params e)))))
             (let [k (prove-kind env (first (or (:type-args e) (:type-params e))))]
-              (when (keyword? k) [:array k])))))))
+              (when (keyword? k) [:array k]))
+            (and (map? e) (#{"Map" "Set"} (:base-type e)) (not (:detachable e)))
+            (let [args (or (:type-args e) (:type-params e))
+                  scalar? #{:int :bool :str :char}
+                  ks (mapv #(prove-kind env %) args)]
+              (case (:base-type e)
+                "Set" (when (and (= 1 (count ks)) (scalar? (first ks))) [:set (first ks)])
+                "Map" (let [[k v] ks]
+                        (when (and (= 2 (count ks)) (scalar? k)
+                                   (or (scalar? v)
+                                       (and (vector? v) (= :array (first v)))
+                                       (and (vector? v) (= :ref (first v)) (= 2 (count v)))))
+                          [:map k v])))))))))
 
 (defn- fact-kind
   "The kind of range NAME can have facts of, as ENV sees it: :int for an

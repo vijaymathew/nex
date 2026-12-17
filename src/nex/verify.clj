@@ -765,9 +765,16 @@
                      (phase-text phase))
       :index (str "`" text "` is within the " (if (= :array (:in o)) "array" "string")
                   (phase-text phase))
+      :key (str "`" text "` gets a key the map holds" (phase-text phase))
       text)))
 
 (defn- line-of [node] (or (:dbg/line node) 0))
+
+(defn- held-by
+  "What the heap variable NAME says what they hold of: arrays, or maps and
+   sets."
+  [name]
+  (if (and (string? name) (re-find #"^#(keys|vals|size):" name)) "maps and sets" "arrays"))
 
 (defn- origin-text
   "Where a value nothing is known of came from (nex.prove/fresh!), in
@@ -782,11 +789,11 @@
     (and changed (prove/field-name (:name origin)))
     (str "the field `" (prove/field-name (:name origin)) "` of every object after `"
          (or (source changed) "...") "`, which may change it")
-    changed (str "what the arrays hold after `" (or (source changed) "...") "`, which may change them")
+    changed (str "what the " (held-by (:name origin)) " hold after `" (or (source changed) "...") "`, which may change them")
     (prove/field-name (:name origin)) (str "the field `" (prove/field-name (:name origin))
                                            "` of every object after some passes of the loop at line "
                                            (line-of (:loop origin)))
-    (prove/heap-name? (:name origin)) (str "what the arrays hold after some passes of the loop at line "
+    (prove/heap-name? (:name origin)) (str "what the " (held-by (:name origin)) " hold after some passes of the loop at line "
                                            (line-of (:loop origin)))
     element (str "`" element "`, an element of what the loop goes over")
     (:loop origin) (str "`" (:name origin) "` after some passes of the loop at line "

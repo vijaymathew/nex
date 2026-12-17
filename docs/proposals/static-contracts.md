@@ -13,10 +13,10 @@ installers and `nex verify` getting Z3 (`src/nex/z3_install.clj`),
 step 8, loops, step 9, running what Z3 finds (`src/nex/confirm.clj`), and
 step 10, stage B: strings and arrays in proofs, `all` and `any` with pure
 functions, and `across ... after` (but for `Set` and `Map` in proofs).
-Stage C, objects, is designed as step 11, and its first four parts are
-done: conversions, objects read, what a routine may change, and
-constructors and class invariants. This proposal covers the steps after
-them.
+Stage C, objects, is designed as step 11, and its five parts are done:
+conversions, objects read, what a routine may change, constructors and
+class invariants, and `Map` and `Set`. This proposal covers the steps
+after them.
 
 ## Summary
 
@@ -764,7 +764,8 @@ What can be *proved* depends on what is known about the cursor:
 | any other cursor | only what the invariant says | no |
 
 The first two rows need a body that does not change the collection. (Step
-10.4 does the first; `Set` and `Map` are not yet followed in proofs at all.)
+10.4 does the first, and step 11.5 the second for a `Set`; a `Map`'s
+entries are not followed yet.)
 In the last
 row the invariant is still proved, and still useful: if it says `total >= 0`,
 that is known after the loop. But nothing connects `seen` to the object looped
@@ -1757,7 +1758,40 @@ B](#what-is-still-unknown-after-stage-b).)
        are the same 23.
     5. **`Map` and `Set`**, as references with contents, as arrays are, and
        the `Set` and `Map` row of [the elements an `across` has
-       visited](#the-elements-an-across-has-visited).
+       visited](#the-elements-an-across-has-visited). Done for a `Map`
+       whose keys are `Integer`s, `Boolean`s, `String`s or `Char`s, kinds
+       whose `=` is Z3's, and whose values are of those, an array of them,
+       or an attached object; and for a `Set` of those. Of each kind, three
+       heap variables say which keys each holds, each key's value and how
+       many keys; where a size is read, it is from 0 to Java's limit and 0
+       exactly when no key is held. A map's `get` of a key it lacks raises
+       (`key_must_exist`), so it is an obligation, `:key`, which a run of a
+       function that makes the map confirms. `put`, `remove` and `add` keep
+       the size as Nex does: one more only for a key not held. `union`,
+       `intersection`, `difference` and `symmetric_difference` make a new
+       set, with bounds on its size. A command of a map or a set that is not
+       followed changes the arrays, maps and sets, as an array's does.
+
+       An `across` over a set of a kind followed, whose body changes
+       nothing, gives the set's elements in an order not known: each is in
+       the set, each comes once, and every one comes, so `seen` is exactly
+       its elements, in an unknown order, as the table says. A function
+       that counts them proves `result = s.size`. An `across` over a `Map`
+       gives `Map_Entry`s, which are not followed; that row is still to do.
+
+       That each key `keys` or `to_array` lists is one the map holds was
+       said at first, as a quantifier. Over maps keyed by Strings it made
+       Z3 spend 6 to 12 seconds on each question it could not decide: the
+       spreadsheet example took 56 seconds instead of 9. No proof in the
+       examples used it, so it is not said. Questions about maps and sets get
+       a smaller work limit too, as String questions do.
+
+       Across `examples/` and `lib/`, measured with the same script: 27
+       more routines have obligations (1,064), and 6 more are proved in
+       full (259); of the 78 `get`s, 29 are proved and 49 unknown; 3 more
+       `check`s (59), 8 more position checks (376) and 8 more overflow
+       checks (579) are proved. No proof is lost, and the failed
+       obligations are the same 23. The run takes 363 seconds against 378.
 
     Whether to add a `modifies` clause is decided after part 4 ([Is
     `modifies` needed?](#is-modifies-needed)).

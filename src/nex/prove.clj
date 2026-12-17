@@ -19,6 +19,7 @@
      :variant-decreases  and is smaller where the next pass starts
      :index     a position given to `char_at` or `substring` is in the string,
                 or to an array's `get`, `set`, `add_at` or `remove` in the array
+     :key       a key given to a map's `get` is one of its keys
 
    Each obligation is stated with only what is known *before* it runs: the
    precondition, the path condition, and what earlier code made true. Code
@@ -60,7 +61,8 @@
 
    An array of Integers, Booleans, Strings or Chars is followed too: see
    Arrays below. A call that may change an array, as nex.verify's effects
-   tell, makes what every array holds unknown.
+   tell, makes what every array holds unknown. So are a Map with keys of
+   one of those kinds and a Set of them: see Maps and sets below.
 
    A part of an expression that cannot be translated (a field, a feature
    call, a `Real`) is a value nothing is known of, when its sort is known;
@@ -85,6 +87,28 @@
   [sort]
   (when (and (vector? sort) (= :array (first sort))) (second sort)))
 
+(defn- map-kind?
+  "Whether SORT is [:map k v], a Map with keys of kind k and values of
+   kind v."
+  [sort]
+  (and (vector? sort) (= :map (first sort))))
+
+(defn- set-kind?
+  "Whether SORT is [:set k], a Set of values of kind k."
+  [sort]
+  (and (vector? sort) (= :set (first sort))))
+
+(defn- collection?
+  "Whether SORT is a Map's or a Set's."
+  [sort]
+  (or (map-kind? sort) (set-kind? sort)))
+
+(defn- reference?
+  "Whether a value of SORT is a reference to what may change, an array, a
+   map or a set, whose `=` compares what they hold."
+  [sort]
+  (boolean (or (array-kind sort) (collection? sort))))
+
 (defn- ref-class
   "C, when SORT is [:ref C], an object of the program's class C, or [:ref
    C :nil], one that may be nil (`?C`)."
@@ -104,6 +128,11 @@
    followed in it."
   {})
 
+(def ^:dynamic ^:private *collection-kinds*
+  "While a routine's obligations are made, {tag kind} of the maps and sets
+   followed in it (kind-tag)."
+  {})
+
 (defn- sort-name
   "SORT as Z3's: an array is a reference, an Int; what the arrays of
    element kind k hold, [:elems k], maps each to its contents, [:contents
@@ -111,10 +140,17 @@
   [sort]
   (if (vector? sort)
     (case (first sort)
-      (:array :ref) "Int"
+      (:array :ref :map :set) "Int"
       :contents (str "(Array Int " (sort-name (second sort)) ")")
       :elems (str "(Array Int (Array Int " (sort-name (second sort)) "))")
-      :field (str "(Array Int " (sort-name (second sort)) ")"))
+      :field (str "(Array Int " (sort-name (second sort)) ")")
+      ;; of a map or set kind ck: which keys one holds, and each's value
+      :keyset (str "(Array " (sort-name (second (second sort))) " Bool)")
+      :keysets (str "(Array Int " (sort-name [:keyset (second sort)]) ")")
+      :valmap (let [[_ k v] (second sort)] (str "(Array " (sort-name k) " " (sort-name v) ")"))
+      :valmaps (str "(Array Int " (sort-name [:valmap (second sort)]) ")")
+      ;; a position for each key of a set of kind ck
+      :positions (str "(Array " (sort-name (second (second sort))) " Int)"))
     ({:int "Int" :bool "Bool" :str "String" :char "String" :lengths "(Array Int Int)" :nil "Int"} sort)))
 
 (defn- value-facts
@@ -183,6 +219,8 @@
     (when origin (swap! (:origins ctx) assoc sym origin))
     (when-let [k (array-kind sort)]
       (swap! (:refs ctx) update k (fnil conj []) sym))
+    (when (collection? sort)
+      (swap! (:refs ctx) update sort (fnil conj []) sym))
     {:sort sort :term sym}))
 
 (defn- origins-in
@@ -284,6 +322,20 @@
 (defn- elems-name [k] (str "#elems:" (name k)))
 (defn- length-name [k] (str "#length:" (name k)))
 
+(defn- kind-tag
+  "The kind K in a word, for the name of a heap variable."
+  [k]
+  (cond
+    (keyword? k) (name k)
+    (array-kind k) (str "array-" (name (array-kind k)))
+    (ref-class k) (str "ref-" (ref-class k))
+    (map-kind? k) (str "map-" (kind-tag (second k)) "-" (kind-tag (nth k 2)))
+    (set-kind? k) (str "set-" (kind-tag (second k)))))
+
+(defn- keys-name [ck] (str "#keys:" (kind-tag ck)))
+(defn- vals-name [ck] (str "#vals:" (kind-tag ck)))
+(defn- size-name [ck] (str "#size:" (kind-tag ck)))
+
 (defn heap-name?
   "Whether NAME is one of the heap variables, not a variable of the
    program."
@@ -309,6 +361,8 @@
   (cond
     (str/starts-with? name "#elems:") [:elems (keyword (subs name 7))]
     (field-heap-name? name) [:field (get *field-kinds* name)]
+    (str/starts-with? name "#keys:") [:keysets (get *collection-kinds* (subs name 6))]
+    (str/starts-with? name "#vals:") [:valmaps (get *collection-kinds* (subs name 6))]
     :else :lengths))
 
 (defn- heap-of
@@ -368,12 +422,13 @@
   (contains? @(:heap ctx) (elems-name k)))
 
 (def ^:private array-writers
-  "The features that change an array."
-  #{"set" "add" "add_at" "remove"})
+  "The features that change an array, a map or a set."
+  #{"set" "add" "add_at" "remove" "put"})
 
 (def ^:private array-makers
-  "The features that make a new array."
-  #{"reverse" "clone" "take" "drop" "concat" "sort" "slice" "take_last" "drop_last"})
+  "The features that make a new array, map or set."
+  #{"reverse" "clone" "take" "drop" "concat" "sort" "slice" "take_last" "drop_last"
+    "keys" "values" "to_array" "union" "difference" "intersection" "symmetric_difference"})
 
 (defn- writes?
   "Whether running NODES (expressions or statements) may change what an
@@ -386,6 +441,8 @@
               (map? n) (case (:type n)
                          :anonymous-function false
                          :array-literal (or makes? (boolean (some walk (:elements n))))
+                         (:map-literal :set-literal)
+                         (or makes? (boolean (some walk (vals (dissoc n :type)))))
                          :create (or makes? (changes? ctx n) (boolean (some walk (:args n))))
                          :call (or (contains? array-writers (:method n))
                                    (and makes? (contains? array-makers (:method n)))
@@ -566,8 +623,8 @@
 (defn- leaf-summary
   "What the call or `create` NODE may change, when what it runs is no
    routine of the program: from what the type checker found it does (its
-   :effect-of). A command of an array changes arrays; of another of Nex's
-   collections, or a cursor, nothing followed; anything else, anything."
+   :effect-of). A command of an array, a map or a set changes them; of a
+   cursor or a Map_Entry, nothing followed; anything else, anything."
   ([ctx node] (leaf-summary ctx node false))
   ([ctx node routines-counted?]
   (cond
@@ -597,8 +654,8 @@
         (normal-summary
          (set (for [r (:changes e)]
                 (if-let [[_ t] (re-matches #"calls \S+ on an? (\S+)" r)]
-                  (cond (= "Array" t) :arrays
-                        (#{"Map" "Set" "Map_Entry" "Cursor" "ArrayCursor" "StringCursor" "MapCursor" "SetCursor"} t) nil
+                  (cond (#{"Array" "Map" "Set"} t) :arrays
+                        (#{"Map_Entry" "Cursor" "ArrayCursor" "StringCursor" "MapCursor" "SetCursor"} t) nil
                         :else :all)
                   :all)))))))))
 
@@ -1025,6 +1082,223 @@
                        (value [:array k] (:term (allocate! ctx k (str "(+ " @n " " n2 ")")
                                                            (shifted (str "(ite (< |#j| " @n ") (select " @c " |#j|) (select "
                                                                          c2 " (- |#j| " @n ")))")))))))
+      nil)))
+
+;; ---------------------------------------------------------------------------
+;; Maps and sets
+;;
+;; A map or a set is a reference too, as an array is (docs/proposals/
+;; static-contracts.md, Stage C). Of each kind ck followed, [:map k v] or
+;; [:set k], three heap variables say what they hold: "#keys:ck", which
+;; keys each holds, a map from key to Boolean; "#vals:ck", for a map, each
+;; key's value; and "#size:ck", how many keys each holds. Keys are of
+;; kinds whose `=` is Z3's, so a key is one Z3 can tell apart. A map's `get`
+;; of a key it lacks raises: an obligation (:key). What holds of every map
+;; and set is assumed where its size is read: it is from 0 to Java's limit,
+;; and 0 exactly when it holds no key.
+
+(defn- followed-collection?
+  "Whether maps or sets of kind CK are followed in this routine."
+  [ctx ck]
+  (contains? @(:heap ctx) (keys-name ck)))
+
+(defn- no-keys [ck]
+  (str "((as const " (sort-name [:keyset ck]) ") false)"))
+
+(defn- keys-of
+  "Which keys the map or set R, of kind CK, holds, as NODE reads it."
+  [ctx ck r node]
+  (if (:chaotic ctx)
+    (:term (fresh! ctx [:keyset ck] {:opaque node}))
+    (str "(select " (get @(:heap ctx) (keys-name ck)) " " r ")")))
+
+(defn- vals-of
+  "Each key's value in the map R, of kind CK, as NODE reads it."
+  [ctx ck r node]
+  (if (:chaotic ctx)
+    (:term (fresh! ctx [:valmap ck] {:opaque node}))
+    (str "(select " (get @(:heap ctx) (vals-name ck)) " " r ")")))
+
+(defn- size-of
+  "How many keys the map or set R, of kind CK, holds, as NODE reads it
+   where GUARD holds: from 0 to Java's limit, and 0 exactly when it holds
+   none."
+  [ctx ck r node guard]
+  (if (:chaotic ctx)
+    (let [t (:term (fresh! ctx :int {:opaque node}))]
+      (assume! ctx guard (str "(<= 0 " t " " max-length ")"))
+      t)
+    (let [t (str "(select " (get @(:heap ctx) (size-name ck)) " " r ")")]
+      (assume! ctx guard (str "(and (<= 0 " t " " max-length ") (= (= " t " 0) (= "
+                              (keys-of ctx ck r node) " " (no-keys ck) ")))"))
+      t)))
+
+(defn- write-collection!
+  "The map or set R, of kind CK, now holds the keys KEYS, with the values
+   VALS, and SIZE of them (each nil: as before)."
+  [ctx ck r keys vals size]
+  (when-not (:chaotic ctx)
+    (doseq [[n t] [[(keys-name ck) keys] [(vals-name ck) vals] [(size-name ck) size]]
+            :when t]
+      (swap! (:heap ctx) update n #(str "(store " % " " r " " t ")")))))
+
+(defn- allocate-collection!
+  "A new map or set of kind CK, holding KEYS, with VALS, SIZE of them."
+  [ctx ck keys vals size]
+  (let [others (get @(:refs ctx) ck)
+        r (:term (fresh! ctx ck nil))]
+    (doseq [o others]
+      (assume! ctx "true" (str "(not (= " r " " o "))")))
+    (write-collection! ctx ck r keys (when (map-kind? ck) vals) size)
+    {:sort ck :term r}))
+
+(defn- empty-collection!
+  "A new empty map or set of kind CK."
+  [ctx ck]
+  (allocate-collection! ctx ck (no-keys ck)
+                        (when (map-kind? ck)
+                          (let [v (nth ck 2)]
+                            (str "((as const " (sort-name [:valmap ck]) ") "
+                                 (if (keyword? v) (default-value v) "0") ")")))
+                        "0"))
+
+(defn- with-key
+  "After KEY is put in what holds KEYS, SIZE of them: [keys size]."
+  [keys size key]
+  [(str "(store " keys " " key " true)")
+   (str "(ite (select " keys " " key ") " size " (+ " size " 1))")])
+
+(defn- without-key
+  "After KEY is taken out of what holds KEYS, SIZE of them: [keys size]."
+  [keys size key]
+  [(str "(store " keys " " key " false)")
+   (str "(ite (select " keys " " key ") (- " size " 1) " size ")")])
+
+(defn- collection-literal
+  "NODE, `{k: v, ...}` or `#{a, b, ...}`, a new map or set, of kind CK
+   when given (else of its keys' and values' kinds)."
+  [ctx st node guard mode ck]
+  (let [map? (= :map-literal (:type node))
+        pairs (if map?
+                (mapv (fn [e] [(expression ctx st (:key e) guard mode) (expression ctx st (:value e) guard mode)])
+                      (:entries node))
+                (mapv (fn [e] [(expression ctx st e guard mode) nil]) (:elements node)))
+        [k0 v0] (first pairs)
+        ck (or ck (when (and k0 (#{:int :bool :str :char} (:sort k0)))
+                    (if map?
+                      (when (#{:int :bool :str :char} (:sort v0)) [:map (:sort k0) (:sort v0)])
+                      [:set (:sort k0)])))
+        parts (mapcat identity pairs)]
+    (if (and ck (followed-collection? ctx ck)
+             (every? (fn [[k v]] (and (= (second ck) (:sort k)) (:term k)
+                                      (or (not map?) (and (:term v) (compatible? (nth ck 2) (:sort v))))))
+                     pairs))
+      (let [e (empty-collection! ctx ck)
+            [keys vals size] (reduce (fn [[keys vals size] [k v]]
+                                       (let [[keys' size'] (with-key keys size (:term k))]
+                                         [keys' (when vals (str "(store " vals " " (:term k) " " (:term v) ")")) size']))
+                                     [(no-keys ck)
+                                      (when map? (str "(select " (get @(:heap ctx) (vals-name ck)) " " (:term e) ")"))
+                                      "0"]
+                                     pairs)]
+        (write-collection! ctx ck (:term e) keys vals size)
+        (apply with-opaque e (remove nil? parts)))
+      (apply with-opaque {:opaque node} (remove nil? parts)))))
+
+(defn- empty-collection-node?
+  "Whether NODE makes an empty map or set: `{}`, `#{}`, or `create Map[K,
+   V]` or `create Set[T]` with no constructor."
+  [node]
+  (and (map? node)
+       (or (and (= :map-literal (:type node)) (empty? (:entries node)))
+           (and (= :set-literal (:type node)) (empty? (:elements node)))
+           (and (= :create (:type node)) (#{"Map" "Set"} (:class-name node))
+                (nil? (:constructor node)) (empty? (:args node))))))
+
+(defn- elements-in
+  "That each of the first N elements of the array contents C is a key of
+   KEYS."
+  [c n keys]
+  (str "(forall ((|#j| Int)) (=> (and (<= 0 |#j|) (< |#j| " n ")) (select " keys " (select " c " |#j|))))"))
+
+(defn- collection-feature
+  "NODE, a call of a feature of the map or set S (translated), of kind CK,
+   with its arguments translated to AS, as Z3's: nil when it is not one of
+   those followed. A map's `get` of a key it lacks raises: an obligation
+   (:key)."
+  [ctx {:keys [method] :as node} s ck as guard mode]
+  (let [r (:term s)
+        k (second ck)
+        vk (when (map-kind? ck) (nth ck 2))
+        term-of (fn [i sort]
+                  (let [e (get as i)]
+                    (if (and (:term e) (compatible? sort (:sort e)) (not= :nil (:sort e)))
+                      (:term e)
+                      (:term (fresh! ctx sort {:opaque (or (:opaque e) (get (:args node) i))})))))
+        value (fn [sort term] (apply with-opaque {:sort sort :term term} s as))
+        void {:sort :void :term "true"}
+        n (delay (size-of ctx ck r node guard))
+        ks (delay (keys-of ctx ck r node))
+        vs (delay (vals-of ctx ck r node))
+        read-value (fn [v]
+                     (doseq [f (value-facts vk v)] (assume! ctx guard f))
+                     (known-object! ctx vk v)
+                     (value vk v))
+        ;; a new array of kind ak, N long. That each element is a key is
+        ;; not said: as a quantifier over every question after it, it can
+        ;; cost Z3 seconds a question.
+        listed (fn [ak]
+                 (when (and (#{:int :bool :str :char} ak) (followed? ctx ak))
+                   (value [:array ak] (:term (allocate! ctx ak @n (:term (fresh! ctx [:contents ak] nil)))))))
+        other (fn []
+                ;; another set of the same kind: what it holds, and how many
+                (let [o (first as)]
+                  (when (and (= ck (:sort o)) (:term o) (not (:opaque o)))
+                    [(keys-of ctx ck (:term o) node) (size-of ctx ck (:term o) node guard)])))
+        combined (fn [keys bounds]
+                   (let [e (allocate-collection! ctx ck keys nil nil)
+                         m (size-of ctx ck (:term e) node guard)]
+                     (assume! ctx guard (bounds m))
+                     (value ck (:term e))))]
+    (case [(if vk :map :set) method (count as)]
+      ([:map "size" 0] [:set "size" 0]) (value :int @n)
+      ([:map "is_empty" 0] [:set "is_empty" 0]) (value :bool (str "(= " @n " 0)"))
+      ([:map "contains_key" 1] [:set "contains" 1]) (value :bool (str "(select " @ks " " (term-of 0 k) ")"))
+      [:map "get" 1] (let [key (term-of 0 k)]
+                       (check! ctx mode guard (str "(select " @ks " " key ")") {:kind :key :node node})
+                       (read-value (str "(select " @vs " " key ")")))
+      [:map "try_get" 2] (let [key (term-of 0 k) d (term-of 1 vk)]
+                           (read-value (str "(ite (select " @ks " " key ") (select " @vs " " key ") " d ")")))
+      ([:map "set" 2] [:map "put" 2]) (let [key (term-of 0 k) v (term-of 1 vk)
+                                            [keys size] (with-key @ks @n key)]
+                                        (write-collection! ctx ck r keys (str "(store " @vs " " key " " v ")") size)
+                                        void)
+      [:set "add" 1] (let [[keys size] (with-key @ks @n (term-of 0 k))]
+                       (write-collection! ctx ck r keys nil size)
+                       void)
+      ([:map "remove" 1] [:set "remove" 1]) (let [[keys size] (without-key @ks @n (term-of 0 k))]
+                                              (write-collection! ctx ck r keys nil size)
+                                              void)
+      [:map "keys" 0] (listed k)
+      [:map "values" 0] (listed vk)
+      [:set "to_array" 0] (listed k)
+      ;; a deep copy: values that are references are new ones
+      ([:map "clone" 0] [:set "clone" 0])
+      (value ck (:term (allocate-collection! ctx ck @ks
+                                             (when vk (if (keyword? vk) @vs (:term (fresh! ctx [:valmap ck] nil))))
+                                             @n)))
+      [:set "union" 1] (when-let [[ok on] (other)]
+                         (combined (str "(lambda ((|#e| " (sort-name k) ")) (or (select " @ks " |#e|) (select " ok " |#e|)))")
+                                   #(str "(and (<= " @n " " % ") (<= " on " " % ") (<= " % " (+ " @n " " on ")))")))
+      [:set "intersection" 1] (when-let [[ok on] (other)]
+                                (combined (str "(lambda ((|#e| " (sort-name k) ")) (and (select " @ks " |#e|) (select " ok " |#e|)))")
+                                          #(str "(and (<= " % " " @n ") (<= " % " " on "))")))
+      [:set "difference" 1] (when-let [[ok on] (other)]
+                              (combined (str "(lambda ((|#e| " (sort-name k) ")) (and (select " @ks " |#e|) (not (select " ok " |#e|))))")
+                                        #(str "(and (<= " % " " @n ") (<= (- " @n " " on ") " % "))")))
+      [:set "symmetric_difference" 1] (when-let [[ok on] (other)]
+                                        (combined (str "(lambda ((|#e| " (sort-name k) ")) (xor (select " @ks " |#e|) (select " ok " |#e|)))")
+                                                  #(str "(<= " % " (+ " @n " " on "))")))
       nil)))
 
 ;; ---------------------------------------------------------------------------
@@ -1543,6 +1817,8 @@
           (value-feature ctx node s as guard mode)
           (and k (followed? ctx k))
           (array-feature ctx node s k as guard mode)
+          (and (collection? (:sort s)) (followed-collection? ctx (:sort s)))
+          (collection-feature ctx node s (:sort s) as guard mode)
           (ref-class (:sort s))
           (object-feature ctx node (ref-class (:sort s)) s as guard mode))
         (finish-call ctx node nil as guard))))
@@ -1577,8 +1853,8 @@
             (and (some #{:nil} [ls rs]) (every? #(or (= :nil %) (ref-class %)) [ls rs]))
             (let [eq (str "(= " lt " " rt ")")]
               {:sort :bool :term (if (= "=" operator) eq (negate eq))})
-            ;; arrays are equal when what they hold is
-            (and (= ls rs) (not (array-kind ls)) (not (ref-class ls)))
+            ;; arrays, maps and sets are equal when what they hold is
+            (and (= ls rs) (not (reference? ls)) (not (ref-class ls)))
             (let [eq (str "(= " lt " " rt ")")]
               {:sort :bool :term (if (= "=" operator) eq (negate eq))}))
           ("==" "!=")
@@ -1659,9 +1935,35 @@
           (= :call (:type node)) (call ctx st node guard mode)
           :else {:opaque node}))
       :array-literal (array-literal ctx st node guard mode nil)
+      (:map-literal :set-literal) (collection-literal ctx st node guard mode nil)
       :create (let [as (mapv #(expression ctx st % guard mode) (:args node))
                     [n v] as
-                    k (:sort v)]
+                    k (:sort v)
+                    named {"Integer" :int "Boolean" :bool "String" :str "Char" :char}
+                    gk (mapv named (:generic-args node))
+                    ck (case [(:class-name node) (count gk)]
+                         ["Map" 2] [:map (first gk) (second gk)]
+                         ["Set" 1] [:set (first gk)]
+                         nil)
+                    ak (array-kind (:sort n))]
+                (cond
+                  ;; `create Map[K, V]` or `create Set[T]`: an empty one
+                  (and ck (every? some? gk) (followed-collection? ctx ck)
+                       (empty-collection-node? node))
+                  (empty-collection! ctx ck)
+                  ;; `create Set.from_array(xs)`: each element is in it, and
+                  ;; it holds no more than xs has
+                  (and (= "Set" (:class-name node)) (= "from_array" (:constructor node)) (= 1 (count as))
+                       ak (followed? ctx ak) (followed-collection? ctx [:set ak]) (not (:opaque n))
+                       (or (empty? gk) (= [ak] gk)))
+                  (let [len (length-of ctx ak (:term n) node guard)
+                        c (contents-of ctx ak (:term n) node)
+                        e (allocate-collection! ctx [:set ak] (:term (fresh! ctx [:keyset [:set ak]] nil)) nil nil)
+                        m (size-of ctx [:set ak] (:term e) node guard)]
+                    (assume! ctx guard (elements-in c len (keys-of ctx [:set ak] (:term e) node)))
+                    (assume! ctx guard (str "(and (<= " m " " len ") (= (= " m " 0) (= " len " 0)))"))
+                    e)
+                  :else
                 (if (and (= "Array" (:class-name node)) (= "filled" (:constructor node)) (= 2 (count as))
                          (= :int (:sort n)) (#{:int :bool :str :char} k) (followed? ctx k))
                   ;; it raises for a negative size
@@ -1687,7 +1989,7 @@
                       ;; a new object not followed: what its constructor changes of
                       ;; it is no one else's
                       (forget! ctx node (call-summary ctx node (when routine [routine])) nil (vec as))
-                      {:opaque node}))))
+                      {:opaque node})))))
       :unary (case (:operator node)
                "not" (let [e (bool-or-fresh ctx st (:expr node) guard mode)]
                        (with-opaque {:sort :bool :term (negate (:term e))} e))
@@ -1918,15 +2220,37 @@
        :seen (:name (first more))
        :body (vec (remove :contract-only (butlast (rest body))))})))
 
+(defn- set-order
+  "For the set S, of kind CK, in ST0: the order a cursor gives its elements
+   in, which is not known, as {:elem f :length f}: an array of its keys,
+   each once, of as many as it holds, where each of its keys is."
+  [ctx st0 node s ck]
+  (let [heap (heap-of st0)
+        keys (str "(select " (get heap (keys-name ck)) " " s ")")
+        n (str "(select " (get heap (size-name ck)) " " s ")")
+        order (:term (fresh! ctx [:contents (second ck)] nil))
+        at (:term (fresh! ctx [:positions ck] nil))
+        guard (:path st0)]
+    (assume! ctx guard (str "(and (<= 0 " n " " max-length ") (= (= " n " 0) (= " keys " " (no-keys ck) ")))"))
+    (assume! ctx guard (elements-in order n keys))
+    (assume! ctx guard (str "(forall ((|#i| Int) (|#j| Int)) (=> (and (<= 0 |#i|) (< |#i| |#j|) (< |#j| " n "))"
+                            " (not (= (select " order " |#i|) (select " order " |#j|)))))"))
+    (assume! ctx guard (str "(forall ((|#e| " (sort-name (second ck)) ")) (=> (select " keys " |#e|)"
+                            " (and (<= 0 (select " at " |#e|)) (< (select " at " |#e|) " n ")"
+                            " (= (select " order " (select " at " |#e|)) |#e|))))"))
+    {:elem (fn [_heap j] (str "(select " order " " j ")"))
+     :length (fn [_heap] n)}))
+
 (defn- across-position
-  "For the `across` loop NODE over an array or a String, in ST0, the state
-   after the loop's `init`: what the loop's cursor does, as nex.types's
-   cursors do it, {:pos name :elem f :length term :seen name}, with POS the
-   name of a variable that is the cursor's position, (ELEM j) the element
-   at position j and LENGTH where the cursor ends. Only when the body changes
-   no array and does not assign the element, so that the collection is the
-   same at every pass and SEEN holds the elements before POS. nil
-   otherwise."
+  "For the `across` loop NODE over an array, a String or a set, in ST0, the
+   state after the loop's `init`: what the loop's cursor does, as
+   nex.types's cursors do it, {:pos name :elem f :length term :seen name},
+   with POS the name of a variable that is the cursor's position, (ELEM j)
+   the element at position j and LENGTH where the cursor ends. Only when
+   the body changes no array, map or set and does not assign the element,
+   so that the collection is the same at every pass and SEEN holds the
+   elements before POS. A set's elements come in an order not known
+   (set-order). nil otherwise."
   [ctx st0 node]
   (when-let [{:keys [cursor collection item seen body]} (across-shape node)]
     (let [named (cond (string? collection) collection
@@ -1934,22 +2258,24 @@
           coll (when (contains? (:store st0) named) named)
           sort (get-in st0 [:sorts coll])
           s (get-in st0 [:store coll])
-          k (array-kind sort)]
+          k (array-kind sort)
+          set? (and (set-kind? sort) (followed-collection? ctx sort) (followed? ctx (second sort)))]
       (when (and coll (not (:chaotic ctx))
-                 (or (= :str sort) (and k (followed? ctx k)))
+                 (or (= :str sort) (and k (followed? ctx k)) set?)
                  (not (writes? ctx body false))
                  (not (contains? (assigned-names body) item))
                  (not (contains? (:captured ctx) coll)))
-        {:cursor cursor
-         :pos (str "__across_p_" cursor)
-         :seen seen
-         :kind (if (= :str sort) :char k)
-         :elem (if (= :str sort)
-                 (fn [_heap j] (str "(str.at " s " " j ")"))
-                 (fn [heap j] (str "(select (select " (get heap (elems-name k)) " " s ") " j ")")))
-         :length (if (= :str sort)
-                   (fn [_heap] (str "(str.len " s ")"))
-                   (fn [heap] (str "(select " (get heap (length-name k)) " " s ")")))}))))
+        (merge
+         {:cursor cursor
+          :pos (str "__across_p_" cursor)
+          :seen seen
+          :kind (cond (= :str sort) :char set? (second sort) :else k)}
+         (cond
+           (= :str sort) {:elem (fn [_heap j] (str "(str.at " s " " j ")"))
+                          :length (fn [_heap] (str "(str.len " s ")"))}
+           set? (set-order ctx st0 node s sort)
+           :else {:elem (fn [heap j] (str "(select (select " (get heap (elems-name k)) " " s ") " j ")"))
+                  :length (fn [heap] (str "(select " (get heap (length-name k)) " " s ")"))}))))))
 
 (defn- across-facts!
   "Assume, in ST, what the cursor of the `across` loop of POSITION
@@ -2044,9 +2370,16 @@
   "NODE, the value a variable of KIND is given, translated in ST: `[]` is a
    new array of the variable's element kind."
   [ctx st node kind mode]
-  (if (and (array-kind kind) (empty-array? node))
+  (cond
+    (and (array-kind kind) (empty-array? node))
     (array-literal ctx st node (:path st) mode (array-kind kind))
-    (expression ctx st node (:path st) mode)))
+    ;; `{}`, `#{}`, `create Map[K, V]`: a new empty one of the variable's kind
+    (and (collection? kind) (followed-collection? ctx kind) (empty-collection-node? node))
+    (do (doseq [a (:args node)] (expression ctx st a (:path st) mode))
+        (empty-collection! ctx kind))
+    (and (collection? kind) (#{:map-literal :set-literal} (:type node)))
+    (collection-literal ctx st node (:path st) mode kind)
+    :else (expression ctx st node (:path st) mode)))
 
 (defn- field-assignment
   "ST after the field of the object O (translated) whose heap variable is
@@ -2269,16 +2602,41 @@
         by-name (or (:by-name opts) {})
         fields (followed-fields routine classes by-name)
         ;; and what the invariants it may assume or must show read
-        fields (followed-fields routine classes by-name (invariant-names routine classes fields))]
-    (binding [*field-kinds* fields]
+        fields (followed-fields routine classes by-name (invariant-names routine classes fields))
+        named {"Integer" :int "Boolean" :bool "String" :str "Char" :char}
+        ;; and those `create Map[K, V]` and `create Set[T]` name
+        made (for [n (tree-seq coll? seq [(:require routine) (:ensure routine) (:body routine)])
+                   :when (and (map? n) (= :create (:type n)))
+                   :let [gk (mapv named (:generic-args n))]
+                   :when (every? some? gk)
+                   ck (case [(:class-name n) (count gk)]
+                        ["Map" 2] [[:map (first gk) (second gk)]]
+                        ["Set" 1] [[:set (first gk)]]
+                        nil)]
+               ck)
+        collections (set (filter collection? (concat (map :kind (:params routine)) [(:result routine)]
+                                                     (vals (:locals routine)) (vals fields) made)))]
+    (binding [*field-kinds* fields
+              *collection-kinds* (into {} (map (juxt kind-tag identity)) collections)]
       (obligations* routine contracts opts classes fields)))))
 
 (defn- obligations*
   [routine contracts opts classes fields]
   (let [params (:params routine)
-        kinds (set (keep array-kind (concat (map :kind params) [(:result routine)] (vals (:locals routine))
-                                            (vals fields))))
+        collections (sort-by kind-tag (vals *collection-kinds*))
+        ;; a map's or set's keys and values may be listed in an array
+        kinds (set (concat (keep array-kind (concat (map :kind params) [(:result routine)] (vals (:locals routine))
+                                                    (vals fields)))
+                           (for [ck collections
+                                 x (if (map-kind? ck) [(second ck) (nth ck 2)] [(second ck)])
+                                 :let [ak (if (keyword? x) x (array-kind x))]
+                                 :when ak]
+                             ak)))
         heap0 (merge (into {} (for [k (sort kinds) n [(elems-name k) (length-name k)]] [n (smt/symbol-for n)]))
+                     (into {} (for [ck collections
+                                    n (if (map-kind? ck) [(keys-name ck) (vals-name ck) (size-name ck)]
+                                          [(keys-name ck) (size-name ck)])]
+                                [n (smt/symbol-for n)]))
                      (into {} (for [n (keys fields)] [n (smt/symbol-for n)])))
         constructor? (= :constructor (:kind routine))
         this-class (when (and (#{:method :constructor} (:kind routine)) (get-in classes [(:class routine) :followed?]))
@@ -2329,16 +2687,21 @@
                     :when (some #(str/starts-with? hn (str "#field:" % ".")) (class-chain ctx this-class))
                     :let [v (cond
                               (array-kind k) (:term (allocate! ctx (array-kind k) "0" (empty-contents (array-kind k))))
+                              (collection? k) (:term (empty-collection! ctx k))
                               (and (ref-class k) (= 3 (count k))) "0"
                               (#{:int :bool :str :char} k) (default-value k))]
                     :when v]
               (swap! (:heap ctx) update hn #(str "(store " % " " this-sym " " v ")"))))
         _ (doseq [p params :when (array-kind (:kind p))]
             (swap! (:refs ctx) update (array-kind (:kind p)) (fnil conj []) (smt/symbol-for (:name p))))
+        _ (doseq [p params :when (collection? (:kind p))]
+            (swap! (:refs ctx) update (:kind p) (fnil conj []) (smt/symbol-for (:name p))))
         ;; `result` starts as its type's default: an array, a new empty one
         result (when-let [k (:result routine)]
                  (cond
                    (array-kind k) (:term (allocate! ctx (array-kind k) "0" (empty-contents (array-kind k))))
+                   ;; a map or a set, a new empty one
+                   (collection? k) (:term (empty-collection! ctx k))
                    ;; an object, nil
                    (ref-class k) "0"
                    :else (default-value k)))
@@ -2451,7 +2814,7 @@
    bounds."
   [{:keys [decls facts params arrays objects]} {:keys [guard goal assumes loop-values]}]
   (let [av (array-values arrays)
-        refs (set (keep (fn [[n sort]] (when (ref-class sort) n)) decls))]
+        refs (set (keep (fn [[n sort]] (when (or (ref-class sort) (collection? sort)) n)) decls))]
   {:names (-> (vec (remove #(or (contains? arrays %) (contains? refs %)) params))
               (into (:names av))
               (into (:names objects))
