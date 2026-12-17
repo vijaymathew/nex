@@ -285,11 +285,11 @@
    name the key and the two ways to avoid the failure. Shared by both backends."
   [key]
   (throw (ex-info (str "Precondition violation: the map has no key " (nex-format-value key)
-                       "; check with has_key first, or use try_get with a default")
+                       "; check with contains_key first, or use try_get with a default")
                   {:contract-type Precondition
                    :routine "Map.get"
                    :label "key_must_exist"
-                   :condition "has_key"})))
+                   :condition "contains_key(key)"})))
 
 (defn nex-clone-value [value]
   (value/nex-clone-value nex-object? make-object value))

@@ -51,7 +51,7 @@ print(\"a\" + \"b\" + \"c\" + n + 2.5)
 (deftest map-storage-and-lookup-test
   (testing "keys built by +, a nested map stored through Any, a stored nil, a missing key"
     (is (= ["5" "{\"nested\": {\"q\": 1}}" "nil"
-            "\"raised: Precondition violation: the map has no key \"absent\"; check with has_key first, or use try_get with a default\""]
+            "\"raised: Precondition violation: the map has no key \"absent\"; check with contains_key first, or use try_get with a default\""]
            (both "let n := 5
 let keys: Map[String, Integer] := {}
 keys.put(\"k\" + n.to_string, n)
