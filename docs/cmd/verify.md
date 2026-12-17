@@ -380,8 +380,8 @@ function bump(counts: Map[String, Integer], w: String)
     ...
 ```
 
-What `keys`, `values` and `to_array` put where is not followed, only how
-many there are, and that each of the keys listed is one the map holds. A
+What `keys`, `values` and `to_array` hold is not followed, only how many
+there are. A
 map or a set is shared, as an array is: two names may be one map, and a
 new one is none of those there were. A call that may change an array, a
 map or a set may change any of them. `=` on two maps or sets compares

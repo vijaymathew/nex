@@ -1244,14 +1244,12 @@
                      (doseq [f (value-facts vk v)] (assume! ctx guard f))
                      (known-object! ctx vk v)
                      (value vk v))
-        ;; a new array of kind ak, N long, each of whose elements is a key
-        ;; when KEYS? (else what it holds is unknown)
-        listed (fn [ak keys?]
+        ;; a new array of kind ak, N long. That each element is a key is
+        ;; not said: as a quantifier over every question after it, it can
+        ;; cost Z3 seconds a question.
+        listed (fn [ak]
                  (when (and (#{:int :bool :str :char} ak) (followed? ctx ak))
-                   (let [c (:term (fresh! ctx [:contents ak] nil))
-                         a (allocate! ctx ak @n c)]
-                     (when keys? (assume! ctx guard (elements-in c @n @ks)))
-                     (value [:array ak] (:term a)))))
+                   (value [:array ak] (:term (allocate! ctx ak @n (:term (fresh! ctx [:contents ak] nil)))))))
         other (fn []
                 ;; another set of the same kind: what it holds, and how many
                 (let [o (first as)]
@@ -1281,9 +1279,9 @@
       ([:map "remove" 1] [:set "remove" 1]) (let [[keys size] (without-key @ks @n (term-of 0 k))]
                                               (write-collection! ctx ck r keys nil size)
                                               void)
-      [:map "keys" 0] (listed k true)
-      [:map "values" 0] (listed vk false)
-      [:set "to_array" 0] (listed k true)
+      [:map "keys" 0] (listed k)
+      [:map "values" 0] (listed vk)
+      [:set "to_array" 0] (listed k)
       ;; a deep copy: values that are references are new ones
       ([:map "clone" 0] [:set "clone" 0])
       (value ck (:term (allocate-collection! ctx ck @ks

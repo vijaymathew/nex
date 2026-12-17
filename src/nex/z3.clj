@@ -42,12 +42,19 @@
    this."
   300000)
 
+(def collection-rlimit
+  "Z3's work limit for a query about maps or sets (and with no quantifier).
+   Of maps keyed by Strings, Z3 can take seconds over rlimit for a query it
+   cannot decide, while those it decides have needed well under this."
+  1000000)
+
 (defn- query-rlimit
   "The work limit for the query with SCRIPT."
   [script]
   (cond
     (re-find #"\((forall|exists) " script) quantifier-rlimit
     (re-find #"\(str\.(indexof|substr|at|contains|prefixof|suffixof) " script) string-rlimit
+    (re-find #"\|#(keys|vals|size):" script) collection-rlimit
     ;; the conversions are defined in the preamble, and named in the script
     (re-find #"\((str\.(from_int|to_int|in_re)|nex-(int-string|to-integer|plain-integer|digit-count)) " script)
     conversion-rlimit
