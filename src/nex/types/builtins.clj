@@ -1963,6 +1963,35 @@
    "at_end"  (fn [c & _]
                (>= @(:index c) (nex-array-size (:source c))))})
 
+(def interval-type-methods
+  {"cursor" ^{:returns "Cursor" :signatures [{:params [] :return-type {:base-type "Cursor" :type-params ["Integer"]}}]}
+            (fn [iv & _]
+              ;; :at the integer it is at, and :done whether it has passed
+              ;; the last: an integer one past it may not exist.
+              {:nex-builtin-type :IntervalCursor
+               :low (:low iv)
+               :high (:high iv)
+               :state (atom {:at (:low iv) :done (> (long (:low iv)) (long (:high iv)))})})})
+
+(def intervalcursor-type-methods
+  {"cursor"  (fn [c & _] c)
+   "start"   (fn [c & _]
+               (reset! (:state c) {:at (:low c) :done (> (long (:low c)) (long (:high c)))})
+               nil)
+   "item"    (fn [c & _]
+               (let [{:keys [at done]} @(:state c)]
+                 (if done
+                   (throw (ex-info "Cursor is at end" {:index at}))
+                   at)))
+   "next"    (fn [c & _]
+               (swap! (:state c)
+                      (fn [{:keys [at done] :as st}]
+                        (cond done st
+                              (= (long at) (long (:high c))) (assoc st :done true)
+                              :else (assoc st :at (inc (long at))))))
+               nil)
+   "at_end"  (fn [c & _] (:done @(:state c)))})
+
 (def stringcursor-type-methods
   {;; A cursor is itself Iterable: its cursor is itself.
    "cursor"  (fn [c & _] c)
@@ -2060,6 +2089,8 @@
    :Process process-type-methods
    :Program program-type-methods
    :ArrayCursor arraycursor-type-methods
+   :Interval interval-type-methods
+   :IntervalCursor intervalcursor-type-methods
    :StringCursor stringcursor-type-methods
    :MapCursor mapcursor-type-methods
    :SetCursor setcursor-type-methods})

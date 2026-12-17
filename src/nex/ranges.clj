@@ -397,17 +397,60 @@
     (result (reduce join :none (map :value rs))
             (or (:raises? c) (some :raises? rs)))))
 
+(defn rename-bound
+  "NODE with the name FROM read as TO, but where a quantifier or a `fn`
+   binds FROM anew."
+  [node from to]
+  (cond
+    (map? node)
+    (cond
+      (and (= :identifier (:type node)) (= from (:name node))) (assoc node :name to)
+      (and (= :call (:type node)) (nil? (:target node)) (not (:has-parens node))
+           (empty? (:args node)) (= from (:method node)))
+      (assoc node :method to)
+      (and (= :quantifier (:type node)) (= from (:name node)))
+      (assoc node :source (rename-bound (:source node) from to))
+      (and (= :anonymous-function (:type node)) (some #(= from (:name %)) (:params node))) node
+      :else (let [n (update-vals node #(rename-bound % from to))]
+              (if (= from (:target node)) (assoc n :target to) n)))
+    (sequential? node) (mapv #(rename-bound % from to) node)
+    :else node))
+
+(defn- canonical-binders
+  "NODE with each quantifier's variable named by how deep it is, `#q0`
+   outermost: names no program can write, so that two quantifiers that
+   differ only in their variable's name are the same."
+  [node level]
+  (cond
+    (map? node)
+    (if (= :quantifier (:type node))
+      (let [to (str "#q" level)]
+        (assoc node
+               :name to
+               :source (canonical-binders (:source node) level)
+               :body (canonical-binders (rename-bound (:body node) (:name node) to) (inc level))))
+      (update-vals node #(canonical-binders % level)))
+    (sequential? node) (mapv #(canonical-binders % level) node)
+    :else node))
+
+(declare condition-key*)
+
 (defn condition-key
   "NODE as a key for *known*: without where it was written, a bare name
-   always as an identifier, and `a > b` as `b < a`, `not (a = b)` as
-   `a /= b`. Two conditions with one key are the same."
+   always as an identifier, `a > b` as `b < a`, `not (a = b)` as `a /= b`,
+   and a quantifier's variable by how deep it is. Two conditions with one
+   key are the same."
+  [node]
+  (condition-key* (canonical-binders node 0)))
+
+(defn- condition-key*
   [node]
   (cond
     (map? node)
     (let [n (into {} (remove (fn [[k _]] (or (= "dbg" (namespace k))
                                               (#{:value-str :text :has-parens} k))))
                   node)
-          n (update-vals n condition-key)
+          n (update-vals n condition-key*)
           ;; a call's target, a name either way
           n (if (and (= :call (:type n)) (= :identifier (:type (:target n))))
               (assoc n :target (:name (:target n)))
@@ -420,7 +463,7 @@
              (= :binary (:type (:expr n))) (#{"=" "/="} (:operator (:expr n))))
         (update (:expr n) :operator {"=" "/=" "/=" "="})
         :else n))
-    (sequential? node) (mapv condition-key node)
+    (sequential? node) (mapv condition-key* node)
     :else node))
 
 (def ^:dynamic *known*

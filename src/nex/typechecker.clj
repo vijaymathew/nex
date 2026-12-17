@@ -1962,6 +1962,7 @@
       "Map" {:base-type "Map_Entry"
              :type-params [(or (first type-args) "Any") (or (second type-args) "Any")]}
       "Cursor" "Any"
+      "Interval" "Integer"
       "Any"))))
 
 (declare check-expression)
@@ -2909,11 +2910,26 @@
                      (cond
                        (#{:integer :boolean :char :string :real :nil} (:type arg)) arg
                        (ranges/bound-name arg) {:type :identifier :name (ranges/bound-name arg)}
-                       :else nil)))]
+                       :else nil)))
+        ;; the variables of the quantifiers being walked, renamed to names
+        ;; no argument can have
+        bound (volatile! #{})
+        counter (volatile! 0)]
     (letfn [(walk [n]
               (cond
                 (not (map? n)) opaque
                 (#{:integer :boolean :char :string :real :nil} (:type n)) n
+                (and (some? (ranges/bound-name n)) (contains? @bound (ranges/bound-name n)))
+                {:type :identifier :name (ranges/bound-name n)}
+                (= :quantifier (:type n))
+                (let [to (str "#b" (vswap! counter inc))
+                      source (walk (:source n))
+                      saved @bound]
+                  (vswap! bound conj to)
+                  (try (assoc n :name to :source source
+                              :body (walk (ranges/rename-bound (:body n) (:name n) to)))
+                       (finally (vreset! bound saved))))
+                (= :interval (:type n)) (assoc n :low (walk (:low n)) :high (walk (:high n)))
                 (some? (ranges/bound-name n))
                 (let [name (ranges/bound-name n)]
                   (cond
@@ -2941,6 +2957,7 @@
                 (= :call (:type n))
                 (let [t (:target n)
                       t' (cond
+                           (and (string? t) (contains? @bound t)) t
                            (and (string? t) (contains? by-param t))
                            (when-let [a (argument t)] (when (= :identifier (:type a)) (:name a)))
                            (and (string? t) (own? t))
@@ -3861,13 +3878,30 @@
    functions, and methods of what those give. nil when it is not. Whether
    the free functions are pure is settled later (nex.verify)."
   [env node]
+  (let [;; the variables of the quantifiers being walked: each a Char or an
+        ;; Integer, one of what a String or an interval gives
+        bound (volatile! #{})
+        value? (fn [n] (or (contains? @bound n) (value-name? env n)))]
   (letfn [(not-value [] (throw (ex-info "not a value condition" {::not-value true})))
           (walk [n]
             (cond
-              (string? n) (if (value-name? env n) #{} (not-value))
+              (string? n) (if (value? n) #{} (not-value))
               (not (map? n)) (not-value)
               (#{:integer :boolean :char :string :real} (:type n)) #{}
-              (some? (ranges/bound-name n)) (if (value-name? env (ranges/bound-name n)) #{} (not-value))
+              (some? (ranges/bound-name n)) (if (value? (ranges/bound-name n)) #{} (not-value))
+              (= :interval (:type n)) (into (walk (:low n)) (walk (:high n)))
+              ;; over a String or an interval, both values; not over an array
+              (= :quantifier (:type n))
+              (let [src (:source n)]
+                (when-not (or (= :interval (:type src))
+                              (and (some? (ranges/bound-name src))
+                                   (= "String" (expand-type-aliases env (env-lookup-var env (ranges/bound-name src))))))
+                  (not-value))
+                (let [fs (walk src)
+                      saved @bound]
+                  (vswap! bound conj (:name n))
+                  (try (into fs (walk (:body n)))
+                       (finally (vreset! bound saved)))))
               (= :binary (:type n)) (into (walk (:left n)) (walk (:right n)))
               (= :unary (:type n)) (walk (:expr n))
               (= :when (:type n)) (reduce into #{} (map walk [(:condition n) (:consequent n) (:alternative n)]))
@@ -3885,7 +3919,7 @@
               :else (not-value)))]
     (try (walk node)
          (catch clojure.lang.ExceptionInfo e
-           (if (::not-value (ex-data e)) nil (throw e))))))
+           (if (::not-value (ex-data e)) nil (throw e)))))))
 
 (declare builtin-method-signature builtin-command? dispatch-effect collection-types explicit-class-constructor-name+arity?)
 
@@ -3944,10 +3978,13 @@
   [env node]
   (let [current-class (env-lookup-var env "__current_class__")
         merge-effects (fn [& es] (apply merge-with into {} es))
-        plain #(base-of (attachable-type (expand-type-aliases env %)))]
+        plain #(base-of (attachable-type (expand-type-aliases env %)))
+        ;; the type of each variable of the quantifiers being walked
+        bound (volatile! {})]
     (letfn [(fail [] (throw (ex-info "not followed" {::unfollowed true})))
             (name-type [n]
-              (or (when-let [t (env-lookup-var env n)] {:type t :effect {}})
+              (or (when-let [t (get @bound n)] {:type t :effect {}})
+                  (when-let [t (env-lookup-var env n)] {:type t :effect {}})
                   (when current-class
                     (or (when-let [t (lookup-class-field env current-class n)] {:type t :effect {}})
                         (when-let [c (lookup-class-constant env current-class n)] {:type (:field-type c) :effect {}})
@@ -4004,6 +4041,21 @@
                               a (typ (:consequent n))
                               b (typ (:alternative n))]
                           {:type (:type a) :effect (merge-effects (:effect c) (:effect a) (:effect b))})
+                  :interval (let [lo (typ (:low n))
+                                  hi (typ (:high n))]
+                              (if (= "Integer" (plain (:type lo)) (plain (:type hi)))
+                                {:type "Interval" :effect (merge-effects (:effect lo) (:effect hi))}
+                                (fail)))
+                  :quantifier (let [src (typ (:source n))
+                                    item (try (cursor-item-type env (:type src))
+                                              (catch clojure.lang.ExceptionInfo _ nil))
+                                    _ (when (or (nil? item) (= "Any" item)) (fail))
+                                    saved @bound
+                                    _ (vswap! bound assoc (:name n) item)
+                                    b (try (typ (:body n)) (finally (vreset! bound saved)))]
+                                (if (= "Boolean" (plain (:type b)))
+                                  {:type "Boolean" :effect (merge-effects (:effect src) (:effect b))}
+                                  (fail)))
                   :call (let [args (mapv typ (:args n))
                               argc (count args)
                               arg-effects (apply merge-effects (map :effect args))
@@ -4570,7 +4622,11 @@
    "Atomic_Integer64" builtin-method-signature-atomic-numeric
    "Atomic_Boolean" builtin-method-signature-atomic-boolean
    "Atomic_Reference" builtin-method-signature-atomic-reference
-   "Cursor" builtin-method-signature-cursor})
+   "Cursor" builtin-method-signature-cursor
+   ;; `lo |..| hi`, which only an `across` goes through
+   "Interval" (fn [method argc _type-map]
+                (when (and (= method "cursor") (= argc 0))
+                  {:params [] :return-type {:base-type "Cursor" :type-params ["Integer"]}}))})
 
 (defn- builtin-method-signature
   [base-type method argc type-map]
@@ -7133,6 +7189,38 @@
                                (str "when condition has type " cond-type ", expected Boolean"))})))
     (join-type env cons-type alt-type)))
 
+(defn- check-interval
+  "`lo |..| hi`, which only an `across` can go through: both Integers."
+  [env expr]
+  (doseq [[which e] [["start" (:low expr)] ["end" (:high expr)]]]
+    (let [t (check-expression env e)]
+      (when-not (types-compatible? env "Integer" t)
+        (throw (ex-info "interval bounds must be Integers"
+                        {:error (type-error
+                                 (str "The " which " of an interval `lo |..| hi` must be an Integer, got "
+                                      (display-type t)))})))))
+  "Interval")
+
+(defn- check-quantifier
+  "`across S as x all P end` or `some`: P, a Boolean, with x one of what an
+   `across` over S gives, in a scope of its own."
+  [env expr]
+  (let [source-type (check-expression env (:source expr))
+        item-type (cursor-item-type env source-type)
+        body-env (make-type-env env)
+        _ (env-add-var body-env (:name expr) item-type)
+        ;; for nex.prove, as a `let` would be
+        _ (when (and *routine-locals* (string? (:name expr)))
+            (swap! *routine-locals* update (:name expr) (fnil conj #{})
+                   (prove-kind env item-type)))
+        body-type (check-expression body-env (:body expr))]
+    (when-not (types-compatible? env "Boolean" body-type)
+      (throw (ex-info "quantifier body must be Boolean"
+                      {:error (type-error
+                               (str "What `across ... " (:quantifier expr) "` says of each element must be a Boolean, got "
+                                    (display-type body-type)))})))
+    "Boolean"))
+
 (defn- check-expr-old
   [env expr]
   (check-expression env (:expr expr)))
@@ -7185,6 +7273,8 @@
    :map-literal        check-map-literal
    :anonymous-function check-expr-anonymous-function
    :when               check-expr-when
+   :interval           check-interval
+   :quantifier         check-quantifier
    :old                check-expr-old
    :convert            check-convert
    :attached-test      check-attached-test
@@ -9085,8 +9175,8 @@
     :else nil))
 
 (defn- clause-bindings-outside-old
-  "The names a `convert` or object test binds in an assertion's condition,
-   outside any `old` operand."
+  "The names a `convert`, an object test or an `across` expression binds in
+   an assertion's condition, outside any `old` operand."
   [node]
   (cond
     (sequential? node) (mapcat clause-bindings-outside-old node)
@@ -9094,6 +9184,8 @@
                   (:old :anonymous-function) nil
                   (concat (when (#{:convert :attached-test} (:type node))
                             [(:var-name node)])
+                          (when (= :quantifier (:type node))
+                            [(:name node)])
                           (mapcat clause-bindings-outside-old (vals (dissoc node :type)))))
     :else nil))
 

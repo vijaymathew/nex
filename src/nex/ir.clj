@@ -351,6 +351,16 @@
    :nex-type "Void"
    :jvm-type :void})
 
+(defn seq-expr-node
+  "An expression that runs STMTS, then gives the value of EXPR: an `across`
+   expression, whose loop needs statements."
+  [stmts expr]
+  {:op :seq-expr
+   :stmts (vec stmts)
+   :expr expr
+   :nex-type (:nex-type expr)
+   :jvm-type (:jvm-type expr)})
+
 (defn block-node [body]
   {:op :block
    :body (vec body)

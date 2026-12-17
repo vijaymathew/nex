@@ -3380,6 +3380,33 @@
     (eval-node ctx consequent)
     (eval-node ctx alternative)))
 
+(defmethod eval-node :interval
+  [ctx {:keys [low high]}]
+  (rt/make-interval (eval-node ctx low) (eval-node ctx high)))
+
+(defmethod eval-node :quantifier
+  ;; `across S as x all P end` / `some`: through S as an `across` statement
+  ;; goes, by its cursor, stopping at the first element that decides.
+  [ctx {:keys [quantifier source name body]}]
+  (let [all? (= "all" quantifier)
+        env (make-env (:current-env ctx))
+        qctx (assoc ctx :current-env env)
+        call (fn [target method]
+               (eval-node qctx {:type :call :target target :method method :args []}))]
+    (env-define env "__quantifier_s__" (eval-node ctx source))
+    (env-define env "__quantifier_c__"
+                (eval-node qctx {:type :call :target "__quantifier_s__" :method "cursor"
+                                 :args [] :from-across true}))
+    (call "__quantifier_c__" "start")
+    (loop []
+      (if (call "__quantifier_c__" "at_end")
+        all?
+        (let [body-env (make-env env)]
+          (env-define body-env name (call "__quantifier_c__" "item"))
+          (if (= all? (boolean (eval-node (assoc ctx :current-env body-env) body)))
+            (do (call "__quantifier_c__" "next") (recur))
+            (not all?)))))))
+
 (defmethod eval-node :convert
   [ctx {:keys [value var-name target-type runtime-target-type]}]
   (let [v (eval-node ctx value)

@@ -35,6 +35,8 @@
     (rt/nex-string-cursor? value) :StringCursor
     (rt/nex-map-cursor? value) :MapCursor
     (rt/nex-set-cursor? value) :SetCursor
+    (rt/nex-interval? value) :Interval
+    (rt/nex-interval-cursor? value) :IntervalCursor
     :else nil))
 
 (defn runtime-type-name
@@ -50,7 +52,7 @@
        (= target-type "Real")))
 
 (def ^:private builtin-cursor-runtime-types
-  #{"ArrayCursor" "StringCursor" "MapCursor" "SetCursor"})
+  #{"ArrayCursor" "StringCursor" "MapCursor" "SetCursor" "IntervalCursor"})
 
 (defn cursor-subtype-runtime?
   "Whether a built-in runtime type is an heir of the iteration protocol's

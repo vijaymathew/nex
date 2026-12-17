@@ -85,7 +85,9 @@
    "console"   [:Console `rt/nex-console?]
    "process"   [:Process `rt/nex-process?]
    "program"   [:Program `rt/nex-program?]
-   "map_entry" [:Map_Entry `rt/nex-map-entry?]})
+   "map_entry" [:Map_Entry `rt/nex-map-entry?]
+   ;; `lo |..| hi` after `across`
+   "interval"  [:Interval `rt/nex-interval?]})
 
 (defmacro ^:private def-builtin-method-wrapper
   "Define FN-NAME (`builtin-method-<type>-<method>`), the helper compiled code
@@ -1097,7 +1099,7 @@
   (into {}
         (keep (fn [type] (when-let [f (get-in bi/builtin-type-methods [type method-name])]
                            [type f])))
-        [:ArrayCursor :StringCursor :MapCursor :SetCursor]))
+        [:ArrayCursor :StringCursor :MapCursor :SetCursor :IntervalCursor]))
 
 (declare ^:private dispatch-cursor-method*)
 
@@ -3565,6 +3567,10 @@
 
    "variant-exit"
    (fn [_state [prev]] (bi/variant-exit! prev))
+
+   ;; `lo |..| hi` after `across`
+   "make-interval"
+   (fn [_state [lo hi]] (rt/make-interval lo hi))
 
    "variant-mark"
    (fn [_state _args] (bi/variant-mark))

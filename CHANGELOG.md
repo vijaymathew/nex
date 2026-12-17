@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Quantifiers: `across S as x all P end` and `some`.** An expression
+  that is true when `P` holds for each element of `S`, or for one, where
+  `S` is anything `across` goes over. Elements are taken in order, and it
+  stops at the first that decides. After `across`, `lo |..| hi` is the
+  integers from `lo` to `hi`, in loops and quantifiers alike. `all` and
+  `some` are keywords only after `across ... as x`, so programs that use
+  them as names still run. Both backends run them, and `nex format` and
+  the Emacs and VS Code modes lay them out. `nex verify` proves them as
+  Z3's `forall` and `exists`, over arrays, strings, sets and intervals,
+  follows an `across` over an interval pass by pass, and proves a call
+  whose precondition is a quantifier the caller has checked. In an
+  `ensure`, `old` cannot read a quantifier's variable; a heir's parameter
+  named like a quantifier's variable in an inherited contract is a type
+  error, as one that would capture another name already is.
 - **A recursive routine may have a `variant`.** Written after `require`,
   it is an `Integer` that is never negative and smaller at each call from
   the routine to itself, or to a routine that may call it back. Each such

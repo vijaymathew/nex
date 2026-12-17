@@ -17,7 +17,7 @@ Stage C, objects, is designed as step 11, and its five parts are done:
 conversions, objects read, what a routine may change, constructors and
 class invariants, and `Map` and `Set`. Stage D, help for hard proofs, is
 designed as step 12, and its first part, termination, is done; generics and
-function values are designed as step 13.
+function values are designed as step 13, and `Real` as step 14.
 
 ## Summary
 
@@ -675,13 +675,13 @@ parameters and locals, with `if`, loops, `assert`, calls and recursion.
 - **Multiplying two variables** makes a problem that no solver can always
   decide. Some of these will be unknown.
 - **`Real`** is unknown at first. Z3 can reason about floating-point numbers,
-  but slowly.
+  but slowly (see [`Real`](#real), step 14).
 - **`retry`** makes a routine a loop with nowhere to write an invariant. Nothing
   is known about the variables it may have changed (see rule 3 in
   [When a fact stops holding](#when-a-fact-stops-holding)).
 - **Recursion.** A recursive call is judged by its contract like any other. This
-  shows the result is right *if* the routine returns. Nex has no `variant` for a
-  routine, so `nex verify` must say that it did not prove the recursion ends.
+  shows the result is right *if* the routine returns. That it returns is shown
+  by the routine's `variant` ([Termination](#termination)).
 
 ### Stage B: strings and arrays
 
@@ -953,7 +953,7 @@ callback's entry check is an obligation that fails.
 
 #### What stage C leaves out
 
-- **`Real` fields and values**, which need a design of their own.
+- **`Real` fields and values**, which need a design of their own ([`Real`](#real)).
 - **Fields of a generic type**, such as `value: T` in `Box[T]`, at first.
   They can be followed later with one map for each type a program uses.
 - **Functions held in fields**, whose bodies are not known: calling one may
@@ -1318,6 +1318,93 @@ not known.
   function returning at least its argument, would need new syntax. They are
   left until a measurement shows how many proofs they would help.
 
+### `Real`
+
+`Real` is the largest gap left in the examples: 276 routines take one, and 72
+clauses of preconditions compare one with a constant (see [What is still
+unknown after stage B](#what-is-still-unknown-after-stage-b)). Proving
+anything about it starts with what a `Real` is.
+
+#### What a `Real` is
+
+A `Real` is an IEEE 754 double, on both backends:
+
+- **No operation raises.** `1.0 / 0.0` is `Infinity`, `0.0 / 0.0` is `NaN`,
+  and `1.0e308 * 10.0` is `Infinity`. `(-1.0).sqrt` is `NaN`.
+- **Each operation rounds.** `(0.1 + 0.2) - 0.2 = 0.1` is `false`, and
+  `(9007199254740993).to_real` is `9007199254740992.0`.
+- **`=` is not equality.** `0.0 / 0.0 = 0.0 / 0.0` is `false`, and
+  `-0.0 = 0.0` is `true`, though `1.0 / -0.0` is `-Infinity`.
+- **Converting to an `Integer` raises.** `round`, `floor`, `ceiling` and
+  `truncate` raise on `NaN`, on the infinities, and on a value outside the
+  `Integer` range: `(1.0e20).round` raises "1.0E20 has no Integer value".
+  `round` rounds half up: `(2.5).round` is 3, and `(-2.5).round` is -2.
+- **`min` and `max`** follow Java: `NaN` if either is `NaN`, and `-0.0`
+  less than `0.0`.
+
+So a `Real` cannot be treated as a real number. If it were, `nex verify`
+would prove `(a + b) - b = a`, and `x = x`, both false for doubles. Every
+proof would then be in doubt.
+
+#### `Real` in Z3
+
+A `Real` becomes Z3's 64-bit floating point, `(_ FloatingPoint 11 53)`,
+whose operations are IEEE 754's, rounding to nearest, ties to even, as
+Java's do:
+
+- `+ - * /` are `fp.add`, `fp.sub`, `fp.mul` and `fp.div`; negation is
+  `fp.neg`; `abs` is `fp.abs`; `sqrt` is `fp.sqrt`, which Java's
+  `Math.sqrt` matches, both being correctly rounded.
+- `<`, `<=`, `>`, `>=` are `fp.lt` and the others, false when either side
+  is `NaN`, as in Nex. `=` is `fp.eq`, not Z3's `=`, which would make
+  `NaN` equal to itself and `-0.0` different from `0.0`; `/=` is its
+  negation.
+- `min` and `max` are written out as Java defines them, since Z3 leaves
+  `fp.min` of `-0.0` and `0.0` unspecified.
+- `round`, `floor`, `ceiling` and `truncate` are `fp.roundToIntegral`,
+  with the mode each needs and a correction for `round`'s half up, then
+  `fp.to_sbv`. Each is an obligation where it is: the value is not `NaN`,
+  not infinite, and within the `Integer` range. These are the only
+  obligations `Real` adds, since no other operation raises.
+- `to_real` of an `Integer` is `to_fp` of it, rounded as Java rounds it.
+- A literal is the double Nex reads from it, given to Z3 exactly.
+- `sin`, `cos`, `exp`, `log`, `power`, `cbrt` and the other functions Z3's
+  floating point lacks give a value nothing is known of but that it is a
+  double; so does `to_string`.
+
+Each translation of a feature is checked against running it, value by
+value: the special values (`NaN`, both infinities, both zeros, the least
+and greatest doubles, the subnormals) and random doubles.
+
+Fields, arrays and the values of maps follow as they do for other kinds.
+Two arrays of `Real` are equal when their elements are, by `=`, so `NaN`
+in one makes them unequal. A `Map` with `Real` keys, and a `Set` of
+`Real`, are not followed: the backends do not agree on which keys are the
+same (see [Bugs found while writing this](#bugs-found-while-writing-this)).
+
+#### Ranges first
+
+Z3 reasons about floating point by turning it into circuits, which is slow,
+above all for `*` and `/` of two variables. So a cheaper prover comes first,
+as ranges came before Z3 for integers: a `Real`'s range is an interval,
+with whether it may be `NaN` and whether it may be either infinity. Each
+operation rounds its bounds outward, to the next double down and up, so a
+range always holds every value the operation can give. That is sound, if
+less precise than Z3.
+
+Ranges decide comparisons with constants, such as `metres > 0.0`, which is
+most of what preconditions on `Real`s say. They serve the compile-time
+check, the facts the type checker keeps, and `nex verify` for calls, as
+integer ranges do. What they cannot decide goes to Z3, with a work limit of
+its own, as strings have. What Z3 gives up on stays unknown.
+
+#### Running what Z3 finds
+
+A value Z3 finds is written in the call `nex verify` runs as the double it
+is: a decimal with 17 significant digits, which Nex reads back exactly;
+`0.0 / 0.0` for `NaN`; `1.0 / 0.0` and `-1.0 / 0.0` for the infinities; and
+`0.0 * -1.0` for `-0.0`.
+
 ### Keeping C and D possible
 
 These choices cost little now and avoid rewriting A and B later:
@@ -1465,7 +1552,7 @@ What this says for what comes next:
      that step 10 left.
 3. **`Real` is large but costly.** 276 routines take one, but to be sound
    Z3 must reason about floating point, which is slow. It needs a design
-   of its own.
+   of its own: see [`Real`](#real) and Plan, step 14.
 4. **Loops without an invariant** are for the programs to fix: `nex verify`
    notes each.
 
@@ -2196,6 +2283,17 @@ B](#what-is-still-unknown-after-stage-b).)
     2. **Function values**: what a call may change, from every `fn` literal
        and routine that fits, and what it returns where the value is known
        ([Function values](#function-values)).
+14. **`Real`.** No syntax changes. Nothing in steps 12 and 13 depends on it,
+    so it can come before or after them ([`Real`](#real)).
+    1. **Ranges of `Real`**: intervals with `NaN` and the infinities,
+       rounded outward, in the compile-time check, the type checker's facts
+       and `nex verify` for calls. Tested as integer ranges were, against
+       running every operation on the special values and random doubles.
+    2. **`Real` in proofs**: Z3's floating point, the features, the
+       obligations of conversions to `Integer`, fields, arrays and the
+       values of maps, and running what Z3 finds with `Real` values.
+    3. **Measure**: how many of the 276 routines are brought in, and how
+       many obligations Z3 gives up on, to set the work limit.
 
 Expect step 2 to find few errors by itself, since code that *always* fails is
 rare. Its main value is the base it gives step 3.
@@ -2309,6 +2407,9 @@ rare. Its main value is the base it gives step 3.
     to raise nothing.** A proof that calls a lemma not proved says so.
 18. **Generic code is proved once for every type**, and `=` on a type
     parameter has no properties, since for `Real` it is not even reflexive.
+19. **A `Real` is a double in proofs, never a real number.** Treating it as
+    a real number would be faster, and would prove things that are false.
+    Ranges come first, to keep most proofs cheap.
 
 ## Bugs found while writing this
 
@@ -2336,6 +2437,12 @@ None of these come from the contract check.
 
    take(3)
    ```
+4. **The backends compare `Real` keys differently.** Not fixed. With the
+   keys `0.0 / 0.0` and `0.0 * -1.0` in a `Map[Real, Integer]`, the compiled
+   backend finds `NaN` and not `0.0`, comparing keys as Java's `equals` does,
+   and the interpreter finds `0.0` and not `NaN`, comparing them with `=`.
+   `[nan] = [nan]` is `false` compiled and `true` interpreted. The two must
+   agree before a map or set of `Real` can be proved.
 
 ## Appendix: the obligations for `quotient`
 

@@ -1655,56 +1655,151 @@
 
 (def ^:private quantifiers #{"all" "any"})
 
+(defn- element-source
+  "What a quantifier over S (translated) goes through, as {:binder sort
+   :within f :elem f :kind k}: the bound variable is of sort BINDER, (WITHIN
+   j) says j is one of the source's, (ELEM j) is the element there, of kind
+   K. For an array or a String, j is a position; for an interval, the
+   integer itself; for a set, the element itself. nil when S is none of
+   these, or is not followed."
+  [ctx s node guard]
+  (let [sort (:sort s)
+        r (:term s)
+        k (array-kind sort)]
+    (cond
+      (:opaque s) nil
+      (= :str sort)
+      {:binder :int :kind :char
+       :within (fn [j] (str "(and (<= 0 " j ") (< " j " (str.len " r ")))"))
+       :elem (fn [j] (str "(str.at " r " " j ")"))}
+      (and k (followed? ctx k))
+      (let [n (length-of ctx k r node guard)
+            c (contents-of ctx k r node)]
+        {:binder :int :kind k
+         :within (fn [j] (str "(and (<= 0 " j ") (< " j " " n "))"))
+         :elem (fn [j] (str "(select " c " " j ")"))})
+      (= :interval sort)
+      (let [[lo hi] (:bounds s)]
+        {:binder :int :kind :int
+         :within (fn [j] (str "(and (<= " lo " " j ") (<= " j " " hi "))"))
+         :elem identity})
+      (and (set-kind? sort) (followed-collection? ctx sort) (followed? ctx (second sort)))
+      (let [ks (keys-of ctx sort r node)]
+        {:binder (second sort) :kind (second sort)
+         :within (fn [j] (str "(select " ks " " j ")"))
+         :elem identity})
+      :else nil)))
+
+(defn- quantify
+  "ALL? (else some) of what RUN gives for each element of SRC
+   (element-source), as Z3's `forall` or `exists`. RUN, given a context and
+   state with NAME the element at a position nothing more is known of, gives
+   {:sort :term}, what is said of it; it is followed there, so that an
+   obligation in it is one for every element: Nex runs it only up to the
+   element that decides, so these may ask more than Nex needs, never less.
+   OWN are the names that are the quantifier's own, NODES what RUN runs.
+   nil when it cannot be followed so: it may change an array, or what it
+   says depends on a value made as it runs, which a quantifier cannot hold."
+  [ctx st {:keys [all? name own nodes run]} {:keys [binder within elem kind]} guard mode]
+  (when-not (writes? ctx nodes false)
+    (let [;; the element's place, made before what RUN makes
+          i (:term (fresh! ctx binder nil))
+          mark @(:fresh ctx)
+          g (conj-all [guard (within i)])
+          x (elem i)
+          _ (doseq [fact (value-facts kind x)] (assume! ctx g fact))
+          heap @(:heap ctx)
+          sub {:store (merge (:store st) heap {name x})
+               :sorts (merge (:sorts st) (into {} (map (fn [n] [n (heap-sort n)]) (keys heap)))
+                             {name kind})
+               :path g
+               :old (:old st)}
+          sub-ctx (cond-> (-> ctx
+                              (update :captured #(apply disj (set %) own))
+                              (update :locals assoc name kind))
+                    (= :assume mode) (assoc :obligations (atom []) :unfollowed (atom []) :loops (atom [])))
+          v (try (run sub-ctx sub g)
+                 (finally (reset! (:heap ctx) heap)))
+          made (filter #(< mark (parse-long (second (re-find #"nex#(\d+)" %))))
+                       (re-seq #"\|nex#\d+\|" (str (:term v))))]
+      (when (and (= :bool (:sort v)) (:term v) (not (:opaque v)) (empty? made))
+        (let [q (str "|#q" (swap! (:fresh ctx) inc) "|")
+              body (str/replace (:term v) i q)]
+          {:sort :bool
+           :term (if all?
+                   (str "(forall ((" q " " (sort-name binder) ")) (=> " (within q) " " body "))")
+                   (str "(exists ((" q " " (sort-name binder) ")) (and " (within q) " " body "))"))})))))
+
 (defn- quantified
   "NODE, `all` or `any` of the array or String S (translated) given a `fn`
-   literal, as Z3's `forall` or `exists` over S's positions: of what the
-   `fn`'s body makes `result`, its parameter the element there. The body
-   is followed for the element at a position nothing more is known of, so
-   that an obligation in it is one for every element: Nex runs it only up
-   to the element that decides, so these may ask more than Nex needs, never
-   less. nil when the `fn` cannot be followed so: it has a contract, it may
-   change an array, or what it makes `result` depends on a value made as it
-   runs, which a quantifier cannot hold."
+   literal: of what the `fn`'s body makes `result`, its parameter the
+   element (quantify). nil when the `fn` cannot be followed so: it has a
+   contract, or quantify cannot follow it."
   [ctx st {:keys [method] :as node} s guard mode]
-  (let [f (first (:args node))
-        k (if (= :str (:sort s)) :char (array-kind (:sort s)))]
+  (let [f (first (:args node))]
     (when (and (fn-literal? f) (= 1 (count (:params f)))
-               (empty? (:require f)) (empty? (:ensure f)) (empty? (:rescue f))
-               (not (writes? ctx (:body f) false)))
-      (let [r (:term s)
-            ;; the position, made before what the body makes
-            i (:term (fresh! ctx :int nil))
-            mark @(:fresh ctx)
-            n (if (= :char k) (str "(str.len " r ")") (length-of ctx k r node guard))
-            within (fn [j] (str "(and (<= 0 " j ") (< " j " " n "))"))
-            g (conj-all [guard (within i)])
-            x (if (= :char k)
-                (str "(str.at " r " " i ")")
-                (let [v (str "(select " (contents-of ctx k r node) " " i ")")]
-                  (doseq [fact (value-facts k v)] (assume! ctx g fact))
-                  v))
-            heap @(:heap ctx)
-            p (:name (first (:params f)))
-            sub {:store (merge (:store st) heap {p x "result" "false"})
-                 :sorts (merge (:sorts st) (into {} (map (fn [n] [n (heap-sort n)]) (keys heap)))
-                               {p k "result" :bool})
-                 :path g
-                 :old (:old st)}
-            sub-ctx (cond-> (update ctx :captured #(apply disj (set %) (own-names f)))
-                      (= :assume mode) (assoc :obligations (atom []) :unfollowed (atom []) :loops (atom [])))
-            end (try (statements sub-ctx sub (:body f))
-                     (finally (reset! (:heap ctx) heap)))
-            v (get-in end [:store "result"])
-            made (filter #(< mark (parse-long (second (re-find #"nex#(\d+)" %))))
-                         (re-seq #"\|nex#\d+\|" (str v)))]
-        (when (and v (= :bool (get-in end [:sorts "result"])) (empty? made))
-          (let [q (str "|#q" (swap! (:fresh ctx) inc) "|")
-                body (str/replace v i q)]
-            (with-opaque {:sort :bool
-                          :term (if (= "all" method)
-                                  (str "(forall ((" q " Int)) (=> " (within q) " " body "))")
-                                  (str "(exists ((" q " Int)) (and " (within q) " " body "))"))}
-              s)))))))
+               (empty? (:require f)) (empty? (:ensure f)) (empty? (:rescue f)))
+      (when-let [src (element-source ctx s node guard)]
+        (some-> (quantify ctx st
+                          {:all? (= "all" method)
+                           :name (:name (first (:params f)))
+                           :own (own-names f)
+                           :nodes (:body f)
+                           :run (fn [sub-ctx sub _g]
+                                  (let [end (statements sub-ctx
+                                                        (-> sub
+                                                            (assoc-in [:store "result"] "false")
+                                                            (assoc-in [:sorts "result"] :bool))
+                                                        (:body f))]
+                                    {:sort (get-in end [:sorts "result"])
+                                     :term (get-in end [:store "result"])}))}
+                          src guard mode)
+                (with-opaque s))))))
+
+(defn- interval-value
+  "NODE, `lo |..| hi`, in ST: both bounds are evaluated, as Nex does where
+   the `across` starts. {:sort :interval :bounds [lo hi]}, or {:opaque part}."
+  [ctx st node guard mode]
+  (let [lo (expression ctx st (:low node) guard mode)
+        hi (expression ctx st (:high node) guard mode)
+        v (if (and (= :int (:sort lo)) (= :int (:sort hi)) (not (:opaque lo)) (not (:opaque hi)))
+            {:sort :interval :term "0" :bounds [(:term lo) (:term hi)]}
+            {:opaque (or (:opaque lo) (:opaque hi) node)})]
+    ;; for an `across` over it, which reads it where its `init` ends
+    (some-> (:intervals ctx) (swap! assoc node v))
+    v))
+
+(defn- quantifier-expression
+  "NODE, `across S as x all P end` or `some`: Z3's `forall` or `exists`
+   over what S gives (quantify). When S is not followed, P is still
+   followed, for x any value of its kind, so that what may raise in it is
+   an obligation; the answer is then not known."
+  [ctx st node guard mode]
+  (let [s (expression ctx st (:source node) guard mode)
+        name (:name node)
+        body (:body node)
+        own #{name}
+        run (fn [sub-ctx sub g] (expression sub-ctx sub body g mode))
+        src (element-source ctx s node guard)]
+    (or (when src
+          (some-> (quantify ctx st {:all? (= "all" (:quantifier node)) :name name :own own
+                                    :nodes [body] :run run}
+                            src guard mode)
+                  (with-opaque s)))
+        ;; not followed: P for an element nothing is known of
+        (let [kind (or (:kind src) (get (:locals ctx) name))
+              sub-ctx (cond-> (-> ctx
+                                  (update :captured #(apply disj (set %) own))
+                                  (update :locals assoc name kind))
+                        (= :assume mode) (assoc :obligations (atom []) :unfollowed (atom []) :loops (atom [])))
+              sub (if (and kind (some? (sort-name kind)))
+                    (-> st
+                        (assoc-in [:store name] (:term (fresh! ctx kind {:element name})))
+                        (assoc-in [:sorts name] kind))
+                    (-> st (update :store dissoc name) (update :sorts dissoc name)))]
+          (try (expression sub-ctx sub body guard mode)
+               (finally (when (writes? ctx [body] false) (fresh-heap! ctx node))))
+          {:opaque (or (:opaque s) node)}))))
 
 (defn- this-of
   "`this`, translated, in state ST, when it is followed."
@@ -2025,6 +2120,8 @@
                (do (when (writes? ctx node false) (fresh-heap! ctx node))
                    {:opaque node}))
       :binary (or (binary ctx st node guard mode) {:opaque node})
+      :interval (interval-value ctx st node guard mode)
+      :quantifier (quantifier-expression ctx st node guard mode)
       :when (let [c (bool-or-fresh ctx st (:condition node) guard mode)
                   heap (:heap ctx)
                   before @heap
@@ -2271,6 +2368,20 @@
    (set-order). nil otherwise."
   [ctx st0 node]
   (when-let [{:keys [cursor collection item seen body]} (across-shape node)]
+    (if (= :interval (:type collection))
+      ;; the integers from lo to hi, as the `init` evaluated them
+      (let [v (some-> (:intervals ctx) deref (get collection))]
+        (when (and (:bounds v) (not (:chaotic ctx))
+                   (not (writes? ctx body false))
+                   (not (contains? (assigned-names body) item)))
+          (let [[lo hi] (:bounds v)
+                n (str "(ite (<= " lo " " hi ") (+ (- " hi " " lo ") 1) 0)")]
+            {:cursor cursor
+             :pos (str "__across_p_" cursor)
+             :seen seen
+             :kind :int
+             :elem (fn [_heap j] (str "(+ " lo " " j ")"))
+             :length (fn [_heap] n)})))
     (let [named (cond (string? collection) collection
                       (= :identifier (:type collection)) (:name collection))
           coll (when (contains? (:store st0) named) named)
@@ -2293,7 +2404,7 @@
                           :length (fn [_heap] (str "(str.len " s ")"))}
            set? (set-order ctx st0 node s sort)
            :else {:elem (fn [heap j] (str "(select (select " (get heap (elems-name k)) " " s ") " j ")"))
-                  :length (fn [heap] (str "(select " (get heap (length-name k)) " " s ")"))}))))))
+                  :length (fn [heap] (str "(select " (get heap (length-name k)) " " s ")"))})))))))
 
 (defn- across-facts!
   "Assume, in ST, what the cursor of the `across` loop of POSITION
@@ -2665,6 +2776,8 @@
              :routine routine :summaries (:summaries opts)
              :effect-of (:effect-of opts) :implicit? (:implicit? opts)
              :objects (atom [])
+             ;; each interval's value where it was last evaluated
+             :intervals (atom {})
              :assumed (atom [])
              :unchecked-clauses (atom [])
              :made (atom {})

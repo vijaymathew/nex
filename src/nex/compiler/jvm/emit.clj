@@ -4054,6 +4054,14 @@
       (.visitLabel mv end-label)
       result-type)))
 
+(declare ^:private emit-stmt!)
+
+(defn- emit-expr-seq!
+  [^MethodVisitor mv expr state-slot]
+  (doseq [stmt (:stmts expr)]
+    (emit-stmt! mv stmt state-slot))
+  (emit-expr! mv (:expr expr) state-slot))
+
 (def ^:private emit-expr-dispatch
   "IR node `:op` -> `(fn [mv expr state-slot] -> jvm-type)`: the primary
    dispatch table for `emit-expr!`. `emit-binary!`/`emit-compare!` are only
@@ -4085,6 +4093,7 @@
    :binary             (fn [mv expr state-slot] (emit-binary! mv expr state-slot))
    :compare            (fn [mv expr state-slot] (emit-compare! mv expr state-slot))
    :if                 emit-expr-if!
+   :seq-expr           (fn [mv expr state-slot] (emit-expr-seq! mv expr state-slot))
    :old-value          emit-old-value!})
 
 (defn- emit-expr!

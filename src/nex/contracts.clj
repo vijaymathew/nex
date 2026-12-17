@@ -52,6 +52,11 @@
               (let [inner (apply dissoc renames (map :name (:params n)))]
                 (into {} (map (fn [[k v]] [k (walk inner v)])) n))
 
+              ;; `across S as x all P end`: x hides a name in P, not in S
+              (= :quantifier (:type n))
+              (assoc n :source (walk renames (:source n))
+                       :body (walk (dissoc renames (:name n)) (:body n)))
+
               :else
               (into {}
                     (map (fn [[k v]]
@@ -86,6 +91,10 @@
               (let [bound' (into bound (map :name (:params n)))]
                 (mapcat (fn [[_ v]] (walk bound' v)) n))
 
+              (= :quantifier (:type n))
+              (concat (walk bound (:source n))
+                      (walk (conj bound (:name n)) (:body n)))
+
               :else
               (concat
                (when (and (= :call (:type n)) (nil? (:target n)) (not (:has-parens n))
@@ -104,10 +113,12 @@
   [assertions from-params to-params]
   (let [renames (param-renames from-params to-params)
         own (set (keep :name from-params))
+        quantified (set (keep #(when (and (map? %) (= :quantifier (:type %))) (:name %))
+                              (tree-seq coll? seq (map :condition assertions))))
         read-elsewhere (->> assertions
                             (map :condition)
                             (map referenced-names)
-                            (apply set/union #{})
+                            (apply set/union quantified)
                             (remove own)
                             set)]
     (->> (vals renames)
