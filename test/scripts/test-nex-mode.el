@@ -605,6 +605,36 @@ body."
               "end")
             "\n"))))
 
+(ert-deftest nex-indent-routine-variant ()
+  "A routine's `variant' is one of its clauses, like `require'."
+  (should (string=
+           (nex-test--reindent
+            "class Node\nfeature\ncount(k: Integer): Integer\nrequire\nnatural: k >= 0\nvariant\nk\ndo\nresult := k\nend\nend")
+           (string-join
+            '("class Node"
+              "feature"
+              "  count(k: Integer): Integer"
+              "  require"
+              "    natural: k >= 0"
+              "  variant"
+              "    k"
+              "  do"
+              "    result := k"
+              "  end"
+              "end")
+            "\n")))
+  (should (string=
+           (nex-test--reindent
+            "function sum_to(n: Integer): Integer\nvariant\nn\ndo\nresult := n\nend")
+           (string-join
+            '("function sum_to(n: Integer): Integer"
+              "variant"
+              "  n"
+              "do"
+              "  result := n"
+              "end")
+            "\n"))))
+
 (ert-deftest nex-indent-ensure-after-nested-end ()
   "An 'ensure' that follows nested block 'end's still aligns with the method,
 so its closing 'end' lines up with the routine 'do'."

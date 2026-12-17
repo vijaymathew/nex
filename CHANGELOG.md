@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **A recursive routine may have a `variant`.** Written after `require`,
+  it is an `Integer` that is never negative and smaller at each call from
+  the routine to itself, or to a routine that may call it back. Each such
+  call is checked when the program runs, on both backends, and raises
+  `Variant_Violation` when the variant does not decrease or goes below 0;
+  `--skip-contracts` turns the check off. If one routine in a cycle of
+  calls has a variant, each must, or it is a type error. `nex verify`
+  proves each such call, and reports one a run shows failing ("`steps(-1)`
+  breaks it"). `nex format` and the Emacs and VS Code modes lay out the
+  new clause.
 - **`Map.get`'s error names the right method.** A `get` of a key the map
   does not hold said "check with has_key first"; there is no `has_key`, and
   it now says `contains_key`.

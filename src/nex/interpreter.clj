@@ -915,6 +915,18 @@
   [ctx]
   (:current-routine ctx))
 
+(defn- with-recursion-variant
+  "Run F, the body of CALLABLE, a routine whose context is CTX: with its
+   variant, if it has one, checked against the one its cycle has in force,
+   and in force for the calls F makes (bi/variant-enter!)."
+  [ctx callable f]
+  (if (and (:variant callable) (not (:skip-contracts? ctx)))
+    (let [routine (ctx-routine ctx)
+          value (eval-node ctx (:variant callable))
+          prev (bi/variant-enter! (or (:cycle callable) routine) value routine)]
+      (try (f) (finally (bi/variant-exit! prev))))
+    (f)))
+
 (defn check-assertions
   "Check a list of assertions. Throws exception if any fail.
    No-op when `:skip-contracts?` is set on ctx — require/ensure/invariant are
@@ -2347,10 +2359,12 @@
                 (check-assertions new-ctx require-assertions Precondition))
             old-values (when (and (seq ensure-assertions) (not (:skip-contracts? ctx)))
                          (record-old-values new-ctx ensure-assertions))
-            _ (if-let [rescue (:rescue callable)]
-                (eval-body-with-rescue new-ctx (:body callable) rescue)
-                (doseq [stmt (:body callable)]
-                  (eval-node new-ctx stmt)))
+            _ (with-recursion-variant
+                new-ctx callable
+                #(if-let [rescue (:rescue callable)]
+                   (eval-body-with-rescue new-ctx (:body callable) rescue)
+                   (doseq [stmt (:body callable)]
+                     (eval-node new-ctx stmt))))
             _ (when (seq ensure-assertions)
                 (check-assertions (assoc new-ctx :old-values old-values)
                                   ensure-assertions Postcondition))
@@ -2636,10 +2650,12 @@
             old-values (when-not (:skip-contracts? ctx)
                          (record-old-values new-ctx effective-ensure))
             _ (try
-                (if-let [rescue (:rescue method-def)]
-                  (eval-body-with-rescue new-ctx (:body method-def) rescue)
-                  (doseq [stmt (:body method-def)]
-                    (eval-node new-ctx stmt)))
+                (with-recursion-variant
+                  new-ctx method-def
+                  #(if-let [rescue (:rescue method-def)]
+                     (eval-body-with-rescue new-ctx (:body method-def) rescue)
+                     (doseq [stmt (:body method-def)]
+                       (eval-node new-ctx stmt))))
                 (finally (reset! live false)))
             updated-fields (read-back-method-fields method-env (:fields obj) view
                                                     param-names modified-fields)
@@ -4066,10 +4082,12 @@
               (entered new-ctx))
           old-values (when-not (:skip-contracts? ctx)
                        (record-old-values new-ctx (:ensure ctor-def)))
-          _ (if-let [rescue (:rescue ctor-def)]
-              (eval-body-with-rescue new-ctx (:body ctor-def) rescue)
-              (doseq [stmt (:body ctor-def)]
-                (eval-node new-ctx stmt)))
+          _ (with-recursion-variant
+              new-ctx ctor-def
+              #(if-let [rescue (:rescue ctor-def)]
+                 (eval-body-with-rescue new-ctx (:body ctor-def) rescue)
+                 (doseq [stmt (:body ctor-def)]
+                   (eval-node new-ctx stmt))))
           ;; Read the (possibly mutated) field values back out of the env.
           updated-fields (read-fields ctor-env initial-field-map view)
           _ (when-let [ensure-assertions (:ensure ctor-def)]

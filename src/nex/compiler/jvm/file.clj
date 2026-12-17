@@ -345,7 +345,8 @@
                               ;; slot are routed through its check.
                               (extend/rewrite-checked-sites (:extension-calls result)
                                                             (:refinement-sites result))
-                              (tc/apply-inferred-lambda-types (:lambda-types result)))))
+                              (tc/apply-inferred-lambda-types (:lambda-types result))
+                              (tc/apply-recursion-cycles (:cycles result)))))
            ;; what is there only for contracts is not run without them
            module-ast (cond-> module-ast (:skip-contracts? opts) contracts/without-contract-only)
            prepared-ast (lower/prepare-program-for-closures

@@ -9307,10 +9307,26 @@
               ;; redefinition, what is checked in its place; nil: not known
               :entry-require (entry-require env class-name method)
               :ensure (:ensure method)
+              :variant (:variant method)
               :body (:body method)
               :rescue (:rescue method)
               :locals (into {} (map (fn [[n ks]] [n (when (= 1 (count ks)) (first ks))])) locals)
               :line (or (:dbg/line method) (some :dbg/line (:body method)))}))))
+
+(defn- check-routine-variant!
+  "A routine's VARIANT, checked in ENV (its parameters'): an Integer, like a
+   loop's (docs/proposals/static-contracts.md, Termination)."
+  [env variant routine]
+  (when variant
+    (with-type-error-location
+      variant
+      (fn []
+        (let [variant-type (check-contract-condition env variant)]
+          (when-not (= (attachable-type variant-type) "Integer")
+            (throw (ex-info (str "Variant must be Integer in " routine)
+                            {:error (type-error
+                                     (str "The variant of " routine " must be an Integer, got "
+                                          (display-type variant-type)))}))))))))
 
 (defn check-method
   "Check a method definition. A free function's body is checked as its own
@@ -9405,6 +9421,7 @@
           (throw (ex-info (str "Precondition must be Boolean in " routine)
                           {:error (type-error
                                    (str "Precondition must be Boolean, got " cond-type))})))))
+    (check-routine-variant! method-env (:variant method) routine)
     ;; The body starts with its precondition true, when that precondition
     ;; is this `require` (::require-gives-facts?, from check-class-sections!).
     (when (::require-gives-facts? method)
@@ -9506,6 +9523,7 @@
             (throw (ex-info (str "Precondition must be Boolean in constructor " name)
                             {:error (type-error
                                      (str "Precondition must be Boolean, got " cond-type))}))))))
+    (check-routine-variant! ctor-env (:variant constructor) (str "constructor " name))
     ;; A constructor checks its own `require` only, none inherited, so the
     ;; body starts with it true.
     (doseq [assertion require
@@ -12519,6 +12537,103 @@
      (check-program-with-extensions program opts))))
 
 
+;; Recursion's variants (docs/proposals/static-contracts.md, Termination).
+;; The routines that call one another in a cycle are found from what each
+;; routine calls, as *effects* notes it: by name, with every definition a
+;; call through a class may run. If one routine in a cycle has a variant,
+;; each must, so that every call in the cycle can be checked; each routine
+;; with a variant in a cycle is given the cycle's name, which the backends
+;; use to find the variant in force when one of the cycle's routines calls
+;; another.
+
+(defn- routines-with-variants
+  "{routine key node} for each routine of AST with a variant: [:function f],
+   [:method C m] or [:constructor C m]."
+  [ast]
+  (into {}
+        (concat
+         (for [f (:functions ast) :when (:variant f)]
+           [[:function (:name f)] f])
+         (for [c (:classes ast)
+               m (feature-members c)
+               :when (and (= :method (:type m)) (:variant m) (not (:function-name m)))]
+           [[:method (:name c) (:name m)] m])
+         (for [c (:classes ast)
+               section (:body c)
+               :when (= :constructors (:type section))
+               k (:constructors section)
+               :when (:variant k)]
+           [[:constructor (:name c) (:name k)] k]))))
+
+(defn- routine-key-text
+  [[kind a b]]
+  (case kind
+    :function a
+    :method (str a "." b)
+    :constructor (str "create " a "." b)))
+
+(defn- strongly-connected
+  "The strongly connected components of GRAPH ({node #{node}}) that form a
+   cycle: more than one node, or one that calls itself."
+  [graph]
+  (let [index (atom 0) indices (atom {}) lows (atom {}) stack (atom []) on (atom #{})
+        out (atom [])]
+    (letfn [(visit [v]
+              (swap! indices assoc v @index) (swap! lows assoc v @index) (swap! index inc)
+              (swap! stack conj v) (swap! on conj v)
+              (doseq [w (get graph v)]
+                (cond
+                  (not (contains? @indices w)) (do (visit w)
+                                                   (swap! lows update v min (get @lows w)))
+                  (contains? @on w) (swap! lows update v min (get @indices w))))
+              (when (= (get @lows v) (get @indices v))
+                (let [scc (loop [scc []]
+                            (let [w (peek @stack)]
+                              (swap! stack pop) (swap! on disj w)
+                              (if (= w v) (conj scc w) (recur (conj scc w)))))]
+                  (when (or (> (count scc) 1) (contains? (get graph v) v))
+                    (swap! out conj (set scc))))))]
+      (doseq [v (keys graph) :when (not (contains? @indices v))]
+        (visit v))
+      @out)))
+
+(defn- recursion-cycles
+  "From NOTES (*effects*' notes) and AST: [cycles errors], CYCLES the
+   {routine key cycle name} of each routine with a variant in a cycle, and
+   ERRORS a type error for each routine in a cycle without one, when another
+   in it has one."
+  [notes ast]
+  (let [variants (routines-with-variants ast)
+        routine? #(and (vector? %) (#{:function :method :constructor} (first %)))
+        graph (into {} (for [[k effect] notes :when (routine? k)]
+                         [k (set (filter routine? (:calls effect)))]))
+        cycles (strongly-connected graph)
+        mixed (filter #(and (some variants %) (not-every? variants %)) cycles)
+        nodes (into {} (concat
+                        (for [f (:functions ast)] [[:function (:name f)] f])
+                        (for [c (:classes ast) m (feature-members c)
+                              :when (= :method (:type m))]
+                          [[:method (:name c) (:name m)] m])
+                        (for [c (:classes ast) section (:body c)
+                              :when (= :constructors (:type section))
+                              k (:constructors section)]
+                          [[:constructor (:name c) (:name k)] k])))]
+    [(into {} (for [scc cycles
+                    :let [name (str/join ", " (sort (map routine-key-text scc)))]
+                    k scc :when (variants k)]
+                [k name]))
+     (vec (for [scc mixed
+                :let [with (routine-key-text (first (sort-by routine-key-text (filter variants scc))))]
+                k (sort-by routine-key-text (remove variants scc))
+                :let [node (or (get nodes k) {})]]
+            (type-error (str (routine-key-text k) " calls itself through "
+                             (str/join ", " (sort (map routine-key-text (disj scc k))))
+                             ", and " with " has a variant, so " (routine-key-text k)
+                             " needs one too: each routine in a cycle of calls must have"
+                             " a variant when one of them has, so that every call in it"
+                             " can be checked.")
+                        (:dbg/line node) (:dbg/col node))))]))
+
 (defn type-check
   "Type check Nex code (entry point).
    opts may include :var-types - a map of {var-name => type} for pre-existing
@@ -12527,6 +12642,7 @@
    record-call-site!)."
   ([ast] (type-check ast {}))
   ([ast opts]
+   (let [variants? (seq (routines-with-variants ast))]
    (binding [*inferred-lambda-types* (atom {})
              *extension-calls* (java.util.IdentityHashMap.)
              *refinement-sites* (when (some #(refs/element-refinement-checker? (:name %))
@@ -12536,15 +12652,24 @@
              *routines* (when (:call-sites? opts) (atom []))
              *prove-classes* (when (:call-sites? opts) (atom nil))
              *purity* (when (:call-sites? opts) (atom {}))
-             *effects* (when (:call-sites? opts)
+             ;; on for `nex verify`, and for a program with a variant, whose
+             ;; cycles of calls it gives (recursion-cycles)
+             *effects* (when (or (:call-sites? opts) variants?)
                          {:log (atom []) :notes (atom {})
                           :described (java.util.IdentityHashMap.)
                           :spawn? (atom false) :spans (atom 0) :dispatch (atom {})
                           :comparator? (atom false)})]
-     (cond-> (assoc (check-program ast opts)
-                    :lambda-types @*inferred-lambda-types*
-                    :extension-calls *extension-calls*
-                    :refinement-sites *refinement-sites*)
+     (cond-> (let [checked (check-program ast opts)
+                   [cycles cycle-errors] (if (and variants? (:success checked))
+                                           (recursion-cycles @(:notes *effects*) ast)
+                                           [{} []])]
+               (cond-> (assoc checked
+                              :lambda-types @*inferred-lambda-types*
+                              :extension-calls *extension-calls*
+                              :refinement-sites *refinement-sites*
+                              :cycles cycles)
+                 (seq cycle-errors) (-> (assoc :success false)
+                                        (update :errors (fnil into []) cycle-errors))))
        *call-sites* (assoc :call-sites @*call-sites* :purity @*purity*
                            ;; each with the program's classes, which nex.prove needs
                            :routines (let [table (or (:table @*prove-classes*) {})]
@@ -12559,7 +12684,43 @@
                                      :spawn? @(:spawn? *effects*)
                                      ;; what each call and `create` node may do,
                                      ;; by identity (record-call-effect!)
-                                     :described (:described *effects*)})))))
+                                     :described (:described *effects*)}))))))
+
+(defn apply-recursion-cycles
+  "AST with each routine CYCLES (type-check's :cycles) names given :cycle,
+   the name of the cycle of calls it is in: a free function's method, which
+   runs, as well as its declaration."
+  [ast cycles]
+  (if (empty? cycles)
+    ast
+    (let [mark (fn [node k] (if-let [c (get cycles k)] (assoc node :cycle c) node))
+          mark-members (fn [class-def]
+                         (update class-def :body
+                                 (fn [sections]
+                                   (mapv (fn [section]
+                                           (case (:type section)
+                                             :feature-section
+                                             (update section :members
+                                                     (fn [ms] (mapv #(if (= :method (:type %))
+                                                                       (mark % [:method (:name class-def) (:name %)])
+                                                                       %)
+                                                                    ms)))
+                                             :constructors
+                                             (update section :constructors
+                                                     (fn [ks] (mapv #(mark % [:constructor (:name class-def) (:name %)]) ks)))
+                                             section))
+                                         sections))))]
+      (-> ast
+          (update :classes #(mapv mark-members %))
+          (update :functions
+                  (fn [fs]
+                    (mapv (fn [f]
+                            (let [k [:function (:name f)]]
+                              (if (get cycles k)
+                                (-> (mark f k)
+                                    (update-in [:class-def :body 0 :members 0] mark k))
+                                f)))
+                          fs)))))))
 
 (defn apply-inferred-lambda-types
   "AST with every `fn` literal named in LAMBDA-TYPES (type-check's

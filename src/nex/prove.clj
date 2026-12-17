@@ -1313,6 +1313,23 @@
       e
       (assoc (fresh! ctx :bool {:opaque (or (:opaque e) node)}) :opaque (or (:opaque e) node)))))
 
+(declare int-or-fresh)
+
+(defn- recursion-obligation!
+  "Where GUARD holds, the call NODE of ROUTINE, in the cycle of calls the
+   routine being proved is in, its variant in state ST (the callee's
+   parameters bound to the call's arguments) at least 0 and less than the
+   routine's own where it started: an obligation, `the recursion ends`
+   (docs/proposals/static-contracts.md, Termination). Not inside a routine
+   being looked into (inlined), whose calls are its own proof's."
+  [ctx sub-ctx st node routine guard]
+  (when-let [{:keys [cycle v0]} (some-> (:recursion ctx) deref)]
+    (when (and (:variant routine) (= cycle (:cycle routine)) (empty? (:inlining ctx)))
+      (let [v (int-or-fresh sub-ctx st (:variant routine) guard :assume)]
+        (oblige! ctx guard (str "(and (>= " (:term v) " 0) (< " (:term v) " " (:term v0) "))")
+                 {:kind :recursion :node node :called (:name routine)
+                  :opaque (or (:opaque v) (:opaque v0))})))))
+
 (defn- call-contract
   "Assume, where GUARD holds and the call NODE of ROUTINE with argument
    terms ARGS runs, its precondition and postcondition, its result being
@@ -1344,6 +1361,7 @@
                             (when (and (= :bool (:sort e)) (not (:opaque e)))
                               (assume! ctx guard (:term e)))))))]
     (when (:require? on) (assume-all! (:require routine)))
+    (recursion-obligation! ctx sub-ctx st node routine guard)
     (cond
       (writes? ctx (map :condition (concat (:require routine) (:ensure routine))) false) (fresh-heap! ctx node)
       ;; what the call may change, as its summary says
@@ -2737,7 +2755,15 @@
                                      (str "(not (= " ps " " this-sym "))"))])]]
       (swap! (:assumed ctx) conj (:name p))
       (in-state ctx st #(invariant! ctx ps c (invariant-of ctx c) guard :assume nil nil)))
-    (let [end (statements ctx st (:body routine))]
+    (let [;; a routine with a variant in a cycle of calls: each call in
+          ;; the cycle its body makes must make the variant smaller
+          ;; (recursion-obligation!), than this, where it starts
+          ctx (assoc ctx :recursion
+                     (atom (when (and (:variant routine) (:cycle routine))
+                             {:cycle (:cycle routine)
+                              :v0 (in-state ctx st #(int-or-fresh ctx st (:variant routine) "true" :assume))})))
+          end (statements ctx st (:body routine))
+          _ (reset! (:recursion ctx) nil)]
       (doseq [{:keys [condition label]} (:ensure routine)
               :when condition]
         (at ctx condition nil

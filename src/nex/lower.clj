@@ -278,6 +278,20 @@
 ;; around the whole compile by its caller.
 (def ^:dynamic *check-hooks?* false)
 
+;; Whether the program has a routine with a variant (docs/proposals/
+;; static-contracts.md, Termination). A routine puts its variant in force on
+;; entry and takes it out on exit (variant-stmts); an exception that leaves
+;; it skips the exit, so each `rescue` of such a program puts back what was
+;; in force where it was entered (variant-mark-stmts). Bound once at the
+;; lowering entry point.
+(def ^:dynamic *recursion-variants?* false)
+
+(defn- program-has-recursion-variants?
+  [program]
+  (boolean
+   (some #(and (map? %) (#{:function :method :constructor} (:type %)) (:variant %))
+         (tree-seq coll? seq [(:functions program) (:classes program)]))))
+
 (defn- check-entered-stmts
   "Under *check-hooks?*, the statement telling the runtime that ROUTINE
    (\"Class.name\", or a free function's name) was entered: its
@@ -1852,6 +1866,50 @@
                                     nex-type
                                     jvm-type))))))
 
+(def ^:private object-jvm (delay (ir/object-jvm-type "java/lang/Object")))
+
+(defn- variant-stmts
+  "For FN-DEF, a routine, named ROUTINE: [env' enter exit], ENV' with a
+   local for what was in force before it, ENTER a function of the env to
+   lower the variant in giving the statements that check it and put it in
+   force, and EXIT the statements that put back what was there. Without a
+   variant, or without contracts, none."
+  [env fn-def routine]
+  (if (and (:variant fn-def) (not (:skip-contracts? env)))
+    (let [[env' local] (env-add-local env (str "__variant_prev_" (:next-slot env)) "Any")
+          string-const #(ir/const-node % "String" (ir/object-jvm-type "java/lang/String"))]
+      [env'
+       (fn [expr-env]
+         [(ir/set-local-node (:slot local)
+                             (ir/call-runtime-node "variant-enter"
+                                                   [(string-const (or (:cycle fn-def) routine))
+                                                    (lower-expression expr-env (:variant fn-def))
+                                                    (string-const routine)]
+                                                   "Any" @object-jvm)
+                             (:nex-type local) (:jvm-type local))])
+       [(ir/pop-node (ir/call-runtime-node "variant-exit"
+                                           [(ir/local-node (:name local) (:slot local)
+                                                           (:nex-type local) (:jvm-type local))]
+                                           "Any" @object-jvm))]])
+    [env (constantly []) []]))
+
+(defn- variant-mark-stmts
+  "In a program with a variant, for a `rescue`: [env' mark restore], MARK
+   the statements that keep what is in force before the guarded body, and
+   RESTORE, the rescue's first, those that put it back. Otherwise none."
+  [env]
+  (if *recursion-variants?*
+    (let [[env' local] (env-add-local env (str "__variant_mark_" (:next-slot env)) "Any")]
+      [env'
+       [(ir/set-local-node (:slot local)
+                           (ir/call-runtime-node "variant-mark" [] "Any" @object-jvm)
+                           (:nex-type local) (:jvm-type local))]
+       [(ir/pop-node (ir/call-runtime-node "variant-exit"
+                                           [(ir/local-node (:name local) (:slot local)
+                                                           (:nex-type local) (:jvm-type local))]
+                                           "Any" @object-jvm))]])
+    [env [] []]))
+
 (defn- lower-body-with-rescue
   [pre-body-env body-env body rescue]
   (let [lowered-body (if (every? ir/ir-node? body)
@@ -1859,20 +1917,22 @@
                        (second (lower-statements pre-body-env body)))]
     (if rescue
       (let [local-init-stmts (init-new-locals-stmts pre-body-env body-env)
-            [env1 throwable-slot] (alloc-temp-slot body-env)
+            [env0 mark-stmts restore-stmts] (variant-mark-stmts body-env)
+            [env1 throwable-slot] (alloc-temp-slot env0)
             [env2 rescue-throwable-slot] (alloc-temp-slot env1)
-            env-after-body body-env
+            env-after-body env0
             rescue-env0 (assoc (scoped-child-env env2) :retry-allowed? true)
             [rescue-env1 exception-local] (env-add-local rescue-env0 "exception" "Any")
             [rescue-env2 lowered-rescue] (lower-statements rescue-env1 rescue)
             final-env (scoped-env env-after-body rescue-env2)]
         [final-env
-         (into local-init-stmts
-               [(ir/try-node lowered-body
-                             lowered-rescue
-                             throwable-slot
-                             rescue-throwable-slot
-                             (:slot exception-local))])])
+         (-> local-init-stmts
+             (into mark-stmts)
+             (into [(ir/try-node lowered-body
+                                 (into restore-stmts lowered-rescue)
+                                 throwable-slot
+                                 rescue-throwable-slot
+                                 (:slot exception-local))]))])
       [body-env lowered-body])))
 
 (defn- lower-boxed-params
@@ -7669,7 +7729,8 @@
 (defn- lower-stmt-scoped-block
   [env stmt]
   (if-let [rescue (:rescue stmt)]
-    (let [[env1 throwable-slot] (alloc-temp-slot env)
+    (let [[env0 mark-stmts restore-stmts] (variant-mark-stmts env)
+          [env1 throwable-slot] (alloc-temp-slot env0)
           [env2 rescue-throwable-slot] (alloc-temp-slot env1)
           [body-env lowered-body] (lower-statements (scoped-child-env env2) (:body stmt))
           local-init-stmts (init-new-locals-stmts env2 body-env)
@@ -7679,13 +7740,14 @@
           [rescue-env2 lowered-rescue] (lower-statements rescue-env1 rescue)
           final-env (scoped-env env-after-body rescue-env2)]
       [final-env
-       (if (seq local-init-stmts)
-         (ir/block-node (conj local-init-stmts
-                              (ir/try-node lowered-body
-                                           lowered-rescue
-                                           throwable-slot
-                                           rescue-throwable-slot
-                                           (:slot exception-local))))
+       (if (or (seq local-init-stmts) (seq mark-stmts))
+         (ir/block-node (-> mark-stmts
+                            (into local-init-stmts)
+                            (conj (ir/try-node lowered-body
+                                               (into restore-stmts lowered-rescue)
+                                               throwable-slot
+                                               rescue-throwable-slot
+                                               (:slot exception-local)))))
          (ir/try-node lowered-body
                       lowered-rescue
                       throwable-slot
@@ -8579,10 +8641,13 @@
       ;; A routine returns whatever `result` holds on exit: its explicit
       ;; `result :=` assignments, or the type's zero value (see
       ;; result-local-init-stmt). A trailing expression is not returned.
-      (let [[body-env box-stmts copy-back] (lower-boxed-params env-with-old fn-def)
+      (let [[env-with-variant variant-enter variant-exit] (variant-stmts env-with-old fn-def routine)
+            [body-env box-stmts copy-back] (lower-boxed-params env-with-variant fn-def)
             [env-after-body raw-body-stmts] (lower-statements body-env body)
             [env-after-rescue lowered-body] (lower-body-with-rescue body-env env-after-body raw-body-stmts (:rescue fn-def))
-            lowered-body (-> box-stmts (into lowered-body) (into copy-back))
+            lowered-body (-> (variant-enter env-after-rescue)
+                             (into box-stmts) (into lowered-body) (into copy-back)
+                             (into variant-exit))
             ;; Lowered after the body, so its slots must start past the body's.
             [require-env require-stmts] (contract-assertions-ir (scoped-env env-with-old env-after-rescue)
                                                                 :require effective-require)
@@ -8892,10 +8957,15 @@
         :core-body [(ir/pop-node (shim-parent-super-call-ir
                                   env-with-runtime class-def ctor-def compiled-classes
                                   class-name shim-parent))]})
-      (let [[body-env box-stmts copy-back] (lower-boxed-params env-with-old ctor-def)
+      (let [[env-with-variant variant-enter variant-exit]
+            (variant-stmts env-with-old ctor-def (str (or (:declared-in ctor-def) class-name)
+                                                      "." (:name ctor-def)))
+            [body-env box-stmts copy-back] (lower-boxed-params env-with-variant ctor-def)
             [env-after-body raw-body] (lower-statements body-env (vec (:body ctor-def)))
             [env-after-rescue lowered-body] (lower-body-with-rescue body-env env-after-body raw-body (:rescue ctor-def))
-            lowered-body (-> box-stmts (into lowered-body) (into copy-back))]
+            lowered-body (-> (variant-enter env-after-rescue)
+                             (into box-stmts) (into lowered-body) (into copy-back)
+                             (into variant-exit))]
         (constructor-fn-node
          {:unit-name unit-name :class-name class-name :ctor-def ctor-def :params params
           :compiled-classes compiled-classes
@@ -9748,7 +9818,8 @@
                                                (into {} (keep (fn [{:keys [name generic-params]}]
                                                                 (when (seq generic-params) [name generic-params])))
                                                      (:type-aliases program)))
-            *skip-contracts?* (boolean (:skip-contracts? opts))]
+            *skip-contracts?* (boolean (:skip-contracts? opts))
+            *recursion-variants?* (or *recursion-variants?* (program-has-recursion-variants? program))]
     (let [unit-name (or (:name opts) "nex/repl/Cell_0001")
           actual-classes (vec (user-class-defs program))
           anonymous-classes (vec (collect-anonymous-class-defs program))

@@ -551,6 +551,9 @@
         require-clause (first (filter #(and (sequential? %)
                                             (= :requireClause (first %)))
                                       cleaned))
+        variant-clause (first (filter #(and (sequential? %)
+                                            (= :variantClause (first %)))
+                                      cleaned))
         ensure-clause (first (filter #(and (sequential? %)
                                            (= :ensureClause (first %)))
                                      cleaned))
@@ -561,6 +564,7 @@
                                    (= :block (first %)))
                              cleaned))
         declaration-only? (or declaration-only? (nil? block))
+        variant (when variant-clause (transform-node variant-clause))
         params-v (when params (transform-node params))
         return-type-v (when return-type (transform-node return-type))
         body (when block (transform-node block))
@@ -581,6 +585,7 @@
                             :body body
                             :ensure (when ensure-clause (transform-node ensure-clause))
                             :rescue (when rescue-clause (transform-node rescue-clause))}
+                     variant (assoc :variant variant)
                      (:row pos) (assoc :dbg/line (inc (:row pos)))
                      (:column pos) (assoc :dbg/col (inc (:column pos))))
         class-def {:type :class
@@ -592,15 +597,16 @@
                            :visibility {:type :public}
                            :members [method-def]}]
                    :invariant nil}]
-    {:type :function
-     :name fn-name
-     :class-name class-name
-     :generic-params generic-params-v
-     :declaration-only? declaration-only?
-     :params params-v
-     :return-type return-type-v
-     :body body
-     :class-def class-def}))
+    (cond-> {:type :function
+             :name fn-name
+             :class-name class-name
+             :generic-params generic-params-v
+             :declaration-only? declaration-only?
+             :params params-v
+             :return-type return-type-v
+             :body body
+             :class-def class-def}
+      variant (assoc :variant variant))))
 
 (defn- function-signature
   "The type-relevant signature of a function node: ordered parameter types, the
@@ -2343,8 +2349,16 @@
 (defn- handle-local-function-decl
   "A `function` inside a block is a closure bound to its name: the `let name :=
    fn ... end` it could have been written as."
-  [[_ _function-kw name & rest]]
+  [[_ _function-kw name & rest :as node]]
   (let [fn-name (token-text name)]
+    (when (some #(and (sequential? %) (= :variantClause (first %))) rest)
+      (let [msg (str "Function '" fn-name "' is declared inside a block, and only a "
+                     "top-level function, a method or a constructor may have a variant. "
+                     "Declare it at the top level, or remove the variant.")
+            {:keys [row column]} (node-pos node)]
+        (throw (ex-info msg (cond-> {:error msg}
+                              (integer? row) (assoc :line (inc row))
+                              (integer? column) (assoc :column (inc column)))))))
     {:type :let
      :name fn-name
      :var-type nil
@@ -2483,14 +2497,18 @@
                                      cleaned))
         block (first (filter #(and (sequential? %)
                                    (= :block (first %)))
-                             cleaned))]
-    {:type :constructor
-     :name (token-text name)
-     :params (when params (transform-node params))
-     :require (when require-clause (transform-node require-clause))
-     :body (transform-node block)
-     :ensure (when ensure-clause (transform-node ensure-clause))
-     :rescue (when rescue-clause (transform-node rescue-clause))}))
+                             cleaned))
+        variant-clause (first (filter #(and (sequential? %)
+                                            (= :variantClause (first %)))
+                                      cleaned))]
+    (cond-> {:type :constructor
+             :name (token-text name)
+             :params (when params (transform-node params))
+             :require (when require-clause (transform-node require-clause))
+             :body (transform-node block)
+             :ensure (when ensure-clause (transform-node ensure-clause))
+             :rescue (when rescue-clause (transform-node rescue-clause))}
+      variant-clause (assoc :variant (transform-node variant-clause)))))
 
 (defn- handle-method-decl
   [[_ name & rest]]
@@ -2521,9 +2539,13 @@
         alias-clause (first (filter #(and (sequential? %)
                                           (= :aliasClause (first %)))
                                     cleaned))
+        variant-clause (first (filter #(and (sequential? %)
+                                            (= :variantClause (first %)))
+                                      cleaned))
         ;; A method is deferred when no body is present (body-less syntax)
         ;; or when the explicit 'deferred' keyword was used
         deferred? (or (nil? block) (some #(= "deferred" %) rest))]
+    (cond->
     {:type :method
      :name (token-text name)
      :params (when params (transform-node params))
@@ -2534,7 +2556,8 @@
      :body (when-not deferred? (transform-node block))
      :declaration-only? (boolean deferred?)
      :ensure (when ensure-clause (transform-node ensure-clause))
-     :rescue (when rescue-clause (transform-node rescue-clause))}))
+     :rescue (when rescue-clause (transform-node rescue-clause))}
+      variant-clause (assoc :variant (transform-node variant-clause)))))
 
 (defn- handle-param-list
   [[_ & params]]

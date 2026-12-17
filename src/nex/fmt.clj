@@ -473,7 +473,7 @@
   "For each kind of block, the words that start one of its clauses. A clause
    line sits at the block's clause level, and the lines after it one deeper."
   {:class #{"feature" "private" "create" "invariant"}
-   :routine #{"require" "do" "ensure" "rescue" "deferred"}
+   :routine #{"require" "variant" "do" "ensure" "rescue" "deferred"}
    :do #{"ensure" "rescue"}
    :if #{"then" "elseif" "else"}
    :loop #{"invariant" "variant" "until" "do" "rescue"}
@@ -571,7 +571,7 @@
               ;; A header followed by `require` or `do` on a line of its own
               ;; is a routine. Its clauses go flush with the header.
               stack (if (and (not continues?) pending?
-                             (#{"require" "do" "deferred"} w0)
+                             (#{"require" "variant" "do" "deferred"} w0)
                              (not (:await-do (peek stack))))
                       (conj stack (open-frame :routine head :await-do true))
                       stack)
