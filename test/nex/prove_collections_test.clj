@@ -149,6 +149,15 @@ function literal(): Integer
     six: result = 6
   end
 
+function defaulted(m: Map[String, Integer], k: String): Integer
+  require
+    absent: not m.contains_key(k)
+  do
+    result := m.try_get(k, 7)
+  ensure
+    seven: result = 7
+  end
+
 function empty_ones(): Integer
   do
     let m: Map[Char, Boolean] := {}
@@ -165,6 +174,7 @@ function empty_ones(): Integer
       (is (every? #{:proved} (results (get found "emptied"))))
       (is (= [[:ensure :unknown]] (of-kind :ensure (get found "wrong_size"))) "the key may be one it holds")
       (is (every? #{:proved} (results (get found "literal"))) "a key given twice is held once, with the last value")
+      (is (every? #{:proved} (results (get found "defaulted"))) "try_get of a key not held gives the default")
       (is (every? #{:proved} (results (get found "empty_ones")))))))
 
 (deftest a-missing-key-is-confirmed-by-a-run
@@ -284,6 +294,13 @@ function listed(s: Set[Char]): Integer
     all: result = s.size
   end
 
+function self_difference(a: Set[Integer]): Integer
+  do
+    result := a.difference(a).size
+  ensure
+    zero: result = 0
+  end
+
 function wrong(s: Set[Integer], x: Integer)
   do
     s.remove(x)
@@ -291,7 +308,7 @@ function wrong(s: Set[Integer], x: Integer)
     smaller: s.size < old s.size
   end
 " path)]
-      (doseq [n ["added" "operations" "sizes" "from_array" "listed"]]
+      (doseq [n ["added" "operations" "sizes" "from_array" "listed" "self_difference"]]
         (is (every? #{:proved} (results (get found n))) [n (get found n)]))
       (is (= [:unknown] (results (get found "wrong"))) "x may not be in s"))))
 
@@ -340,6 +357,36 @@ function found(s: Set[Integer], y: Integer): Boolean
     found: result
   end
 
+function just_once(s: Set[Integer], y: Integer): Boolean
+  do
+    let hit := false
+    across s as x after seen
+    invariant
+      never_twice: not result
+      tracks: hit = seen.any(fn (z: Integer): Boolean => z = y)
+    do
+      if x = y then
+        if hit then
+          result := true
+        end
+        hit := true
+      end
+    end
+  ensure
+    at_most_once: not result
+  end
+
+function puts(s: Set[Integer], m: Map[Integer, Integer])
+  require
+    absent: not m.contains_key(1)
+  do
+    across s as x do
+      m.put(1, x)
+    end
+  ensure
+    wrong: not m.contains_key(1)
+  end
+
 function changed(s: Set[Integer]): Boolean
   do
     result := true
@@ -359,6 +406,9 @@ function changed(s: Set[Integer]): Boolean
       (is (every? #{:proved} (results (get found "members"))) (get found "members"))
       (is (every? #{:proved} (results (get found "counted"))) "each element once, as many as it holds")
       (is (every? #{:proved} (results (get found "found"))) "every element is given")
+      (is (every? #{:proved} (results (get found "just_once"))) "each element once")
+      (is (= [[:ensure :unknown]] (of-kind :ensure (get found "puts")))
+          "a body that puts in a map changes what the maps hold")
       (is (= [[:invariant-kept :unknown]] (of-kind :invariant-kept (get found "changed")))
           "a body that may change a set is followed with what its invariant says"))))
 

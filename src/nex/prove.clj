@@ -1172,7 +1172,7 @@
   "After KEY is taken out of what holds KEYS, SIZE of them: [keys size]."
   [keys size key]
   [(str "(store " keys " " key " false)")
-   (str "(- " size " 1)")])
+   (str "(ite (select " keys " " key ") (- " size " 1) " size ")")])
 
 (defn- collection-literal
   "NODE, `{k: v, ...}` or `#{a, b, ...}`, a new map or set, of kind CK
