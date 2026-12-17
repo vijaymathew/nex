@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **`nex verify` no longer drops what may raise where it cannot follow a
+  part.** An operation on `Integer`s with an operand it does not
+  translate, as `100 / r.to_real.round`, `abs` of such a value, and
+  `char_at` or `substring` with such a position or `String`, gave no
+  obligation, so a routine could be reported proved in full though the
+  operation was never checked. Each is now an obligation, unknown with
+  that part as the reason, unless a run shows it failing. `^` is checked
+  too: a negative exponent, which raises, and a result too large, which Z3
+  decides only for two numbers written out.
 - **Quantifiers: `across S as x all P end` and `some`.** An expression
   that is true when `P` holds for each element of `S`, or for one, where
   `S` is anything `across` goes over. Elements are taken in order, and it

@@ -70,6 +70,7 @@
    is known, so a proof stays sound."
   (:require [clojure.string :as str]
             [nex.ranges :as ranges]
+            [nex.types.runtime :as rt]
             [nex.smt :as smt]))
 
 ;; ---------------------------------------------------------------------------
@@ -222,6 +223,24 @@
     (when (collection? sort)
       (swap! (:refs ctx) update sort (fnil conj []) sym))
     {:sort sort :term sym}))
+
+(defn- int-op?
+  "Whether NODE is an arithmetic operation the type checker found to be on
+   Integers, or a call of a feature that may raise of an Integer or a
+   String, whose kind it gives, :int or :str (nex.typechecker/*int-ops*)."
+  [ctx node]
+  (when-let [^java.util.IdentityHashMap ops (:int-ops (:routine ctx))]
+    (.get ops node)))
+
+(defn- int-operand
+  "E, an operand of an operation on Integers: itself when it is translated,
+   else a fresh Integer that says where it came from, so that what the
+   operation may raise is still an obligation, unknown, with that as the
+   reason, and is never dropped."
+  [ctx e part]
+  (if (and (= :int (:sort e)) (:term e) (not (:opaque e)))
+    e
+    (fresh! ctx :int {:opaque (or (:opaque e) part)})))
 
 (defn- origins-in
   "Where the fresh values TERM reads came from (fresh!), in the order they
@@ -1565,7 +1584,12 @@
    it is not one of those followed. `char_at` and `substring` raise for a
    position outside the string: an obligation (:index)."
   [ctx {:keys [method] :as node} s as guard mode]
-  (let [bad (some #(when (or (nil? (:sort %)) (:opaque %)) %) as)
+  (let [;; a position not translated is an Integer nothing is known of, so
+        ;; that the obligation remains
+        as (if (#{"char_at" "substring"} method)
+             (mapv #(int-operand ctx %1 %2) as (:args node))
+             as)
+        bad (some #(when (or (nil? (:sort %)) (:opaque %)) %) as)
         [a b] (map :term as)
         t (:term s)
         value (fn [sort term] (apply with-opaque {:sort sort :term term} s as))]
@@ -1917,6 +1941,15 @@
             target-wrote? (reset! heap after-target)
             :else nil)
         _ (swap! assumes into shown)
+        ;; a feature that may raise, of an Integer or a String not
+        ;; translated: one nothing is known of, so that the obligation remains
+        s (if-let [tk (int-op? ctx node)]
+            (if (keyword? tk)
+              (if (and (= tk (:sort s)) (:term s) (not (:opaque s)))
+                s
+                (fresh! ctx tk {:opaque (or (:opaque s) target)}))
+              s)
+            s)
         k (array-kind (:sort s))]
     (or (cond
           (and (quantifiers (:method node)) (= 1 (count as))
@@ -1936,6 +1969,37 @@
           (object-feature ctx node (ref-class (:sort s)) s as guard mode))
         (finish-call ctx node nil as guard))))
 
+(defn- literal-int
+  "The value of TERM when it is an Integer literal (smt/int-literal), else
+   nil."
+  [term]
+  (when (string? term)
+    (if-let [[_ digits] (re-matches #"\(- (\d+)\)" term)]
+      (let [v (- (bigint digits))] (when (<= Long/MIN_VALUE v) (long v)))
+      (when-let [v (and (re-matches #"\d+" term) (bigint term))]
+        (when (<= v Long/MAX_VALUE) (long v))))))
+
+(defn- power
+  "`l ^ r` on Integers. It raises for a negative exponent, an obligation of
+   its own, and for a result that does not fit: Z3 is not given powers, so
+   but for two literals that one stays unknown, with the operation as the
+   reason (a run can still confirm it), and the value is an Integer nothing
+   is known of."
+  [ctx node l r guard mode]
+  (let [a (literal-int (:term l)) b (literal-int (:term r))
+        v (when (and a b (>= b 0))
+            (try (rt/nex-int-pow a b) (catch Exception _ ::overflows)))]
+    (check! ctx mode guard (str "(>= " (:term r) " 0)") {:kind :power :node node})
+    (cond
+      (= ::overflows v)
+      (do (check! ctx mode guard "false" {:kind :overflow :node node})
+          (fresh! ctx :int {:opaque node}))
+      (some? v)
+      {:sort :int :term (smt/int-literal v)}
+      :else
+      (do (check! ctx mode guard (:term (fresh! ctx :bool {:opaque node})) {:kind :overflow :node node})
+          (fresh! ctx :int {:opaque node})))))
+
 (defn- binary
   [ctx st {:keys [operator left right] :as node} guard mode]
   (case operator
@@ -1953,6 +2017,11 @@
         l r))
     (let [l (expression ctx st left guard mode)
           r (expression ctx st right guard mode)
+          ;; on Integers: an operand not translated is an Integer nothing
+          ;; is known of, so that the operation's obligations remain
+          [l r] (if (int-op? ctx node)
+                  [(int-operand ctx l left) (int-operand ctx r right)]
+                  [l r])
           ls (:sort l) rs (:sort r)
           lt (:term l) rt (:term r)]
       (if-not (and ls rs (not (:opaque l)) (not (:opaque r)) (not= :void ls) (not= :void rs))
@@ -2003,6 +2072,10 @@
                                  (when (= "/" operator) (str "(int64 " term ")"))])
                       {:kind :division :node node})
               {:sort :int :term term}))
+          "^"
+          (if (= :int ls rs)
+            (power ctx node l r guard mode)
+            {:opaque node})
           {:opaque node})))))
 
 (defn expression
@@ -2111,7 +2184,8 @@
                               (<= (- Long/MAX_VALUE) (:value inner) Long/MAX_VALUE))
                        ;; a negative literal
                        {:sort :int :term (smt/int-literal (- (:value inner)))}
-                       (let [e (expression ctx st inner guard mode)]
+                       (let [e (expression ctx st inner guard mode)
+                             e (if (int-op? ctx node) (int-operand ctx e inner) e)]
                          (if (and (= :int (:sort e)) (not (:opaque e)))
                            (let [term (str "(- " (:term e) ")")]
                              (check! ctx mode guard (str "(int64 " term ")") {:kind :overflow :node node})

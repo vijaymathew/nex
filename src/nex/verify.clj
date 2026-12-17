@@ -762,6 +762,7 @@
       :recursion (str "the recursion ends: `" text "` makes the variant of " (:called o)
                       " smaller, and not below 0")
       :overflow (str "`" text "` fits in an Integer" (phase-text phase))
+      :power (str "`" text "` has an exponent that is not negative" (phase-text phase))
       :division (str "`" text "` divides by a number other than 0"
                      (when (= "/" (:operator node)) ", and is not MIN / -1")
                      (phase-text phase))

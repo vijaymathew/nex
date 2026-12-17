@@ -202,9 +202,14 @@ contract, for every input its precondition allows. Each of these is an
 
 - each operation that may raise: an `Integer` result that does not fit in
   64 bits (`abs` of the least `Integer` among them), a division by 0,
-  `MIN / -1`, a position given to `char_at`
-  or `substring` that is outside the string, and one given to an array's
-  `get`, `set`, `add_at` or `remove` that is outside the array;
+  `MIN / -1`, a negative exponent given to `^`, a position given to
+  `char_at` or `substring` that is outside the string, and one given to an
+  array's `get`, `set`, `add_at` or `remove` that is outside the array.
+  Each is an obligation even where a part of it is something `nex verify`
+  does not follow, as in `100 / r.to_real.round`: it is then unknown, with
+  that part as the reason, unless running the routine shows it failing.
+  Z3 is not given powers, so whether `a ^ b` fits is known only for two
+  numbers written out, as `2 ^ 10`;
 - each `assert`;
 - each clause of the `ensure`, where the body ends. A postcondition that
   overflows fails too, though `result` is right.
