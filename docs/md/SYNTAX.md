@@ -284,6 +284,19 @@ end
 
 An entry itself prints as `"name": "Alice"` (that is, `print(entry)`). For compatibility with earlier code, `entry.get(0)` and `entry.get(1)` still return the key and value, typed `Any`; prefer `key` and `value`.
 
+After `across`, `lo |..| hi` is the integers from `lo` to `hi`, both
+included; none when `lo` is larger than `hi`. Both bounds are evaluated once,
+where the loop starts:
+
+```nex
+across 1 |..| 3 as i do
+  print(i)
+end
+-- prints 1 2 3
+```
+
+`|..|` can be written only after `across`.
+
 ## Loop Invariants and Variants
 
 A loop's `invariant` is what holds before each pass and after it. A `from`
@@ -341,6 +354,58 @@ starts, it gains `x` each time the body finishes with it. It works with
 anything `across` does, and can be used only in the invariant; with
 `--skip-contracts` it is not built at all. `after` is a keyword only in
 this position.
+
+## Quantifiers
+
+`across S as x all P end` is true when `P` holds for each element `x` of
+`S`, and `across S as x some P end` when it holds for at least one. `S` is
+anything `across` goes over, an interval too, and `P` is a `Boolean`:
+
+```nex
+function is_sorted(xs: Array[Integer]): Boolean
+do
+  result := across 1 |..| xs.length - 1 as i all xs.get(i - 1) <= xs.get(i) end
+end
+
+function has_zero(xs: Array[Integer]): Boolean
+do
+  result := across xs as x some x = 0 end
+end
+```
+
+The elements are taken in order, and the quantifier stops at the first one
+that decides it: a false `P` for `all`, a true one for `some`. So
+`across [1, 0] as d all 10 / d > 100 end` is false without dividing by zero.
+Over nothing, `all` is true and `some` is false.
+
+`x` is known only in `P`, where it hides any other `x`. `all` and `some` are
+keywords only after `across ... as x`; elsewhere they are ordinary names.
+
+Quantifiers are what contracts about collections are written with:
+
+```nex
+function largest(xs: Array[Integer]): Integer
+  require
+    not_empty: xs.length > 0
+  do
+    result := xs.get(0)
+    across xs as x after seen
+    invariant
+      upper: across seen as y all y <= result end
+    do
+      if x > result then
+        result := x
+      end
+    end
+  ensure
+    upper: across xs as x all x <= result end
+    attained: across xs as x some x = result end
+  end
+```
+
+In an `ensure`, `old` cannot read `x`, which has no value on entry: write
+`(old items).get(i)`, not `old items.get(i)`. [`nex verify`](../cmd/verify.md)
+proves quantified contracts.
 
 
 ## Map, Filter, Fold

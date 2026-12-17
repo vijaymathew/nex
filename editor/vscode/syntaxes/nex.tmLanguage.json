@@ -242,8 +242,8 @@
           }
         },
         {
-          "comment": "`across xs as x after seen`: `after` is a soft keyword, highlighted only there (docs/proposals/static-contracts.md).",
-          "match": "\\b(across)\\b(.*?)\\b(as)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b(?:\\s+(after)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b)?",
+          "comment": "`across xs as x after seen`, and `across xs as x all P end` or `some`: `after`, `all` and `some` are soft keywords, highlighted only there (docs/proposals/static-contracts.md).",
+          "match": "\\b(across)\\b(.*?)\\b(as)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b(?:\\s+(after)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b|\\s+(all|some)\\b)?",
           "captures": {
             "1": {
               "name": "keyword.control.loop.nex"
@@ -266,6 +266,9 @@
             },
             "6": {
               "name": "variable.other.declaration.nex"
+            },
+            "7": {
+              "name": "keyword.control.loop.nex"
             }
           }
         }
@@ -339,6 +342,11 @@
     },
     "operator": {
       "patterns": [
+        {
+          "comment": "`lo |..| hi`, the integers an `across` goes through.",
+          "match": "\\|\\.\\.\\|",
+          "name": "keyword.operator.range.nex"
+        },
         {
           "match": ":=",
           "name": "keyword.operator.assignment.nex"

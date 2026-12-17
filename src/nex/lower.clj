@@ -161,7 +161,7 @@
 (def ^:private builtin-runtime-receiver-types
   #{"Any" "Comparable" "Integer" "Byte" "Integer16" "Integer32" "Real" "Char" "Boolean" "String"
     "Array" "Map" "Set" "Map_Entry" "Min_Heap" "Atomic_Integer" "Atomic_Integer64" "Atomic_Boolean" "Atomic_Reference"
-    "Cursor" "Task" "Channel" "Console" "Process" "Program"})
+    "Cursor" "Task" "Channel" "Console" "Process" "Program" "Interval"})
 
 ;; The only method names the compiled backend actually implements a
 ;; "builtin-method:Any:*" runtime wrapper for (see the `def-builtin-method-
@@ -982,6 +982,8 @@
    :set-literal        infer-type-set-literal
    :if                 infer-type-if
    :when               infer-type-when
+   :interval           (fn [_env _expr] "Interval")
+   :quantifier         (fn [_env _expr] "Boolean")
    ;; infer-call-type is only forward-declared this early in the file (its
    ;; own defn comes later) — a bare reference here would capture the
    ;; declare's Unbound placeholder instead of the real function, since a
@@ -5705,6 +5707,47 @@
             jvm-type (resolve-jvm-type env nex-type)]
         (ir/if-node test-ir [then-ir] [else-ir] nex-type jvm-type)))))
 
+(declare lower-statements)
+
+(defn- lower-interval
+  [env expr]
+  (ir/call-runtime-node "make-interval"
+                        [(lower-expression env (:low expr)) (lower-expression env (:high expr))]
+                        "Interval" @object-jvm))
+
+(defn- lower-quantifier
+  "`across S as x all P end` (or `some`): the loop an `across` statement over
+   S becomes, ended early by the element that decides, with the answer in a
+   local: `all` stops at the first P that is false, `some` at the first
+   true."
+  [env expr]
+  (let [all? (= "all" (:quantifier expr))
+        n (:next-slot env)
+        answer (str "__quantifier_r_" n "__")
+        cursor (str "__across_c_q" n "__")
+        answer-id {:type :identifier :name answer}
+        call (fn [method] {:type :call :target cursor :method method :args []})
+        stmts [{:type :let :name answer :var-type "Boolean" :synthetic true
+                :value {:type :boolean :value all?}}
+               {:type :loop
+                :init [{:type :let :name cursor :synthetic true
+                        :value {:type :call :target (:source expr) :method "cursor"
+                                :args [] :from-across true}}
+                       (call "start")]
+                :invariant nil
+                :variant nil
+                :until {:type :binary :operator "or"
+                        :left (call "at_end")
+                        :right (if all?
+                                 {:type :unary :operator "not" :expr answer-id}
+                                 answer-id)}
+                :body [{:type :let :name (:name expr) :synthetic true :value (call "item")}
+                       {:type :assign :target answer :value (:body expr)}
+                       (call "next")]}]
+        [env' lowered] (lower-statements (scoped-child-env env) stmts)
+        {:keys [slot nex-type jvm-type]} (get-in env' [:locals answer])]
+    (ir/seq-expr-node lowered (ir/local-node answer slot nex-type jvm-type))))
+
 (defn- lower-expr-when
   [env expr]
   (let [[cond-env test-ir] (lower-boolean-condition env (:condition expr))
@@ -5824,6 +5867,8 @@
    :unary              lower-expr-unary
    :if                 lower-expr-if
    :when               lower-expr-when
+   :interval           lower-interval
+   :quantifier         lower-quantifier
    :old                lower-expr-old
    :convert            lower-expr-convert
    :attached-test      lower-expr-attached-test

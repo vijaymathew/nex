@@ -1894,6 +1894,14 @@
 (defn nex-string-cursor? [v] (and (map? v) (= (:nex-builtin-type v) :StringCursor)))
 (defn nex-map-cursor? [v] (and (map? v) (= (:nex-builtin-type v) :MapCursor)))
 (defn nex-set-cursor? [v] (and (map? v) (= (:nex-builtin-type v) :SetCursor)))
+(defn nex-interval? [v] (and (map? v) (= (:nex-builtin-type v) :Interval)))
+(defn nex-interval-cursor? [v] (and (map? v) (= (:nex-builtin-type v) :IntervalCursor)))
+
+(defn make-interval
+  "`lo |..| hi` after `across`: the integers from LO to HI, none when HI < LO.
+   Not a value a program can name; only an `across` goes through it."
+  [lo hi]
+  {:nex-builtin-type :Interval :low (long lo) :high (long hi)})
 
 (defn nex-coll-get [coll idx]
   (cond

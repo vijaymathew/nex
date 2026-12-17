@@ -88,7 +88,10 @@ is. Lengths are counted in characters, as `length` counts them.
 A condition the code has already checked is known too. Inside `if
 is_cell_name(name) then`, a call that requires `is_cell_name(name)` is
 proved, and inside `if g.has_node(n) then`, a call `g.degree(n)` whose
-method requires `has_node(n)` is proved. A method's precondition is read
+method requires `has_node(n)` is proved. A quantifier counts as the same
+condition whatever its variable is named: inside `if across a as v all v
+> 0 end then`, a call that requires `across xs as x all x > 0 end` of `a`
+is proved. A method's precondition is read
 on the object the method is called on. A checked condition stops being
 known where a variable it reads is assigned, and, when it reads objects,
 fields or top-level variables, wherever something may change:
@@ -588,6 +591,53 @@ function counted(xs: Array[Integer]): Integer
               counted([228, -564, -149, 792, -639, -731, -555, -403]) breaks it
 ```
 
+### Quantifiers
+
+`across S as x all P end` and `across S as x some P end`, over an array,
+a `String`, a `Set` or an interval `lo |..| hi`, are Z3's `forall` and
+`exists`. As with `all` and `any`, `P` is followed for an element nothing
+more is known of, so what can raise in it is checked for every element.
+With quantifiers, a loop's invariant can say what the passes so far have
+found:
+
+```nex
+function first_zero(xs: Array[Integer]): Integer
+  require
+    has_zero: across xs as x some x = 0 end
+  do
+    from
+      result := 0
+    invariant
+      in_range: 0 <= result and result < xs.length
+      none_before: across 0 |..| result - 1 as k all xs.get(k) /= 0 end
+      ahead: across result |..| xs.length - 1 as k some xs.get(k) = 0 end
+    until
+      xs.get(result) = 0
+    do
+      result := result + 1
+    end
+  ensure
+    found: xs.get(result) = 0
+    first: across 0 |..| result - 1 as k all xs.get(k) /= 0 end
+  end
+```
+
+```text
+$ nex verify first_zero.nex
+...
+first_zero.nex: 1 routine, 21 obligations
+  proved   21
+
+  first_zero, line 1
+    line 5: this loop has no variant, so nothing shows it ends
+```
+
+A quantifier over a `Map`, a `Cursor` or a class of the program's own is
+not followed: what it gives is unknown, though `P` is still followed for
+any value of `x`'s type, so what can raise in it is checked. When `x`'s
+type is not one `nex verify` follows, such as a `Map_Entry`, the routine
+is not proved at all, as for a local of that type.
+
 ### Loops
 
 A loop may make any number of passes, so its invariant stands for them.
@@ -657,9 +707,10 @@ when the invariant needs it.
 
 ### `across` and `after`
 
-An `across` over an array or a `String` is followed pass by pass: the
-element is the one at the cursor's position, and the loop ends when that
-position reaches the end. `after` names the elements the body has
+An `across` over an array, a `String` or an interval is followed pass by
+pass: the element is the one at the cursor's position, and the loop ends
+when that position reaches the end. Over `lo |..| hi`, the element at
+position `p` is `lo + p`, and there are `hi - lo + 1` of them, or none. `after` names the elements the body has
 finished with, so the invariant can speak of them:
 
 ```nex

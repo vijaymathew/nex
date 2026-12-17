@@ -205,6 +205,9 @@
                  " else " (format-expression (:alternative expr))
                  " end")
       :anonymous-function (format-lambda expr)
+      :interval (str (format-expression (:low expr)) " |..| " (format-expression (:high expr)))
+      :quantifier (str "across " (format-expression (:source expr)) " as " (:name expr)
+                       " " (:quantifier expr) " " (format-expression (:body expr)) " end")
       :call (let [target (:target expr)
                   args (:args expr)
                   call-part (str (:method expr) (format-generic-args (:generic-args expr))
@@ -668,6 +671,11 @@
                              (= "when" word) (if (and (= :select (:kind top)) (zero? j))
                                                stack
                                                (conj stack {:kind :when-expr :line indent}))
+                             ;; `across xs as x all` (or `some`) is an `across`
+                             ;; expression, laid out like a `when ... end` one.
+                             (and (#{"all" "some"} word) (= :block-loop (:kind top))
+                                  (:await-do top) (>= j 2) (= "as" (:text (toks (- j 2)))))
+                             (conj (pop stack) {:kind :when-expr :line indent})
                              (= "do" word) (if (:await-do top)
                                              (-> stack pop (conj (assoc top :await-do false
                                                                         :body (+ (:c top) indent-size))))

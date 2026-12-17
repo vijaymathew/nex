@@ -869,6 +869,32 @@ invariant lines up as it does without `after'."
                      "across xs as x after seen\ninvariant\n  ok: seen.length >= 0\ndo\n  print(x)\nend")))
   (should-not (eq 'font-lock-keyword-face (nex-test--face-at "let after := 3\n" "after"))))
 
+(ert-deftest nex-across-expression ()
+  "`across xs as x all P end' and `some': the soft keywords and `|..|' are
+highlighted, a variable named `all' is not, and a quantifier over several
+lines is laid out like a `when ... end' expression."
+  (let ((q "result := across 1 |..| n as i all xs.get(i) > 0 end\n"))
+    (should (eq 'font-lock-keyword-face (nex-test--face-at q "all")))
+    (should (eq 'font-lock-keyword-face (nex-test--face-at q "|..|")))
+    (should (eq 'font-lock-keyword-face (nex-test--face-at "ok := across xs as x some x = 1 end\n" "some"))))
+  (should-not (eq 'font-lock-keyword-face (nex-test--face-at "let all := 3\n" "all")))
+  (should (string=
+           (nex-test--reindent
+            "function f(xs: Array[Integer]): Boolean\ndo\nresult := across xs as x all\nx > 0\nend\nensure\nsame: result implies\nacross 0 |..| xs.length - 1 as i some\nxs.get(i) > 0\nend\nend")
+           (string-join
+            '("function f(xs: Array[Integer]): Boolean"
+              "do"
+              "  result := across xs as x all"
+              "    x > 0"
+              "  end"
+              "ensure"
+              "  same: result implies"
+              "    across 0 |..| xs.length - 1 as i some"
+              "      xs.get(i) > 0"
+              "    end"
+              "end")
+            "\n"))))
+
 ;;; Contract view
 
 (defun nex-test--contract-view (text)

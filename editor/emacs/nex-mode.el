@@ -189,6 +189,11 @@
     ;; ordinary name (`let after := 3').
     ("\\<across\\>.*\\<as\\s-+[A-Za-z_][A-Za-z0-9_]*\\s-+\\(after\\)\\s-+\\([A-Za-z_][A-Za-z0-9_]*\\)"
      (1 font-lock-keyword-face) (2 font-lock-variable-name-face))
+    ;; `across xs as x all P end' and `some': soft keywords too, and
+    ;; `lo |..| hi', the integers an `across' goes through.
+    ("\\<across\\>.*?\\<as\\s-+[A-Za-z_][A-Za-z0-9_]*\\s-+\\(all\\|some\\)\\>"
+     (1 font-lock-keyword-face))
+    ("|\\.\\.|" . font-lock-keyword-face)
 
     ;; Method/function definitions
     ("\\<\\([a-z_][a-z0-9_]*\\)\\s-*(" 1 font-lock-function-name-face)
@@ -559,6 +564,12 @@ the line after (absent inside an expression)."
                ((equal "when" word)
                 (unless (and (eq 'select kind) (= j 0))
                   (push (list :kind 'when-expr :line indent) stack)))
+               ;; `across xs as x all' (or `some') is an `across'
+               ;; expression, laid out like a `when ... end' one.
+               ((and (member word '("all" "some")) (eq 'block-loop kind)
+                     (plist-get f :await-do) (>= j 2)
+                     (equal "as" (nex-fmt--text (aref toks (- j 2)))))
+                (setq stack (cons (list :kind 'when-expr :line indent) (cdr stack))))
                ((equal "do" word)
                 (if (plist-get f :await-do)
                     (setq stack (cons (nex-fmt--with f :await-do nil

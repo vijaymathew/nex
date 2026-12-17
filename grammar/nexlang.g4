@@ -364,7 +364,14 @@ repeatStatement
     ;
 
 acrossStatement
-    : ACROSS expression AS IDENTIFIER afterClause? invariantClause? DO block rescueClause? END
+    : ACROSS acrossSource AS IDENTIFIER afterClause? invariantClause? DO block rescueClause? END
+    ;
+
+// What an `across` goes through: a collection, a cursor, or `lo |..| hi`,
+// the integers from lo to hi. An interval can be written only here: it is
+// not a value of its own.
+acrossSource
+    : expression (INTERVAL expression)?
     ;
 
 // `across xs as x after seen` names the elements the loop has finished with,
@@ -540,6 +547,7 @@ primary
     | convertExpression
     | anonymousFunction
     | whenExpression
+    | acrossExpression
     | oldExpression
     | THIS
     | SUPER
@@ -563,6 +571,13 @@ convertExpression
 
 whenExpression
     : WHEN expression THEN expression ELSE expression END
+    ;
+
+// `across xs as x all P end` and `across xs as x some P end`: whether P holds
+// for every element, or for some. `all` and `some` are SOFT keywords, like
+// `after` (see afterClause): an IDENTIFIER whose spelling the walker checks.
+acrossExpression
+    : ACROSS acrossSource AS IDENTIFIER IDENTIFIER expression END
     ;
 
 // The second form, `fn (x) => e`, is a function whose result is the
@@ -716,6 +731,7 @@ RESCUE       : 'rescue';
 RETRY        : 'retry';
 REPEAT       : 'repeat';
 ACROSS       : 'across';
+INTERVAL     : '|..|';
 CASE         : 'case';
 OF           : 'of';
 SELECT       : 'select';

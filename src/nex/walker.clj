@@ -3852,6 +3852,32 @@
   {:type :old
    :expr (transform-node expr)})
 
+(defn- handle-across-source
+  "What an `across` goes through: an expression, or `lo |..| hi`, an
+   :interval, the integers from lo to hi, which only an `across` can name."
+  [[_ low _interval high]]
+  (if high
+    {:type :interval
+     :low (transform-node low)
+     :high (transform-node high)}
+    (transform-node low)))
+
+(defn- handle-across-expression
+  "`across xs as x all P end` and `... some P end`. `all` and `some` are soft
+   keywords (see nexlang.g4): the grammar accepts any identifier there, so
+   the spelling is checked now."
+  [[_ _across-kw source _as-kw alias-name quantifier-kw body _end-kw]]
+  (let [q (token-text quantifier-kw)]
+    (when-not (#{"all" "some"} q)
+      (let [msg (str "Expected 'all' or 'some' after `across ... as " (token-text alias-name)
+                     "` in an expression, got '" q "'")]
+        (throw (ex-info msg {:error msg}))))
+    {:type :quantifier
+     :quantifier q
+     :source (transform-node source)
+     :name (token-text alias-name)
+     :body (transform-node body)}))
+
 (defn- handle-when-expression
   [[_ _when-kw condition _then-kw consequent _else-kw alternative _end-kw]]
   {:type :when
@@ -3971,7 +3997,9 @@
    :convertExpression handle-convert-expression
    :spawnExpression handle-spawn-expression
    :oldExpression handle-old-expression
-   :whenExpression handle-when-expression})
+   :whenExpression handle-when-expression
+   :acrossSource handle-across-source
+   :acrossExpression handle-across-expression})
 
 ;;
 ;; Core transformation function (forward-declared above; the handler fns
