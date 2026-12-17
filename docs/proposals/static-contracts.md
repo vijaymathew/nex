@@ -16,7 +16,8 @@ functions, and `across ... after` (but for `Set` and `Map` in proofs).
 Stage C, objects, is designed as step 11, and its five parts are done:
 conversions, objects read, what a routine may change, constructors and
 class invariants, and `Map` and `Set`. Stage D, help for hard proofs, is
-designed as step 12, and its first part, termination, is done; generics and
+designed as step 12, and its first two parts, termination and quantifiers,
+are done; generics and
 function values are designed as step 13, and `Real` as step 14.
 
 ## Summary
@@ -2259,6 +2260,33 @@ B](#what-is-still-unknown-after-stage-b).)
     2. **Quantifiers.** The `across ... all ... end` and `some` expressions,
        and `lo |..| hi` after `across`, in statements too
        ([Quantifiers](#quantifiers)).
+       *Done.* An interval is a built-in value of its own, `Interval`,
+       whose cursor gives the integers from `lo` to `hi`, so an `across`
+       statement over one is the cursor loop it always was; it ends at `hi`
+       without overflowing, even at the largest `Integer`. A program cannot
+       name the type, since `|..|` is written only after `across`. The
+       interpreter evaluates a quantifier through the cursor; the compiled
+       backend lowers it to that loop with an answer, in an expression node
+       of its own that runs statements and gives a value. The type checker
+       gives the variable the type an `across` would, in the quantifier
+       only, and rejects an `old` that reads it, since it has no value on
+       entry: `(old items).get(i)` is written instead. An inherited contract
+       renamed to a heir's parameter names leaves a quantifier's variable
+       alone, and a heir parameter named like one is a type error, as one
+       that would capture another name already was. In `nex verify`, step
+       10.3's code for `all` and `any` is shared: a quantifier over an
+       array, a `String`, a `Set` or an interval is `forall` or `exists`
+       over its positions, its elements or the integers, and an `across`
+       statement over an interval is followed pass by pass, as one over an
+       array is. Over anything else, the condition is still followed for
+       any value of the variable's type, so that what may raise in it is an
+       obligation. A quantifier is also a known condition, whatever its
+       variable is named: a value condition over a `String` or an
+       interval, a state condition over an array or a set. Programs in
+       `examples/` use no quantifiers, so the measurement there is
+       unchanged; the routines written to test this step, `largest`, Gauss's
+       sum over an interval, and a `first_zero` whose loop invariant says
+       what has been passed, are proved in full.
     3. **Functions as definitions.** First for functions of values, then
        for functions that read arrays ([Functions as
        definitions](#functions-as-definitions)).
@@ -2443,6 +2471,15 @@ None of these come from the contract check.
    and the interpreter finds `0.0` and not `NaN`, comparing them with `=`.
    `[nan] = [nan]` is `false` compiled and `true` interpreted. The two must
    agree before a map or set of `Real` can be proved.
+5. **An obligation on a value `nex verify` cannot translate is dropped.** Not
+   fixed. In `result := xs.get(1) + 100 / r.to_real.round`, `r.to_real.round`
+   is not translated, so `nex verify` asks nothing of the division or of the
+   `+`: the routine is reported with only `xs.get(1)`'s obligation, and is
+   counted as proved in full once that one is. An operation that may raise,
+   with an operand not translated, should be an obligation reported unknown,
+   with that operand as the reason. Found while testing a quantifier over a
+   class of the program's own, whose condition meets the same gap when its
+   variable's type is not followed.
 
 ## Appendix: the obligations for `quotient`
 

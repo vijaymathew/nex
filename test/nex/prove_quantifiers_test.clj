@@ -269,7 +269,9 @@ function changing(xs, ys: Array[Integer]): Boolean
           "what sign returns is made as its `if` runs: no quantifier can hold it")
       (is (= [:failed] (results (of-kind :ensure (get found "all_same"))))
           "what same returns is one value for each element, not one for all: all_same([1, 2])")
-      (is (= [:unknown] (results (of-kind :ensure (get found "changing"))))
+      ;; unknown, or failed when the values Z3 suggests make a run remove
+      ;; ys's only element
+      (is (contains? #{[:unknown] [:failed]} (results (of-kind :ensure (get found "changing"))))
           "a `fn` that changes an array is not followed, and ys may have changed"))))
 
 ;; ---------------------------------------------------------------------------

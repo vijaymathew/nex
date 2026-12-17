@@ -73,8 +73,11 @@ print(across \"abc\" as c all c /= #b end)
 "))))
 
 (deftest an-interval-is-the-integers-from-lo-to-hi
-  (is (= {:out ["1" "2" "3" "\"done\"" "true" "false" "9223372036854775806" "9223372036854775807"] :error nil}
+  (is (= {:out ["1" "2" "3" "5" "\"done\"" "true" "false" "9223372036854775806" "9223372036854775807"] :error nil}
          (both "across 1 |..| 3 as i do
+  print(i)
+end
+across 5 |..| 5 as i do
   print(i)
 end
 across 3 |..| 1 as i do
@@ -197,6 +200,29 @@ print(f([0, 1]))
 " {:skip-contracts? true}))))
 
 (deftest a-quantifier-s-variable-hides-a-parameter-in-an-inherited-contract
+  (testing "a quantifier's variable named like a parameter is not renamed with it"
+    (is (= {:out ["true"] :error nil}
+           (both "class A
+  feature
+    f(n: Integer, xs: Array[Integer]): Boolean
+      require
+        big: n > 0 and across xs as n all n < 100 end
+      do
+        result := true
+      end
+end
+
+class B inherit A
+  feature
+    f(m: Integer, ys: Array[Integer]): Boolean
+      do
+        result := true
+      end
+end
+
+let b: A := create B
+print(b.f(500, [1]))
+"))))
   (is (= {:out ["true"] :error "Precondition violation: bigger"}
          (update (both "class A
   feature
@@ -565,12 +591,52 @@ function too_far(n: Integer): Boolean
   do
     result := across 1 |..| n as i all i * i >= 0 end
   end
+
+function grows(n: Integer): Boolean
+  do
+    result := across 1 |..| n + 1 as i all i > 0 end
+  end
+
+class Evens inherit Iterable[Integer]
+  feature
+    cursor: Cursor[Integer]
+      do
+        result := [2, 0, 6].cursor
+      end
+end
+
+class Box
+  create
+    make do x := 5 end
+  feature
+    x: Integer
+    m(e: Evens): Boolean
+      require
+        pos: x > 0
+      do
+        result := across e as x some 10 / x > 1 end
+      end
+    n(e: Evens): Boolean
+      require
+        pos: x > 0
+      do
+        result := across e as x some 10 / x > 1 end
+        result := across \"ab\" as x all x /= #c end
+      end
+end
 " path)]
       (testing "found by Z3 and confirmed by a run"
         (is (= [[:division :failed]] (get found "ratio")) found))
       (testing "proved for every element"
         (is (all-proved? (get found "safe")) found)
         (is (all-proved? (get found "bounded")) found))
+      (testing "an interval's bounds are evaluated, and checked"
+        (is (= [[:overflow :failed]] (get found "grows")) found))
+      (testing "over what is not followed, what may raise is still checked"
+        (is (some #(= :division (first %)) (get found "m")) found)
+        (is (not-any? #(= [:division :proved] %) (get found "m")) found))
+      (testing "an element of a type not known is not read as a field of the same name"
+        (is (not-any? #(= [:division :proved] %) (get found "n")) found))
       (testing "an overflow for a large element"
         (is (= [:overflow] (mapv first (get found "too_far"))) found)
         (is (not= [:proved] (mapv second (get found "too_far"))) found)))))
