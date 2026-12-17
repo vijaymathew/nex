@@ -969,6 +969,13 @@ override. It is left out until a program shows that the worked-out summary is
 not enough. If added, it would be a keyword only where the clause can appear
 (see [Keeping C and D possible](#keeping-c-and-d-possible)).
 
+Decided after stage C: not needed for now. Parts 3 to 5 worked out every
+summary from bodies, a deferred routine's from its implementations, and no
+proof in `examples/` or `lib/` was lost for want of one. A summary that is
+too coarse shows in the report as an obligation that depends on "a call that
+may change" what it reads; if such reports become common for code whose
+author knows the call changes less, that is the case for `modifies`.
+
 ### Stage D: help for hard proofs
 
 When the solver cannot find a proof, the programmer can supply a step. Dafny has
@@ -1793,8 +1800,8 @@ B](#what-is-still-unknown-after-stage-b).)
        checks (579) are proved. No proof is lost, and the failed
        obligations are the same 23. The run takes 363 seconds against 378.
 
-    Whether to add a `modifies` clause is decided after part 4 ([Is
-    `modifies` needed?](#is-modifies-needed)).
+    Whether to add a `modifies` clause was decided after part 5: not for
+    now ([Is `modifies` needed?](#is-modifies-needed)).
 
 Expect step 2 to find few errors by itself, since code that *always* fails is
 rare. Its main value is the base it gives step 3.

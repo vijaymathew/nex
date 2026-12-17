@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`Map.get`'s error names the right method.** A `get` of a key the map
+  does not hold said "check with has_key first"; there is no `has_key`, and
+  it now says `contains_key`.
 - **`nex verify` proves routines with maps and sets.** A `Map` with
   `Integer`, `Boolean`, `String` or `Char` keys, and values of those
   kinds, arrays of them or objects, and a `Set` of those kinds, are
