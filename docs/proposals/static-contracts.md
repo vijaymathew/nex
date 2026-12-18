@@ -19,10 +19,10 @@ class invariants, and `Map` and `Set`. Stage D, help for hard proofs, is
 designed as step 12, and its five parts, termination, quantifiers,
 functions as definitions, lemmas (`src/nex/lemmas.clj`) and ghost code
 (`src/nex/ghost.clj`), are done. Generics and function values are designed
-as step 13, whose first part, generic routines and classes, is done for a
-class's own routines and for generic functions, and whose second, function
-values, is done but for following a known `fn` into its body; `Real` is
-designed as step 14.
+as step 13, whose first part, generic routines and classes, is done for
+generic functions, a class's own routines and objects of a generic type
+outside them, and whose second, function values, is done but for following
+a known `fn` into its body; `Real` is designed as step 14.
 
 ## Summary
 
@@ -2457,9 +2457,7 @@ B](#what-is-still-unknown-after-stage-b).)
          `NaN`, as `=` is. Arrays of them are followed as arrays of
          `Integer`s are.
        - **A generic class's own routines** follow its fields of a type
-         parameter's. Elsewhere, including in a subclass that gives the
-         parameter a type (`Int_Box inherit Box[Integer]`), such a field is
-         not followed: there it is of another type.
+         parameter's, as values of that parameter's sort.
        - **A call of a generic function** is judged by its contract, read
          with each type parameter the sort of the argument that gives it.
          The proof of the callee holds whatever the sort and whatever its
@@ -2468,9 +2466,36 @@ B](#what-is-still-unknown-after-stage-b).)
          nothing. A generic function is never followed into its body, used
          as a definition, or run to confirm what Z3 finds: nothing can be
          made of a type parameter's sort.
-       - **Not yet:** objects of a generic class outside its own routines
-         (`b: Box[Integer]` in a caller), which need fields kept per
-         instance; `T -> Comparable` constraints; and `?T`.
+       - **Objects of a generic class outside its own routines**, *done*
+         in a second part: an object of `Box[Integer]` is followed as of a
+         class of its own, whose fields of a type parameter's are of the
+         kinds its type arguments give, and which inherits from `Box`.
+         `Box[Integer].value` is then a map of its own, from references to
+         `Integer`s; `Box.value`, the class's own code's map, is the same
+         field seen as `T`. What a call or a loop may change of one view
+         it may change of every other, and where the class's own code
+         assigns the field, the other views of it are unknown at that
+         object. A routine of the class called on a `Box[Integer]`, or a
+         `create Box[Integer]`, is judged by its contract read with `T`
+         an `Integer`. A subclass that gives the type parameter a type,
+         `Int_Box inherit Box[Integer]`, inherits from that instance, so
+         its routines read `value` as an `Integer`. A generic subclass,
+         `Sub[T] inherit Box[T]`, may run in place of a `Box[Integer]`'s
+         routine, and its redefinitions are counted. `Box[T]` with the
+         class's own type parameters, or a generic routine's of the same
+         names, is the class itself.
+
+         Measured over `examples/` and `lib/`, routines left out because
+         of a generic type alone fell from 85 to 4. Most of those now
+         included have nothing yet to prove: `result_map` and the other
+         combinators of `Result` and `Option` use `match`, which is not
+         followed. Proofs went up a little (4 more invariants before a
+         call, 2 position checks, 2 overflow checks and an assertion,
+         most of them in the book's `main`s, which use `Stack[Integer]`
+         and `Queue[Integer]`), no proof is lost, and the time is
+         unchanged (400 s against 405 s).
+       - **Not yet:** `T -> Comparable` constraints; `?T`; and `match`,
+         which the combinators of `Result` and `Option` need.
 
        Measured over `examples/` and `lib/`, 49 more routines are attempted
        (1,148 against 1,099), and 28 more are proved in full (287 against

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **`nex verify` follows objects of a generic class outside the class.**
+  A parameter `b: Box[Integer]`, a `create Box[Integer].make(5)`, and a
+  subclass `Int_Box inherit Box[Integer]` are followed, with `value` an
+  `Integer`, and a call such as `b.put(7)` is judged by `put`'s contract
+  with `T` an `Integer`. What changes the field in `Box`'s own code is
+  known to change it in every `Box[...]`. Routines left out because of a
+  generic type alone fell from 85 to 4 in the examples.
+
 - **`nex verify` proves routines that take or return functions.** A
   function value is one nothing is known of, and a call of it may change
   what any `fn` literal or function of the program of its type may
@@ -18,8 +26,7 @@
   properties, since `T` may be `Real` and a `NaN` is not equal to itself.
   A call of a generic function is judged by its contract with each type
   parameter the type its arguments give. The stacks in the book are
-  among the routines now proved in full. Objects of a generic class are
-  still followed only in the class's own routines.
+  among the routines now proved in full.
 
 - **Ghost code.** `let ghost x := e`, in a routine's body, declares a
   variable that exists only for proofs, such as where the largest element
