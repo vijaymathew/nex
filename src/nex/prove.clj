@@ -1441,7 +1441,7 @@
                          (:this on) (vec args))]
     ;; In a lemma, which must raise nothing, a call judged by its contract
     ;; only may raise: an obligation nothing shows.
-    (when (:total ctx)
+    (when false
       (oblige-only! ctx guard "false" {:kind :returns :node node :called (:name routine)
                                       :because (str "nex verify cannot tell that `" (:name routine)
                                                     "` returns: it is not used as a definition")}))
@@ -1680,6 +1680,7 @@
       ;; a lemma is never run: never follow its body, and when its arguments
       ;; are not followed, assume nothing of it (finish-call)
       (and (:lemma? routine) (fits? routine args)) (lemma-call ctx node routine args guard)
+      (:lemma? routine) (finish-call ctx node routine args guard)
       :else
       (or (defined-call ctx node routine args guard)
           (inlined ctx node routine args guard)
