@@ -811,6 +811,86 @@ goes below 0. A call of a routine outside the caller's cycle is no such
 obligation. A routine whose cycle has no variant at all gets none either,
 and nothing shows it ends.
 
+### Functions as definitions
+
+A call of a function is judged by its contract. A function that meets
+four conditions is also *used as a definition*: Z3 is given what it
+computes, for any argument, and unfolds it as far as a proof needs. The
+function must:
+
+1. be pure, and take and return only `Integer`s, `Boolean`s, `Char`s and
+   `String`s;
+2. have no loop, so that what it returns is one expression of its
+   parameters;
+3. end, when it calls itself or is in a cycle of calls: each routine of
+   the cycle has a variant, and each such call is proved;
+4. have every obligation in it proved.
+
+So a loop can be specified by a recursive function, the way the loop's
+meaning is easiest to say:
+
+```nex
+function sum_to(n: Integer): Integer
+require
+  in_range: 0 <= n and n <= 1000000
+variant
+  n
+do
+  if n = 0 then
+    result := 0
+  else
+    result := n + sum_to(n - 1)
+  end
+ensure
+  bounded: 0 <= result and result <= n * 1000000
+end
+
+function total(n: Integer): Integer
+require
+  in_range: 0 <= n and n <= 1000000
+do
+  result := 0
+  from
+    let i := 0
+  invariant
+    counted: 0 <= i and i <= n
+    so_far: result = sum_to(i)
+  variant
+    n - i
+  until
+    i = n
+  do
+    i := i + 1
+    result := result + i
+  end
+ensure
+  same: result = sum_to(n)
+end
+```
+
+Every obligation of both is proved (`examples/proofs/sums.nex`). The
+`ensure` of `sum_to` is needed: without it, `n + sum_to(n - 1)` might
+overflow, so `sum_to` would not meet condition 4. A function's own proof,
+and those of its cycle, judge its calls by its contract: that is
+induction, sound because the recursion ends. Each condition stops a way of
+proving something false: `liar(b)`, which returns `not liar(b)` and has no
+variant, would let every claim be proved, and is never used.
+
+The report says, for each function a routine calls, how it was used:
+
+```text
+$ nex verify --all examples/proofs/sums.nex
+...
+  total, line 23
+    ...
+    uses `sum_to` as a definition
+```
+
+and, for a function it could not use, a line that says why, such as
+"judges calls of `looped` by its contract only: it has a loop".
+
+A function whose parameters are arrays is not used as a definition yet.
+
 ### Running what Z3 finds
 
 Values Z3 finds that break an obligation may be ones no real call

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **`nex verify` uses functions as definitions.** A pure function with no
+  loop, whose recursion is proved to end and whose obligations are all
+  proved, is given to Z3 as what it computes, so a proof that calls it
+  knows its result for any argument, not only what its postcondition
+  says. A loop can now be specified by a recursive function, as in
+  `examples/proofs/sums.nex`. The report says which functions a routine
+  used so, and why any other it calls was judged by its contract only.
+- **An error Z3 reports in a query is never a proof.** Z3 goes on past a
+  command it cannot read, and may then answer unsat, which `nex verify`
+  read as proved. Such a query is now unknown. No proof in `examples/` or
+  `lib/` rested on one.
 - **`nex verify` no longer drops what may raise where it cannot follow a
   part.** An operation on `Integer`s with an operand it does not
   translate, as `100 / r.to_real.round`, `abs` of such a value, and

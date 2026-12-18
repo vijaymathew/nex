@@ -486,6 +486,80 @@
                      (let [effect (when described (.get ^java.util.IdentityHashMap described node))]
                        (or (nil? effect) (some? (effect-reason effect :changes changes notes))))))})))
 
+(defn- ask-z3
+  "PROOFS (nex.prove/obligations, each with its :routine), each obligation
+   asked of Z3 at Z3-PATH, and with RUNNER, a function run with the values
+   Z3 found (confirm-obligation)."
+  [proofs z3-path runner]
+  (let [asked (vec (for [[i p] (map-indexed vector proofs)
+                         [j o] (map-indexed vector (:obligations p))]
+                     [[i j] (prove/query p o)]))
+        answers (z3/check z3-path (map second asked))
+        by-place (into {} (map (fn [[place _] a] [place a]) asked (or answers (repeat nil))))
+        ;; Values a run of a function can finish with, where there are.
+        small (when runner
+                (smaller-values z3-path
+                                (for [[[i j :as place] q] asked
+                                      :let [r (:routine (get proofs i))]
+                                      :when (and (runnable? r)
+                                                 (= :sat (:status (get by-place place))))]
+                                  [place q (map :name (:params r))])))]
+    (vec (for [[i p] (map-indexed vector proofs)]
+           (update p :obligations
+                   (fn [os]
+                     (vec (for [[j o] (map-indexed vector os)
+                                :let [{:keys [status model]} (get by-place [i j])
+                                      model (get small [i j] model)]]
+                            (cond
+                              (= :unsat status) (assoc o :result :proved)
+                              (= :sat status) (confirm-obligation
+                                               (assoc o :result :unknown :reason {:why :z3 :model model})
+                                               (:routine p) model runner)
+                              :else (assoc o :result :unknown :reason {:why :undecided}))))))))))
+
+(def ^:private value-kinds #{:int :bool :str :char})
+
+(def ^:private definition-passes
+  "How many times routines are proved again with the definitions the
+   last proofs allow: a function may be proved, and so used as a
+   definition, only with another's definition."
+  4)
+
+(defn- routine-key [r] [(:kind r) (:class r) (:name r)])
+
+(defn- called-functions
+  "The names of the free functions of CONTRACTS that routine R calls, in
+   its body or its contract."
+  [r contracts]
+  (set (for [n (tree-seq coll? seq [(:require r) (:body r) (:ensure r)])
+             :when (and (map? n) (= :call (:type n)) (nil? (:target n))
+                        (contains? contracts (:method n)))]
+         (:method n))))
+
+(defn- reaching
+  "{name names}: the free functions each free function reaches by its
+   calls, from CALLS, {name names called}."
+  [calls]
+  (into {} (for [n (keys calls)]
+             [n (loop [todo (vec (get calls n)) seen #{}]
+                  (if-let [[m & more] (seq todo)]
+                    (if (seen m) (recur (vec more) seen) (recur (into (vec more) (get calls m)) (conj seen m)))
+                    seen))])))
+
+(defn- not-a-definition
+  "Why the function R, proved as PROOF, cannot be used as a definition,
+   by the conditions nex.prove/definition-of does not check; nil when it
+   meets them. PURE? says which functions are pure."
+  [r proof pure?]
+  (cond
+    (not (and (value-kinds (:result r)) (every? #(value-kinds (:kind %)) (:params r))))
+    "a parameter or its result is not an Integer, a Boolean, a Char or a String"
+    (not (and pure? (pure? (:name r)))) "it is not pure"
+    (some #(and (map? %) (= :loop (:type %))) (tree-seq coll? seq (:body r))) "it has a loop"
+    (not (prove/in-scope? r)) "nex verify does not prove it"
+    (not-every? #(= :proved (:result %)) (:obligations proof)) "not every obligation in it is proved"
+    (seq (:unfollowed proof)) "nex verify does not follow all of its body"))
+
 (defn prove-routines
   "Each routine of ROUTINES (nex.typechecker/record-routine!) that
    nex.prove can prove, with its obligations proved by Z3 at Z3-PATH:
@@ -495,7 +569,12 @@
    when it could not tell. With RUNNER (nex.confirm/runner), a function is
    run with the values Z3 found, and an obligation the run breaks is
    :failed (confirm-obligation). CTX (context) says what calls may change.
-   Without Z3, nil."
+
+   A function that meets the conditions of docs/proposals/static-contracts.md
+   (Functions as definitions) once proved is then used as a definition, and
+   the routines that may use it are proved again; each proof has
+   :defs-used, and :definition-notes, which says why a function it calls
+   is not used so. Without Z3, nil."
   ([routines z3-path] (prove-routines routines z3-path nil nil))
   ([routines z3-path runner] (prove-routines routines z3-path runner nil))
   ([routines z3-path runner ctx]
@@ -513,36 +592,65 @@
           opts (assoc opts :summaries (prove/summaries routines (assoc opts :classes (or (:classes (first routines)) {}))))
           ;; where Nex checks invariants: which routines are called how
           opts (assoc opts :call-names (prove/call-names routines (or (:classes (first routines)) {})))
-          proofs (vec (for [r routines
-                            :when (prove/in-scope? r)
-                            :let [p (prove/obligations r contracts opts)]
-                            :when (or (seq (:obligations p)) (seq (:unfollowed p)) (seq (:loops p)))]
-                        (assoc p :routine r)))
-          asked (vec (for [[i p] (map-indexed vector proofs)
-                           [j o] (map-indexed vector (:obligations p))]
-                       [[i j] (prove/query p o)]))
-          answers (z3/check z3-path (map second asked))
-          by-place (into {} (map (fn [[place _] a] [place a]) asked (or answers (repeat nil))))
-          ;; Values a run of a function can finish with, where there are.
-          small (when runner
-                  (smaller-values z3-path
-                                  (for [[[i j :as place] q] asked
-                                        :let [r (:routine (get proofs i))]
-                                        :when (and (runnable? r)
-                                                   (= :sat (:status (get by-place place))))]
-                                    [place q (map :name (:params r))])))]
-      (vec (for [[i p] (map-indexed vector proofs)]
-             (update p :obligations
-                     (fn [os]
-                       (vec (for [[j o] (map-indexed vector os)
-                                  :let [{:keys [status model]} (get by-place [i j])
-                                        model (get small [i j] model)]]
-                              (cond
-                                (= :unsat status) (assoc o :result :proved)
-                                (= :sat status) (confirm-obligation
-                                                 (assoc o :result :unknown :reason {:why :z3 :model model})
-                                                 (:routine p) model runner)
-                                :else (assoc o :result :unknown :reason {:why :undecided}))))))))))))
+          ;; each cycle of calls with variants, its routines
+          cycles (group-by :cycle (filter :cycle routines))
+          own-of (fn [r] (if-let [c (:cycle r)] (set (map :name (get cycles c))) #{(:name r)}))
+          reaches (reaching (into {} (for [[n r] contracts] [n (called-functions r contracts)])))
+          reaches-of (fn [r] (let [direct (called-functions r contracts)]
+                               (into direct (mapcat reaches direct))))
+          prove-some (fn [rs defs]
+                       (ask-z3 (vec (for [r rs :when (prove/in-scope? r)]
+                                      (assoc (prove/obligations r contracts (assoc opts :definitions defs :own (own-of r)))
+                                             :routine r)))
+                               z3-path runner))
+          pure? (:pure? opts)]
+      (loop [proofs (prove-some routines {}) defs {} why {} pass 1]
+        (let [by-key (into {} (map (fn [p] [(routine-key (:routine p)) p]) proofs))
+              candidates (for [[n r] contracts :when (not (contains? defs n))] r)
+              reasons (into {} (for [r candidates
+                                     :let [w (not-a-definition r (get by-key (routine-key r)) pure?)]
+                                     :when w]
+                                 [(:name r) w]))
+              ;; a cycle of calls is used as definitions only as a whole
+              groups (distinct (for [r candidates :when (not (contains? reasons (:name r)))] (own-of r)))
+              made (for [g groups
+                         :let [members (map #(get (:by-name opts) %) g)
+                               rs (map #(first (filter (fn [r] (= :function (:kind r))) %)) members)
+                               odd (or (some nil? rs) (some #(> (count %) 1) members)
+                                       (some #(contains? reasons %) g))]]
+                     (if odd
+                       {:group g :not "a routine in its cycle of calls cannot be used as a definition"}
+                       (let [;; the calls of its own cycle are terms only where
+                             ;; its variant shows the recursion ends: else a
+                             ;; definition could say f(x) = not f(x)
+                             shapes (if (every? :cycle rs)
+                                      (into {} (map (fn [r] [(:name r) {:result (:result r)}]) rs))
+                                      {})
+                             ds (map #(prove/definition-of % contracts opts defs shapes) rs)]
+                         (if-let [bad (first (filter :not ds))]
+                           {:group g :not (:not bad)}
+                           {:group g :defs ds}))))
+              new-defs (into {} (for [{:keys [group defs]} made :when defs, d defs]
+                                  [(:name d) (assoc d :group group :order pass)]))
+              why (merge why reasons
+                         (into {} (for [{:keys [group not]} made :when not, n group] [n not]))
+                         (into {} (for [n (keys new-defs)] [n nil])))
+              defs (merge defs new-defs)
+              again (when (and (seq new-defs) (< pass definition-passes))
+                      (filter (fn [r] (seq (remove (own-of r) (filter new-defs (reaches-of r)))))
+                              routines))]
+          (if (seq again)
+            (let [redone (into {} (map (fn [p] [(routine-key (:routine p)) p]) (prove-some again defs)))]
+              (recur (mapv #(get redone (routine-key (:routine %)) %) proofs) defs why (inc pass)))
+            (vec (for [p proofs
+                       :when (or (seq (:obligations p)) (seq (:unfollowed p)) (seq (:loops p)))]
+                   (assoc p :definition-notes
+                          (vec (for [n (sort (:called p))
+                                     :when (and (not ((own-of (:routine p)) n))
+                                                (:result (get contracts n))
+                                                (not (contains? (:defs-used p) n))
+                                                (get why n))]
+                                 [n (get why n)]))))))))))))
 
 (defn- site-key [o] [(:line o) (:column o) (:callee o)])
 
@@ -918,6 +1026,11 @@
                           (conj (str "assumes the invariants of "
                                      (str/join " and " (map #(str "`" % "`") (:assumed-invariants p)))
                                      ", as passed in"))
+                          (seq (:defs-used p))
+                          (conj (str "uses " (str/join " and " (map #(str "`" % "`") (sort (:defs-used p))))
+                                     " as " (if (= 1 (count (:defs-used p))) "a definition" "definitions")))
+                          true (into (for [[n reason] (:definition-notes p)]
+                                       (str "judges calls of `" n "` by its contract only: " reason)))
                           true (into (for [[c clauses] (group-by first (:unchecked-clauses p))]
                                        (str "does not check `" c "`'s "
                                             (str/join " and " (map second clauses))

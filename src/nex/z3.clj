@@ -202,7 +202,8 @@
    Each query starts from a `(reset)`, not inside a `push`: after a push,
    Z3 uses its incremental solver, which can give up after many seconds on
    a String query that it answers at once from a reset. Each sets its own
-   work limit (query-rlimit)."
+   work limit (query-rlimit). The marker comes first, so that what Z3 says
+   of a query's script, as an error, is read with its answer."
   [queries]
   (str/join
    "\n"
@@ -212,10 +213,10 @@
        "\n"
        (concat
         ["(reset)"
+         (str "(echo \"" (marker i) "\")")
          (str "(set-option :rlimit " (query-rlimit script) ")")
          (smt/preamble-for script)
          script
-         (str "(echo \"" (marker i) "\")")
          "(check-sat)"]
         (when (seq names)
           [(str "(get-value (" (str/join " " (map smt/symbol-for names)) "))")]))))
@@ -224,7 +225,11 @@
 (defn read-answers
   "Z3's answer to each of N queries in OUTPUT, Z3's output for batch-script:
    {:status s :model m}, S being :unsat, :sat or :unknown, M the values Z3
-   gave for a :sat one. A query with no answer is :unknown."
+   gave for a :sat one. A query with no answer is :unknown, and so is one
+   whose script Z3 found an error in: Z3 goes on without the command it
+   could not read, and may answer unsat to what is left, which is not what
+   was asked. (An error after the answer, as asking for values after
+   unsat, is no matter.)"
   [output n]
   (let [items (read-sexprs output)
         by-marker (loop [[x & more] items current nil acc {}]
@@ -235,11 +240,14 @@
                       (some? current) (recur more current (update acc current (fnil conj []) x))
                       :else (recur more current acc)))]
     (vec (for [i (range n)
-               :let [[status & rest] (get by-marker i)]]
-           (case status
-             "unsat" {:status :unsat}
-             "sat" {:status :sat :model (model-of (first rest))}
-             {:status :unknown})))))
+               :let [items (get by-marker i)
+                     [before [status & rest]] (split-with #(not (#{"sat" "unsat" "unknown"} %)) items)]]
+           (if (some #(and (vector? %) (= "error" (first %))) before)
+             {:status :unknown}
+             (case status
+               "unsat" {:status :unsat}
+               "sat" {:status :sat :model (model-of (first rest))}
+               {:status :unknown}))))))
 
 (defn check
   "Ask Z3 at PATH each of QUERIES (nex.smt/query): a vector of its answers
