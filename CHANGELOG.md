@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **`nex verify` proves routines that take or return functions.** A
+  function value is one nothing is known of, and a call of it may change
+  what any `fn` literal or function of the program of its type may
+  change, rather than anything: a routine that maps an array through the
+  function it is given keeps what it knows of the arrays, unless some
+  `fn` of that type changes one. `route_cost` in `examples/digital_map`,
+  which totals a route with the cost function it is given, is now proved
+  in full, and the searches that take one are now attempted.
+
 - **`nex verify` proves generic functions and the routines of generic
   classes**, once for every type: a value of a type parameter is one
   nothing is known of, and an `Array[T]` is followed as an

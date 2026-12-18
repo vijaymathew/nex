@@ -20,8 +20,9 @@ designed as step 12, and its five parts, termination, quantifiers,
 functions as definitions, lemmas (`src/nex/lemmas.clj`) and ghost code
 (`src/nex/ghost.clj`), are done. Generics and function values are designed
 as step 13, whose first part, generic routines and classes, is done for a
-class's own routines and for generic functions; `Real` is designed as step
-14.
+class's own routines and for generic functions, and whose second, function
+values, is done but for following a known `fn` into its body; `Real` is
+designed as step 14.
 
 ## Summary
 
@@ -2484,7 +2485,42 @@ B](#what-is-still-unknown-after-stage-b).)
     2. **Function values**: function-typed parameters and results followed,
        what a call may change, from every `fn` literal and routine that
        fits, and what it returns where the value is known ([Function
-       values](#function-values)).
+       values](#function-values)). *Done* but for what a call returns
+       where the value is known:
+       - **A value of a function type** is followed, of a Z3 sort of its
+         own of which nothing is known, as a parameter, a local, a result
+         or a field: a routine that takes or returns a function is proved.
+         A `fn` literal and a free function named as a value are values of
+         it.
+       - **A call of a function value**, `f(x)` or `f.call1(x)`, may
+         change what any `fn` literal or free function of the program may
+         that fits its type: of its arity, with each parameter of a kind
+         that fits where both are known. A parameter of an object fits any
+         object, since a `fn` that takes an `Animal` may be a
+         `Function(Dog): Integer`. What a `fn` written in a routine of a
+         class may change of its object is said of any object, since the
+         call does not know which. The type checker records each `fn`
+         literal, those of top-level code too, and marks each call of a
+         function value with its type. Where the `fn` literals are not
+         known, a call may change anything. Of what it returns nothing is
+         known, and in a lemma or ghost code it is an obligation nothing
+         shows, since it may not return.
+       - **Not yet:** following a local given a `fn` literal once into the
+         literal's body; built-in features that call a function they are
+         given, such as an array's `map`, which may still change anything.
+
+       Measured over `examples/` and `lib/`, 22 more routines are attempted
+       (1,170 against 1,148), mostly the searches in
+       `examples/digital_map/`, which take a cost function, and 7 more are
+       proved in full (294 against 287): `route_cost`, which totals a route
+       with the cost function it is given, in each of the seven files that
+       have it. No proof is lost, and the run
+       takes the same time. Most routines that take a function also take
+       an object of a generic class, such as `result_map` of a
+       `Result[T,E]`, and wait for objects of a generic class outside the
+       class (13.1). The tests check 141 proofs of random routines that
+       call a function value by running them with `fn` literals that change
+       the array the routine is given, or change nothing; none broke.
     Measured before it began ([What step 13 can bring
     in](#what-step-13-can-bring-in)), it can bring in up to about 160
     routines.

@@ -166,7 +166,8 @@
        :log log
        :spans (vals (span-ends log))
        :changes changes
-       :outside (settle notes :outside)})))
+       :outside (settle notes :outside)
+       :closures (:closures effects)})))
 
 (defn- what-changed
   "Where something may change between a state condition learned at SINCE
@@ -658,7 +659,10 @@
                                         {} routines)
                       :by-name (group-by :name routines))
           ;; what each routine may change, worked out once for the file
-          opts (assoc opts :summaries (prove/summaries routines (assoc opts :classes (or (:classes (first routines)) {}))))
+          ;; the `fn` literals, whose calls a call of a function value may make
+          opts (assoc opts :closures (:closures ctx))
+          opts (assoc opts :summaries (prove/summaries (into (vec routines) (:closures opts))
+                                                       (assoc opts :classes (or (:classes (first routines)) {}))))
           ;; where Nex checks invariants: which routines are called how
           opts (assoc opts :call-names (prove/call-names routines (or (:classes (first routines)) {})))
           ;; each cycle of calls with variants, its routines
