@@ -9402,6 +9402,8 @@
                           (:function-name method) :function
                           :else :method)
               :entry? (nil? *checking-source-file*)
+              ;; a lemma: proved, and called, as one (nex.prove)
+              :lemma? (boolean (:lemma? method))
               :params (mapv (fn [{:keys [name type]}]
                               (let [k (kind-of type)]
                                 {:name name

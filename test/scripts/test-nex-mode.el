@@ -869,6 +869,33 @@ invariant lines up as it does without `after'."
                      "across xs as x after seen\ninvariant\n  ok: seen.length >= 0\ndo\n  print(x)\nend")))
   (should-not (eq 'font-lock-keyword-face (nex-test--face-at "let after := 3\n" "after"))))
 
+(ert-deftest nex-lemma ()
+  "`lemma name(...)' is laid out as `nex format' lays it out, like a
+function, and highlighted; `lemma' as an ordinary name is neither."
+  (should (eq 'font-lock-keyword-face (nex-test--face-at "lemma sum_formula(n: Integer)\ndo\nend\n" "lemma")))
+  (should (eq 'font-lock-function-name-face (nex-test--face-at "lemma sum_formula(n: Integer)\ndo\nend\n" "sum_formula")))
+  (should-not (eq 'font-lock-keyword-face (nex-test--face-at "let lemma := 3\n" "lemma")))
+  (should (string=
+           (nex-test--reindent
+            "lemma sum_formula(n: Integer)\n  require\nin_range: 0 <= n\n  variant\nn\n do\nif n > 0 then\nsum_formula(n - 1)\nend\n  ensure\nclosed_form: 2 * sum_to(n) = n * (n + 1)\n  end")
+           (string-join
+            '("lemma sum_formula(n: Integer)"
+              "require"
+              "  in_range: 0 <= n"
+              "variant"
+              "  n"
+              "do"
+              "  if n > 0 then"
+              "    sum_formula(n - 1)"
+              "  end"
+              "ensure"
+              "  closed_form: 2 * sum_to(n) = n * (n + 1)"
+              "end")
+            "\n")))
+  (should (string=
+           (nex-test--reindent "let lemma := 3\n  print(lemma)")
+           "let lemma := 3\nprint(lemma)")))
+
 (ert-deftest nex-across-expression ()
   "`across xs as x all P end' and `some': the soft keywords and `|..|' are
 highlighted, a variable named `all' is not, and a quantifier over several

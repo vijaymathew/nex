@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Lemmas.** `lemma name(params) ... end`, declared at the top level like
+  a function with no result, states a fact (its `ensure`) and proves it
+  (its body), for `nex verify`. A call of a lemma is a statement: its
+  `require` is checked and its `ensure` assumed by the proof that makes
+  it, so a fact Z3 cannot see by unfolding definitions, such as
+  `2 * sum_to(n) = n * (n + 1)` for every `n`, can be proved by induction
+  and used (`examples/proofs/triangle.nex`). A lemma is proved only when
+  it also ends, raises nothing and changes nothing; a proof that assumes
+  one that is not proved says so. A run never runs a lemma: a call
+  evaluates its arguments and nothing else, on both backends and in the
+  REPL. `nex check` tests lemmas, checking their contracts where they are
+  called. `lemma` is a keyword only before a name and `(`, so a program
+  that uses it as a name is unchanged. `nex format` and the Emacs and VS
+  Code modes know it.
 - **`nex verify` uses functions as definitions.** A pure function with no
   loop, whose recursion is proved to end and whose obligations are all
   proved, is given to Z3 as what it computes, so a proof that calls it

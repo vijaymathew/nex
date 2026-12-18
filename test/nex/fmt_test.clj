@@ -126,6 +126,37 @@
                        "  result := n"
                        "end"))))
 
+(deftest a-lemma-is-laid-out-like-a-function
+  ;; `lemma` is a soft keyword: only `lemma name(` begins one
+  (formats-to (lines "lemma sum_formula(n: Integer)"
+                     "    require"
+                     "in_range: 0 <= n"
+                     "  variant"
+                     "n"
+                     " do"
+                     "if n > 0 then"
+                     "sum_formula(n - 1)"
+                     "end"
+                     "      ensure"
+                     "closed_form: 2 * sum_to(n) = n * (n + 1)"
+                     "  end"
+                     "let lemma := 3"
+                     "  print(lemma)")
+              (lines "lemma sum_formula(n: Integer)"
+                     "require"
+                     "  in_range: 0 <= n"
+                     "variant"
+                     "  n"
+                     "do"
+                     "  if n > 0 then"
+                     "    sum_formula(n - 1)"
+                     "  end"
+                     "ensure"
+                     "  closed_form: 2 * sum_to(n) = n * (n + 1)"
+                     "end"
+                     "let lemma := 3"
+                     "print(lemma)")))
+
 (deftest official-style
   (testing "class sections go in column 0, even when written one level in"
     (formats-to (lines "class A"

@@ -25,7 +25,8 @@
             [nex.check.gen :as gen]
             [nex.check.model :as model]
             [nex.check.run :as run]
-            [nex.eval :as nex-eval]))
+            [nex.eval :as nex-eval]
+            [nex.lemmas :as lemmas]))
 
 ;;
 ;; What to test
@@ -593,7 +594,10 @@
   (let [opts (merge default-options opts)]
     ;; Only with effects allowed may a routine called start a task that uses
     ;; a channel; otherwise a call runs alone (nex.check.run/run-with-timeout).
-    (binding [run/*alone?* (not (:allow-effects? opts))]
+    ;; A lemma is called with its contract, as a test of what it states:
+    ;; so is every call of one (nex.lemmas).
+    (binding [run/*alone?* (not (:allow-effects? opts))
+              lemmas/*checked?* true]
       (check-file* path opts))))
 
 (defn- check-file*

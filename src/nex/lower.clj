@@ -18,6 +18,7 @@
             [nex.types.builtins :as bi]
             [nex.types.bootstrap :as bootstrap]
             [nex.ir :as ir]
+            [nex.lemmas :as lemmas]
             [nex.parser :as parser]
             [nex.redeclare :as redeclare]
             [nex.contracts :as contracts]
@@ -9622,7 +9623,9 @@
 
 (defn lower-class-def
   [class-def opts]
-  (let [class-def (redeclare/desugar-class (redeclare/class-lookup (:classes opts)) class-def)]
+  (let [class-def (redeclare/desugar-class (redeclare/class-lookup (:classes opts))
+                                           ;; a run never runs a lemma (nex.lemmas)
+                                           (lemmas/runnable-class class-def))]
     (lower-class-def* class-def opts)))
 
 (defn- lower-class-def*
@@ -9845,7 +9848,16 @@
           {}
           functions))
 
+(declare lower-repl-cell*)
+
 (defn lower-repl-cell
+  "Lower a narrow REPL/program body to a first compiler unit: see
+   lower-repl-cell*. A run never runs a lemma: each is given with no body
+   and no contracts (nex.lemmas)."
+  [program opts]
+  (lower-repl-cell* (lemmas/runnable-program program) opts))
+
+(defn- lower-repl-cell*
   "Lower a narrow REPL/program body to a first compiler unit. With
    :promote-locals? (a compiled file, whose top-level code runs once and
    which no later input extends), a top-level `let` that only top-level code

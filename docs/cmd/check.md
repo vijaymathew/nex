@@ -64,7 +64,12 @@ failure.
   routines are called, inherited ones included, and its objects are made
   with each of its creation procedures. A class with no creation procedure
   is made with `create C`.
-- `FILE`'s free functions, as one more unit.
+- `FILE`'s free functions, as one more unit, with its lemmas
+  ([Lemmas](verify.md#lemmas)). A lemma is called as a test of what it
+  states: its body never runs, but its `require` and `ensure` are checked,
+  at each call of it, in a test or in a routine that calls it. So a false
+  lemma, or a routine that calls one where its precondition does not hold,
+  is a failure, though a run of the program never checks either.
 - Classes in files that `FILE` interns are used to make arguments, but not
   tested themselves.
 

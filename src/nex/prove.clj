@@ -293,6 +293,15 @@
            @(:phase ctx) (assoc :phase @(:phase ctx))))
   (assume! ctx guard goal))
 
+(defn- oblige-only!
+  "As oblige!, but GOAL is not assumed after it: code after it runs where
+   it did not hold too, as after a lemma's call, whose precondition a run
+   does not check."
+  [ctx guard goal info]
+  (let [assumes @(:assumes ctx)]
+    (oblige! ctx guard goal info)
+    (reset! (:assumes ctx) assumes)))
+
 (defmacro ^:private at
   "Run BODY with the obligations it makes placed at NODE's line, when it
    has one, and, when PHASE is given, marked with it."
@@ -1388,6 +1397,32 @@
       changes? (fresh-heap! ctx node))
     (assume-all! (:ensure routine)))))
 
+(defn- callee-state
+  "The state where a call of ROUTINE, with argument terms ARGS, starts,
+   where GUARD holds: its parameters bound to them."
+  [ctx routine args guard]
+  (let [store (into {} (map (fn [p a] [(:name p) (:term a)]) (:params routine) args))]
+    {:store store
+     :sorts (into {} (map (fn [p a] [(:name p) (:sort a)]) (:params routine) args))
+     :path guard
+     :old (merge store @(:heap ctx))}))
+
+(defn- callee-ctx
+  "CTX, to read a free function's contract in: with the program's
+   functions and their definitions, but no class, no locals, and not as a
+   lemma's body, since a contract is not run there (see :total)."
+  [ctx]
+  (-> ctx (assoc :class nil :locals {}) (dissoc :total)))
+
+(defn- callee-clauses
+  "Each of CLAUSES, of ROUTINE's contract, read where a call of it with
+   argument terms ARGS starts, where GUARD holds: [{:clause c :e e}]."
+  [ctx routine args guard clauses]
+  (let [st (callee-state ctx routine args guard)
+        sub (callee-ctx ctx)]
+    (vec (for [c clauses :when (:condition c)]
+           {:clause c :e (expression sub st (:condition c) guard :assume)}))))
+
 (defn- fits?
   "Whether ARGS, translated, are of the kinds of ROUTINE's parameters."
   [routine args]
@@ -1404,6 +1439,12 @@
   ([ctx node routine args guard on]
   (let [forget #(forget! ctx node (call-summary ctx node (or (:versions on) (when routine [routine])) (:parent? on))
                          (:this on) (vec args))]
+    ;; In a lemma, which must raise nothing, a call judged by its contract
+    ;; only may raise: an obligation nothing shows.
+    (when (:total ctx)
+      (oblige-only! ctx guard "false" {:kind :returns :node node :called (:name routine)
+                                      :because (str "nex verify cannot tell that `" (:name routine)
+                                                    "` returns: it is not used as a definition")}))
     (if (fits? routine args)
       (let [result (when-let [k (:result routine)] (fresh! ctx k {:call (:name routine)}))]
         (when result (known-object! ctx (:sort result) (:term result)))
@@ -1473,6 +1514,8 @@
         k (:result routine)
         ek (array-kind k)]
     (when (and routine (:result routine) (seq (:body routine)) (empty? (:rescue routine))
+               ;; in a lemma, only a definition shows where a call returns
+               (not (:total ctx))
                (if on
                  (:require? on)
                  ((or (:pure? ctx) (constantly false)) (:name routine)))
@@ -1583,10 +1626,44 @@
               terms (concat (map :term args) (map now heap))
               v {:sort k :term (applied (def-symbol (:name routine)) terms)}]
           (doseq [f (value-facts k (:term v))] (assume! ctx "true" f))
+          ;; In a lemma, which must raise nothing, that its precondition
+          ;; holds and that it returns are obligations.
+          (when (:total ctx)
+            (doseq [{:keys [clause e]} (callee-clauses ctx routine args guard (:require routine))]
+              (oblige-only! ctx guard (:term e)
+                            {:kind :callee-require :node node :called (:name routine)
+                             :label (:label clause) :clause (:condition clause) :opaque (:opaque e)}))
+            (oblige-only! ctx guard (applied (returns-symbol (:name routine)) terms)
+                          {:kind :returns :node node :called (:name routine)}))
           ;; where the call runs, it returned: else it raised
           (assume! ctx guard (applied (returns-symbol (:name routine)) terms))
           (call-contract ctx node routine args v guard false)
           v)))))
+
+(defn- lemma-call
+  "The call NODE of the lemma ROUTINE, its arguments translated to ARGS,
+   where GUARD holds. A run does not run it: its arguments are evaluated,
+   and nothing else. So each clause of its precondition is an obligation,
+   but not assumed after it; its postcondition is assumed where its
+   precondition holds; and it changes nothing
+   (docs/proposals/static-contracts.md, Lemmas). Its contract is read with
+   the program's functions, and their definitions, so that what it says of
+   them is known."
+  [ctx node routine args guard]
+  (swap! (:lemmas-used ctx) conj (:name routine))
+  (let [reqs (callee-clauses ctx routine args guard (:require routine))]
+    (doseq [{:keys [clause e]} reqs]
+      (oblige-only! ctx guard (:term e)
+                    {:kind :lemma-require :node node :called (:name routine)
+                     :label (:label clause) :clause (:condition clause) :opaque (:opaque e)}))
+    (let [st (callee-state ctx routine args guard)]
+      (recursion-obligation! ctx (callee-ctx ctx) st node routine guard))
+    (let [held (conj-all (cons guard (map (comp :term :e) reqs)))]
+      (when (not-any? (comp :opaque :e) reqs)
+        (doseq [{:keys [e]} (callee-clauses ctx routine args guard (:ensure routine))
+                :when (and (= :bool (:sort e)) (not (:opaque e)))]
+          (assume! ctx held (:term e)))))
+    {:sort :void :term "true"}))
 
 (defn- call*
   [ctx st node guard mode]
@@ -1599,9 +1676,14 @@
                          (array-literal ctx st a guard mode k)
                          (expression ctx st a guard mode))))
                    (:args node)))]
-    (or (defined-call ctx node routine args guard)
-        (inlined ctx node routine args guard)
-        (finish-call ctx node routine args guard))))
+    (cond
+      ;; a lemma is never run: never follow its body, and when its arguments
+      ;; are not followed, assume nothing of it (finish-call)
+      (and (:lemma? routine) (fits? routine args)) (lemma-call ctx node routine args guard)
+      :else
+      (or (defined-call ctx node routine args guard)
+          (inlined ctx node routine args guard)
+          (finish-call ctx node routine args guard)))))
 
 (def ^:private string-features
   #{"index_of" "contains" "starts_with" "ends_with" "char_at" "substring"
@@ -1676,7 +1758,12 @@
           ["to_string" []] (value :str t)
           ;; a String that is no number raises, which is not an obligation:
           ;; nex verify does not follow what is parsed
-          ["to_integer" []] (value :int (str "(nex-to-integer " t ")"))
+          ["to_integer" []] (do
+                              ;; and a lemma must raise nothing
+                              (when (and (:total ctx) (= :check mode))
+                                (oblige-only! ctx guard "false" {:kind :raises :node node
+                                                                 :because "nex verify does not follow what `to_integer` parses"}))
+                              (value :int (str "(nex-to-integer " t ")")))
           ["trim" []] (value :str (trimmed! ctx t))
           {:opaque node})))))
 
@@ -2727,8 +2814,12 @@
                 (second (with-heap ctx st #(expression ctx st (:value stmt) (:path st) :check))))
       :member-assign (member-assignment ctx st stmt)
       :if (if-statement ctx st stmt)
-      :raise (-> (second (with-heap ctx st #(expression ctx st (:value stmt) (:path st) :check)))
-                 (assoc :path "false"))
+      :raise (do
+               ;; a lemma must raise nothing
+               (when (:total ctx)
+                 (oblige-only! ctx (:path st) "false" {:kind :raises :node stmt}))
+               (-> (second (with-heap ctx st #(expression ctx st (:value stmt) (:path st) :check)))
+                   (assoc :path "false")))
       :assert (reduce (fn [st {:keys [condition] :as a}]
                         (if condition
                           (let [[e st] (with-heap ctx st #(bool-or-fresh ctx st condition (:path st) :check))]
@@ -3043,6 +3134,11 @@
              :own (or (:own opts) #{(:name routine)})
              :called (atom #{})
              :defs-used (atom #{})
+             ;; the lemmas its proof calls; and, for a lemma, that its body
+             ;; must raise nothing, since what it ensures is assumed where
+             ;; it is called but a run never runs it
+             :lemmas-used (atom #{})
+             :total (boolean (:lemma? routine))
              :captured (captured-names [(:body routine) (:require routine) (:ensure routine)])}
         ;; A contract that changes an array: what any holds is known nowhere.
         ctx (assoc ctx :chaotic (boolean (or (:chaotic? opts) (contract-writes? ctx routine))))
@@ -3103,7 +3199,9 @@
             :path "true"
             :old entry}
         ;; the terms of its precondition, when its definition is read
-        pre (atom [])]
+        pre (atom [])
+        ;; whether its body may change an array, a map, a set or a field
+        changed (atom false)]
     ;; The precondition held, or the routine did not run. A redefinition's
     ;; own may not: it runs where an ancestor's holds, and what holds is
     ;; what Nex checks in its place.
@@ -3111,7 +3209,7 @@
                                   (:entry-require routine)
                                   (:require routine))
             :when condition]
-      (let [e (in-state ctx st #(expression ctx st condition "true" :assume))]
+      (let [e (in-state ctx st #(expression (dissoc ctx :total) st condition "true" :assume))]
         (when (:defining? opts) (swap! pre conj (when (and (= :bool (:sort e)) (not (:opaque e))) (:term e))))
         (when (= :bool (:sort e)) (assume! ctx "true" (:term e)))))
     ;; Invariants that hold where the routine starts: of `this`, checked
@@ -3137,7 +3235,9 @@
                      (atom (when (and (:variant routine) (:cycle routine))
                              {:cycle (:cycle routine)
                               :v0 (in-state ctx st #(int-or-fresh ctx st (:variant routine) "true" :assume))})))
+          start-heap (heap-of st)
           end (statements ctx st (:body routine))
+          _ (reset! changed (not= start-heap (heap-of end)))
           _ (reset! (:recursion ctx) nil)
           _ (when (:defining? opts)
               (reset! (:defined ctx) {:result (get-in end [:store "result"]) :pre @pre
@@ -3147,7 +3247,7 @@
       (doseq [{:keys [condition label]} (:ensure routine)
               :when condition]
         (at ctx condition nil
-          (let [e (in-state ctx end #(bool-or-fresh ctx end condition (:path end) :check))]
+          (let [e (in-state ctx end #(bool-or-fresh (dissoc ctx :total) end condition (:path end) :check))]
             (oblige! ctx (:path end) (:term e)
                      {:kind :ensure :node condition :label label :opaque (:opaque e)}))))
       ;; The invariant of `this` where it ends: of each class whose objects
@@ -3168,6 +3268,8 @@
     {:obligations @(:obligations ctx)
      :called @(:called ctx)
      :defs-used @(:defs-used ctx)
+     :lemmas-used @(:lemmas-used ctx)
+     :changes? @changed
      ;; the definitions its queries need, in the order they were made
      :definitions (definitions-text (:definitions ctx) @(:defs-used ctx))
      :defined @(:defined ctx)

@@ -203,6 +203,18 @@
           }
         },
         {
+          "comment": "`lemma name(...)` (docs/proposals/static-contracts.md, Lemmas). `lemma` is a soft keyword: highlighted only first on a line, before a name and `(`, never as an ordinary name (`let lemma := 3`).",
+          "match": "^(lemma)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*\\()",
+          "captures": {
+            "1": {
+              "name": "storage.type.function.nex"
+            },
+            "2": {
+              "name": "entity.name.function.nex"
+            }
+          }
+        },
+        {
           "match": "\\b(declare\\s+)?(function)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": {

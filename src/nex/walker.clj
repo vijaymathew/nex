@@ -2272,6 +2272,24 @@
   (let [[_ _function-kw name & rest] node]
     (build-function-node name rest false (node-pos node))))
 
+(defn- handle-lemma-decl
+  "A lemma (docs/proposals/static-contracts.md, Lemmas): a free function
+   with no result, marked :lemma? on the node and on its method, which a
+   run never runs (nex.lemmas). `lemma` is a soft keyword: the grammar
+   accepts any identifier before the name (see nexlang.g4), so the spelling
+   is checked now."
+  [node]
+  (let [[_ lemma-kw name & rest] node
+        kw (token-text lemma-kw)]
+    (when-not (= kw "lemma")
+      (throw (ex-info (str "Unexpected " (pr-str kw) " before " (pr-str (token-text name)))
+                      {:error (str "Expected 'lemma' to declare a lemma, got '" kw "'. A lemma is "
+                                   "written, for example, lemma positive(n: Integer) require ... "
+                                   "do ... ensure ... end.")})))
+    (-> (build-function-node name rest false (node-pos node))
+        (assoc :lemma? true)
+        (update-in [:class-def :body 0 :members 0] assoc :lemma? true))))
+
 (defn- handle-declare-function-decl
   [node]
   (let [[_ _declare-kw _function-kw name & rest] node]
@@ -3893,6 +3911,7 @@
    :unionDecl handle-union-decl
    :extendDecl handle-extend-decl
    :functionDecl handle-local-function-decl
+   :lemmaDecl handle-lemma-decl
    :declareFunctionDecl handle-declare-function-decl
    :anonymousFunction handle-anonymous-function
    :inheritClause handle-inherit-clause

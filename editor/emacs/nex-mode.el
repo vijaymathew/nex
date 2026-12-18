@@ -184,6 +184,12 @@
     ("^\\(extend\\)\\s-+\\([A-Z][a-zA-Z0-9_]*\\)"
      (1 font-lock-keyword-face) (2 font-lock-type-face))
 
+    ;; `lemma name(...)' (docs/proposals/static-contracts.md, Lemmas).
+    ;; `lemma' is a soft keyword: highlighted only first on a line, before
+    ;; a name and `(', never as an ordinary name (`let lemma := 3').
+    ("^\\(lemma\\)\\s-+\\([a-z_][A-Za-z0-9_]*\\)\\s-*("
+     (1 font-lock-keyword-face) (2 font-lock-function-name-face))
+
     ;; `across xs as x after seen' (docs/proposals/static-contracts.md).
     ;; `after' is a soft keyword, highlighted only there, never as an
     ;; ordinary name (`let after := 3').
@@ -409,6 +415,16 @@ where the word starts) or `end' (POS where `end' starts).")
   (when (and nex-fmt--routine-parts (plist-get frame :rid))
     (funcall nex-fmt--routine-parts (list (plist-get frame :rid) part pos))))
 
+(defun nex-fmt--lemma-header-p (toks)
+  "Whether the line of tokens TOKS begins a lemma: `lemma name('.  `lemma'
+is a soft keyword (docs/proposals/static-contracts.md, Lemmas), so a line
+starting with it is a lemma's header only when a name and `(' follow."
+  (and (> (length toks) 2)
+       (equal "lemma" (nex-fmt--text (aref toks 0)))
+       (eq 'word (nex-fmt--kind (aref toks 0)))
+       (eq 'word (nex-fmt--kind (aref toks 1)))
+       (equal "(" (nex-fmt--text (aref toks 2)))))
+
 (defun nex-fmt--code-indents (order code)
   "Indent the code lines ORDER (sorted line numbers); CODE maps each to a
 vector of its code tokens.  Return (INDENT . AFTER), two hash tables from
@@ -443,6 +459,7 @@ the line after (absent inside an expression)."
               (if continues
                   pending
                 (or (equal "function" w0)
+                    (nex-fmt--lemma-header-p toks)
                     (and (eq 'class (plist-get (seq-find
                                                 (lambda (f) (not (eq 'bracket (plist-get f :kind))))
                                                 stack)
@@ -621,6 +638,9 @@ the line after (absent inside an expression)."
                 (if continues
                     (and pending (not (member "do" words)))
                   (or (and (equal "function" w0) (not (member "do" words)))
+                      ;; `lemma name(' begins a lemma's header, as
+                      ;; `function' does
+                      (and (nex-fmt--lemma-header-p toks) (not (member "do" words)))
                       ;; a member, maybe after its section's word
                       ;; (`create make(x: Integer)')
                       (and (eq 'class (plist-get (seq-find

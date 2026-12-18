@@ -7,7 +7,7 @@ grammar nexlang;
  */
 
 program
-    : (importStmt | internStmt | classDecl | unionDecl | extendDecl | declareTypeDecl | declareFunctionDecl | statement)* EOF
+    : (importStmt | internStmt | classDecl | unionDecl | extendDecl | lemmaDecl | declareTypeDecl | declareFunctionDecl | statement)* EOF
     ;
 
 importStmt
@@ -68,6 +68,19 @@ extendTarget
     | CHAR_TYPE
     | BOOLEAN_TYPE
     | STRING_TYPE
+    ;
+
+// A lemma states a fact and proves it, for `nex verify`
+// (docs/proposals/static-contracts.md, Lemmas): `lemma sum_formula(n:
+// Integer) require ... variant ... do ... ensure ... end`. It has no result,
+// and a run never runs it: a call of one evaluates its arguments and
+// nothing else.
+//
+// `lemma` is a SOFT keyword, as `extend` is: a plain IDENTIFIER whose
+// spelling the walker checks. No statement begins with an identifier, a
+// second identifier and `(`, so this can only begin this rule.
+lemmaDecl
+    : IDENTIFIER IDENTIFIER '(' paramList? ')' noteClause? requireClause? variantClause? DO block ensureClause? END
     ;
 
 // Reached through `statement`, so that it may be written inside a block too.
