@@ -869,6 +869,26 @@ invariant lines up as it does without `after'."
                      "across xs as x after seen\ninvariant\n  ok: seen.length >= 0\ndo\n  print(x)\nend")))
   (should-not (eq 'font-lock-keyword-face (nex-test--face-at "let after := 3\n" "after"))))
 
+(ert-deftest nex-ghost ()
+  "`let ghost x := e' highlights `ghost' as a keyword and is laid out as
+any `let'; `ghost' as an ordinary name is no keyword."
+  (should (eq 'font-lock-keyword-face (nex-test--face-at "  let ghost found_at := 0\n" "ghost")))
+  (should (eq 'font-lock-variable-name-face (nex-test--face-at "  let ghost found_at := 0\n" "found_at")))
+  (should-not (eq 'font-lock-keyword-face (nex-test--face-at "let ghost := 3\n" "ghost")))
+  (should (string=
+           (nex-test--reindent
+            "function f(n: Integer): Integer\ndo\n      let ghost k := n\nif k > 0 then\nk := k - 1\nend\nresult := n\nend")
+           (string-join
+            '("function f(n: Integer): Integer"
+              "do"
+              "  let ghost k := n"
+              "  if k > 0 then"
+              "    k := k - 1"
+              "  end"
+              "  result := n"
+              "end")
+            "\n"))))
+
 (ert-deftest nex-lemma ()
   "`lemma name(...)' is laid out as `nex format' lays it out, like a
 function, and highlighted; `lemma' as an ordinary name is neither."

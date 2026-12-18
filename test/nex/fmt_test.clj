@@ -2,7 +2,8 @@
   "Tests for `nex format`: it fixes indentation and changes nothing else."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
-            [nex.fmt :as fmt]))
+            [nex.fmt :as fmt]
+            [nex.parser]))
 
 (defn- lines [& ls] (str (str/join "\n" ls) "\n"))
 
@@ -156,6 +157,37 @@
                      "end"
                      "let lemma := 3"
                      "print(lemma)")))
+
+(deftest a-ghost-variable-is-laid-out-like-any-let
+  ;; `ghost` is a soft keyword: only between `let` and a name
+  (formats-to (lines "function f(n: Integer): Integer"
+                     "do"
+                     "      let ghost k: Integer := n"
+                     "  if k > 0 then"
+                     "        k := k - 1"
+                     "      end"
+                     "result := n"
+                     "end"
+                     "let ghost := 3"
+                     "  print(ghost)")
+              (lines "function f(n: Integer): Integer"
+                     "do"
+                     "  let ghost k: Integer := n"
+                     "  if k > 0 then"
+                     "    k := k - 1"
+                     "  end"
+                     "  result := n"
+                     "end"
+                     "let ghost := 3"
+                     "print(ghost)"))
+  (testing "and printed from the AST with its word"
+    (let [stmt (first (:body (first (:functions (nex.parser/ast "function f(n: Integer): Integer
+do
+  let ghost k: Integer := n
+  result := n
+end
+")))))]
+      (is (= "let ghost k: Integer := n" (fmt/format-statement stmt 0))))))
 
 (deftest official-style
   (testing "class sections go in column 0, even when written one level in"

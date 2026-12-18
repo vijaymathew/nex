@@ -203,6 +203,21 @@
           }
         },
         {
+          "comment": "`let ghost x := e` (docs/proposals/static-contracts.md, Ghost code). `ghost` is a soft keyword: highlighted only between `let` and a name, never as an ordinary name (`let ghost := 3`).",
+          "match": "\\b(let)\\s+(ghost)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.variable.nex"
+            },
+            "2": {
+              "name": "storage.modifier.nex"
+            },
+            "3": {
+              "name": "variable.other.declaration.nex"
+            }
+          }
+        },
+        {
           "comment": "`lemma name(...)` (docs/proposals/static-contracts.md, Lemmas). `lemma` is a soft keyword: highlighted only first on a line, before a name and `(`, never as an ordinary name (`let lemma := 3`).",
           "match": "^(lemma)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*\\()",
           "captures": {

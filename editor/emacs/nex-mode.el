@@ -190,6 +190,12 @@
     ("^\\(lemma\\)\\s-+\\([a-z_][A-Za-z0-9_]*\\)\\s-*("
      (1 font-lock-keyword-face) (2 font-lock-function-name-face))
 
+    ;; `let ghost x := e' (docs/proposals/static-contracts.md, Ghost code).
+    ;; `ghost' is a soft keyword: highlighted only between `let' and a name,
+    ;; never as an ordinary name (`let ghost := 3').
+    ("\\<let\\s-+\\(ghost\\)\\s-+\\([A-Za-z_][A-Za-z0-9_]*\\)"
+     (1 font-lock-keyword-face) (2 font-lock-variable-name-face))
+
     ;; `across xs as x after seen' (docs/proposals/static-contracts.md).
     ;; `after' is a soft keyword, highlighted only there, never as an
     ;; ordinary name (`let after := 3').

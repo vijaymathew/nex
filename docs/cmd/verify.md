@@ -979,6 +979,69 @@ proof assumes a lemma that is not proved is not used as a definition.
 there a lemma keeps its contract, so a call of it checks that what it
 states holds there, but still not its body.
 
+### Ghost code
+
+A proof sometimes needs to know something the program does not keep, such
+as where the largest element so far was found. A *ghost variable* keeps it
+for the proof only:
+
+```nex
+function largest(xs: Array[Integer]): Integer
+require
+  not_empty: not xs.is_empty
+do
+  let ghost found_at := 0
+  result := xs.get(0)
+  across 1 |..| xs.length - 1 as i
+  invariant
+    known: 0 <= found_at and found_at < xs.length and result = xs.get(found_at)
+  do
+    if xs.get(i) > result then
+      result := xs.get(i)
+      found_at := i
+    end
+  end
+ensure
+  an_element: across xs as x some x = result end
+end
+```
+
+The invariant `known` says the result is the element at `found_at`, from
+which `an_element` follows (`examples/proofs/largest_at.nex`). Without
+`found_at`, it would need a `some`, which Z3 finds harder to keep.
+
+*Ghost code* is a `let ghost`, an assignment to a ghost variable, a call of
+a lemma, an `if` or loop whose condition reads a ghost variable or whose
+statements are all ghost, and an invariant clause, assertion or variant
+that reads one. A run never runs it: each backend and the REPL leave it
+out, so the program does what it does without it. So, as a lemma's body,
+ghost code is proved only when it also
+
+1. ends: a ghost loop has a variant, or goes over what an `across` gives;
+2. raises nothing;
+3. changes nothing but ghost variables;
+4. has every obligation in it proved.
+
+A routine whose ghost code is not proved says so, and why:
+
+```text
+  raising, line 9
+    line 11   `xs.get(99)` is within the array
+              Z3 finds it fails when xs is []: it is ghost code, which no run runs to confirm it
+    relies on its ghost code, which a run never runs, and which is not proved: not every obligation in it is proved, as at line 11
+```
+
+A function whose ghost code is not proved is not used as a definition.
+Where a function's body is followed in place of a call, it is followed
+without its ghost code, which is what a run of it does.
+
+The type checker keeps ghost values out of the program: code that is not
+ghost cannot read a ghost variable, nor be under a condition that reads
+one, and only a lemma may be called with one. A ghost variable is declared
+only in a routine's body, not at the top level, in the REPL, or in a `fn`.
+`ghost` is a keyword only between `let` and a name: `let ghost := 3`
+declares a variable named `ghost`.
+
 ### Running what Z3 finds
 
 Values Z3 finds that break an obligation may be ones no real call

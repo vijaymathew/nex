@@ -7,12 +7,15 @@
    would do. (Evaluating the arguments, rather than removing the call with
    them, keeps a proof sound where an argument may raise: the proof of what
    follows assumes it did not.) So each backend is given the lemma with no
-   body and no contracts: runnable-class, runnable-program.
+   body and no contracts: runnable-class, runnable-program. Each other
+   routine is given without its ghost code (nex.ghost), which a run never
+   runs either.
 
    `nex check` tests lemmas, and binds *checked?*: a lemma then keeps its
    contract, so that a call of it checks that what it states holds there,
    but still has no body, which is a proof, not a computation: run, the
-   proof of a fact about every n up to a million recurses a million deep.")
+   proof of a fact about every n up to a million recurses a million deep."
+  (:require [nex.ghost :as ghost]))
 
 (def ^:dynamic *checked?*
   "Whether a lemma keeps its contract when it runs: only for `nex check`."
@@ -20,29 +23,37 @@
 
 (defn- runnable-method
   [m]
-  (if (and (map? m) (:lemma? m))
-    (cond-> (assoc m :body [] :variant nil :rescue nil)
-      (not *checked?*) (assoc :require nil :ensure nil))
-    m))
+  (cond
+    (not (map? m)) m
+    (:lemma? m) (cond-> (assoc m :body [] :variant nil :rescue nil)
+                  (not *checked?*) (assoc :require nil :ensure nil))
+    ;; a routine's ghost code (nex.ghost)
+    :else (ghost/runnable m)))
 
 (defn runnable-class
   "CLASS-DEF, with the method of a lemma's generated class emptied."
   [class-def]
   (if (and (map? class-def)
-           (some (fn [section] (some #(and (map? %) (:lemma? %)) (:members section))) (:body class-def)))
+           (some (fn [section] (some #(and (map? %) (or (:lemma? %) (ghost/declares-ghost? %)))
+                                     (:members section)))
+                 (:body class-def)))
     (update class-def :body
             (fn [sections] (mapv #(update % :members (partial mapv runnable-method)) sections)))
     class-def))
 
 (defn runnable-function
-  "FN-NODE, a :function node, emptied when it is a lemma."
+  "FN-NODE, a :function node, emptied when it is a lemma, and without its
+   ghost code otherwise."
   [fn-node]
-  (if (:lemma? fn-node)
+  (cond
+    (:lemma? fn-node)
     (-> fn-node
         (assoc :body [] :variant nil)
         (cond-> (not *checked?*) (assoc :require nil :ensure nil))
         (update :class-def runnable-class))
-    fn-node))
+    (ghost/declares-ghost? (:body fn-node))
+    (-> (ghost/runnable fn-node) (update :class-def runnable-class))
+    :else fn-node))
 
 (defn runnable-program
   "PROGRAM with each lemma emptied, its function and its generated class."

@@ -439,8 +439,12 @@ assignment
     | primary '.' (IDENTIFIER | UNION) ASSIGN expression
     ;
 
+// `let ghost x := e` declares a ghost variable, which only proofs see
+// (docs/proposals/static-contracts.md, Ghost code). `ghost` is a SOFT
+// keyword, checked by the walker: it is the first of two names after `let`,
+// so `let ghost := 3` still declares a variable named ghost.
 localVarDecl
-    : LET IDENTIFIER (':' type)? ASSIGN expression
+    : LET IDENTIFIER? IDENTIFIER (':' type)? ASSIGN expression
     ;
 
 // Calls in statement position are NOT matched here. They reach the walker

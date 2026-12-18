@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Ghost code.** `let ghost x := e`, in a routine's body, declares a
+  variable that exists only for proofs, such as where the largest element
+  so far was found (`examples/proofs/largest_at.nex`). What declares,
+  assigns or reads one is ghost code: a run never runs it, on both
+  backends and in the REPL, and an invariant clause or assertion that
+  reads one is not checked when the program runs. The type checker keeps
+  ghost values out of the program. `nex verify` proves ghost code as it
+  proves a lemma's body, which must end, raise nothing and change nothing,
+  and says so of a routine that relies on ghost code that is not proved.
+  `ghost` is a keyword only between `let` and a name, so a program that
+  uses it as a name is unchanged. `nex format` and the Emacs and VS Code
+  modes know it.
+- **A lemma may have an `across` loop**, and a function with an
+  `across lo |..| hi` loop can be pure: an interval and its cursor change
+  nothing, and the calls an `across` makes of a built-in cursor raise
+  nothing.
+
 - **Lemmas.** `lemma name(params) ... end`, declared at the top level like
   a function with no result, states a fact (its `ensure`) and proves it
   (its body), for `nex verify`. A call of a lemma is a statement: its

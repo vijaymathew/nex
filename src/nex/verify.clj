@@ -461,7 +461,7 @@
    (nex.confirm/runner) is given: failed when the run breaks O, else
    unknown still, with the run as :run in its reason."
   [o r model runner]
-  (if (and runner (runnable? r))
+  (if (and runner (runnable? r) (not (:ghost? o)))
     (let [run (confirm/run-function runner (:name r) model)
           broke? (and (not (:skipped run)) (confirm/breaks? o run))]
       (cond-> (assoc-in o [:reason :run] (confirm/summary run broke?))
@@ -571,7 +571,7 @@
                                        (nil? p) "nex verify does not prove it"
                                        (not (and pure? (pure? n))) "it is not pure"
                                        (seq (:unfollowed p)) "nex verify does not follow all of its body"
-                                       (some #(not (:variant? %)) (:loops p)) "a loop in it has no variant"
+                                       (some #(not (:ends? %)) (:loops p)) "a loop in it has no variant"
                                        (and (contains? (get reaches n) n) (not (:cycle r)))
                                        "it calls itself, and has no variant"
                                        (:changes? p) "it may change something"
@@ -588,6 +588,23 @@
                             [n (str "it assumes the lemma `" bad "`, which is not proved")]))]
         (if (seq more) (recur (merge failing more)) failing)))))
 
+(defn- ghost-failure
+  "Why the ghost code of the routine proved as P is not proved, or nil
+   (docs/proposals/static-contracts.md, Ghost code). A run never runs it,
+   so what it gives a proof is checked by no run: it must end, raise
+   nothing and change nothing, and every obligation in it must be proved."
+  [p]
+  (let [line #(or (:dbg/line (:node %)) 0)]
+    (cond
+      (seq (:ghost-changes p))
+      (str "the ghost code at line " (first (sort (:ghost-changes p))) " may change something")
+      (some #(and (:ghost? %) (not (:ends? %))) (:loops p))
+      (str "the ghost loop at line " (line (first (filter #(and (:ghost? %) (not (:ends? %))) (:loops p))))
+           " has no variant")
+      (some #(and (:ghost? %) (not= :proved (:result %))) (:obligations p))
+      (str "not every obligation in it is proved, as at line "
+           (or (:line (first (filter #(and (:ghost? %) (not= :proved (:result %))) (:obligations p)))) 0)))))
+
 (defn- not-a-definition
   "Why the function R, proved as PROOF, cannot be used as a definition,
    by the conditions nex.prove/definition-of does not check; nil when it
@@ -603,6 +620,7 @@
     (not (prove/in-scope? r)) "nex verify does not prove it"
     (not-every? #(= :proved (:result %)) (:obligations proof)) "not every obligation in it is proved"
     (seq (:unfollowed proof)) "nex verify does not follow all of its body"
+    (ghost-failure proof) (str "it relies on ghost code that is not proved: " (ghost-failure proof))
     (some unproved (:lemmas-used proof))
     (str "it assumes the lemma `" (first (sort (filter unproved (:lemmas-used proof))))
          "`, which is not proved")))
@@ -707,7 +725,9 @@
                                      :when (and (not ((own-of (:routine p)) n)) (get unproved n))]
                                  [n (get unproved n)]))
                           :lemma-unproved (when (:lemma? (:routine p))
-                                            (get unproved (:name (:routine p))))))))))))))
+                                            (get unproved (:name (:routine p))))
+                          ;; a lemma's ghost code is part of its own proof
+                          :ghost-unproved (when-not (:lemma? (:routine p)) (ghost-failure p))))))))))))
 
 (defn- site-key [o] [(:line o) (:column o) (:callee o)])
 
@@ -994,7 +1014,7 @@
   "Why obligation O of a routine is not proved, in words. When it depends
    on a value nothing is known of, that is the reason, not the values Z3
    found."
-  [{:keys [reason origins loop-values]}]
+  [{:keys [reason origins loop-values ghost?]}]
   (let [;; A value a loop with an invariant leaves is what the invariant
         ;; allows: Z3's values may be ones no pass reaches.
         {loops true others false} (group-by #(boolean (and (:loop %) (:invariant? %))) origins)
@@ -1023,6 +1043,8 @@
             (cond
               (= :failed (:result run)) (failed-text run)
               depends depends
+              ;; a run never runs ghost code (confirm-obligation)
+              ghost? (str found ": it is ghost code, which no run runs to confirm it")
               ;; A run with these values that does not break it: what Z3
               ;; found is a state no pass reaches.
               (and (= :ok (:result run)) (seq loops))
@@ -1104,13 +1126,16 @@
                                        (str/join " and " (map #(str "`" % "`") ls)))))
                           true (into (for [[n reason] (:lemma-notes p)]
                                        (str "assumes the lemma `" n "`, which is not proved: " reason)))
+                          (:ghost-unproved p)
+                          (conj (str "relies on its ghost code, which a run never runs, and which is not proved: "
+                                     (:ghost-unproved p)))
                           true (into (for [[c clauses] (group-by first (:unchecked-clauses p))]
                                        (str "does not check `" c "`'s "
                                             (str/join " and " (map second clauses))
                                             " before its calls: nex verify does not follow a part of "
                                             (if (= 1 (count clauses)) "it" "them")))))]
             :when (or (seq shown-os) (seq (:unfollowed p)) (seq (loop-notes p)) (seq (:unchecked-clauses p))
-                      (:lemma-unproved p) (seq (:lemma-notes p)))]
+                      (:lemma-unproved p) (seq (:lemma-notes p)) (:ghost-unproved p))]
       (println)
       (println (str "  " (:name routine)
                     (case (:kind routine)

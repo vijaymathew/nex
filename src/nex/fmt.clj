@@ -285,7 +285,7 @@
                      " := " (format-expression (:value stmt)))
         :member-assign (str ind (format-expression (:object stmt)) "." (:field stmt)
                             " := " (format-expression (:value stmt)))
-        :let (str ind "let " (:name stmt)
+        :let (str ind "let " (when (:ghost? stmt) "ghost ") (:name stmt)
                   (when (:var-type stmt) (str ": " (format-type (:var-type stmt))))
                   " := " (format-expression (:value stmt)))
         :raise (str ind "raise " (format-expression (:value stmt)))

@@ -69,6 +69,7 @@
    otherwise the expression is not translated. This only ever weakens what
    is known, so a proof stays sound."
   (:require [clojure.string :as str]
+            [nex.ghost :as ghost]
             [nex.ranges :as ranges]
             [nex.types.runtime :as rt]
             [nex.smt :as smt]))
@@ -286,6 +287,8 @@
   [ctx guard goal info]
   (swap! (:obligations ctx) conj
          (cond-> (assoc info :guard guard :goal goal :assumes @(:assumes ctx)
+                        ;; ghost code's, which a run never checks (nex.ghost)
+                        :ghost? (boolean (or (:ghost? info) (:ghost ctx)))
                         :origins (origins-in ctx goal)
                         :loop-values (loop-values ctx (str guard " " goal))
                         ;; a part of an expression may have no line of its own
@@ -656,6 +659,10 @@
   ([ctx node] (leaf-summary ctx node false))
   ([ctx node routines-counted?]
   (cond
+    ;; the cursor of an `across` over `lo |..| hi`, which the walker makes:
+    ;; an interval is two Integers, already evaluated (interval-value), and
+    ;; its cursor changes nothing followed
+    (and (= "cursor" (:method node)) (= :interval (:type (:target node)))) #{}
     (not (changes? ctx node)) #{}
     (fn-literal-writes? ctx node) #{:all}
     ;; equals, hash, compare or to_string, which collections call by
@@ -702,7 +709,7 @@
                       (if (seq rs) rs [{:kind :method :class d :name m :missing true}]))))
                 (:classes ctx)))))
 
-(declare parent-routine parent-call?)
+(declare parent-routine parent-call? synthetic?)
 
 (defn- constructor-of
   "The constructor named M that `create C.M` runs: C's, or the nearest one
@@ -1446,8 +1453,14 @@
   (let [forget #(forget! ctx node (call-summary ctx node (or (:versions on) (when routine [routine])) (:parent? on))
                          (:this on) (vec args))]
     ;; In a lemma, which must raise nothing, a call judged by its contract
-    ;; only may raise: an obligation nothing shows.
-    (when (:total ctx)
+    ;; only may raise: an obligation nothing shows. Not the calls an
+    ;; `across` makes of a built-in cursor, which raise nothing: `item` is
+    ;; called only where `at_end` is false.
+    (when (and (:total ctx)
+               (not (and (nil? routine)
+                         (or (:from-across node)
+                             (and (synthetic? (:target node))
+                                  (#{"start" "next" "at_end" "item"} (:method node)))))))
       (oblige-only! ctx guard "false" {:kind :returns :node node :called (:name routine)
                                       :because (str "nex verify cannot tell that `" (:name routine)
                                                     "` returns: it is not used as a definition")}))
@@ -1501,6 +1514,14 @@
   "How many pure functions deep a call is looked inside."
   4)
 
+(defn- lemma-of
+  "Whether a bare call of a name with an arity is of a lemma of CONTRACTS:
+   as nex.ghost/mark asks."
+  [contracts]
+  (fn [n arity]
+    (let [r (get contracts n)]
+      (boolean (and (:lemma? r) (= arity (count (:params r))))))))
+
 (defn- inlined
   "The call NODE of ROUTINE, a pure free function, its arguments translated
    to ARGS, where GUARD holds: its body followed with its parameters those
@@ -1531,6 +1552,10 @@
                (or (nil? ek) (followed? ctx ek))
                (not (changes? ctx node)))
       (let [heap @(:heap ctx)
+            ;; without its ghost code, which a run never runs: what a
+            ;; follower assumes of it, no run checks (nex.ghost). No value
+            ;; of the program depends on it.
+            body (ghost/strip (ghost/mark (:body routine) (lemma-of (:contracts ctx))))
             names (map :name (:params routine))
             result (cond ek (:term (allocate! ctx ek "0" (empty-contents ek)))
                          (ref-class k) "0"
@@ -1547,9 +1572,9 @@
                            :class (:class on)
                            :routine routine
                            :locals (:locals routine)
-                           :captured (captured-names [(:body routine)])
+                           :captured (captured-names [body])
                            :obligations (atom []) :unfollowed (atom []) :loops (atom []))
-            end (statements sub-ctx sub (:body routine))
+            end (statements sub-ctx sub body)
             v {:sort k :term (get-in end [:store "result"])}]
         (reset! (:heap ctx) (heap-of end))
         ;; where the call runs, it returned: else it raised
@@ -2539,12 +2564,13 @@
 (defn- oblige-invariant!
   "Each clause of the loop NODE's invariant holds in ST, as KIND."
   [ctx st node kind]
-  (doseq [{:keys [condition label]} (:invariant node)
+  (doseq [{:keys [condition label] :as clause} (:invariant node)
           :when condition]
     (at ctx condition kind
       (let [e (in-state ctx st #(bool-or-fresh ctx st condition (:path st) :check))]
         (oblige! ctx (:path st) (:term e)
-                 {:kind kind :node condition :label label :loop node :opaque (:opaque e)})))))
+                 {:kind kind :node condition :label label :loop node :opaque (:opaque e)
+                  :ghost? (:ghost? clause)})))))
 
 (defn- across-shape
   "The parts of NODE when the parser made it of `across COLL as ITEM [after
@@ -2702,7 +2728,8 @@
         v (when variant (in-state ctx pass #(int-or-fresh ctx pass variant (:path pass) :check)))
         _ (when v
             (oblige! ctx (:path pass) (str "(>= " (:term v) " 0)")
-                     {:kind :variant-bound :node variant :loop node :opaque (:opaque v)}))
+                     {:kind :variant-bound :node variant :loop node :opaque (:opaque v)
+                      :ghost? (:ghost-variant? node)}))
         end (block ctx pass body)]
     (oblige-invariant! ctx end node :invariant-kept)
     (when (and v (not= "false" (:path end)))
@@ -2712,12 +2739,17 @@
             v2 (in-state ctx again #(int-or-fresh ctx again variant (:path again) :assume))]
         (oblige! ctx (:path again) (str "(< " (:term v2) " " (:term v) ")")
                  {:kind :variant-decreases :node variant :loop node
-                  :opaque (or (:opaque v) (:opaque v2))})))
+                  :opaque (or (:opaque v) (:opaque v2)) :ghost? (:ghost-variant? node)})))
     (swap! (:loops ctx) conj {:node node
                               ;; what is still there after the loop
                               :names (vec (remove #(or (synthetic? %) (heap-name? %) ((declared-names init) %)) names))
                               :invariant? invariant?
-                              :variant? (some? variant)})
+                              :variant? (some? variant)
+                              ;; it ends: it has a variant, or goes over what
+                              ;; an `across` gives, which nothing it does
+                              ;; changes when it is ghost code or a lemma's
+                              :ends? (or (some? variant) (some? position))
+                              :ghost? (boolean (:ghost ctx))})
     ;; After the loop: the invariant holds, and so does `until`.
     (let [after (cond->> (havoc ctx st0 names node invariant? :after)
                   position (with-seen-forgotten ctx node position invariant? :after))]
@@ -2777,9 +2809,16 @@
 
 (defn- statement
   [ctx st stmt]
-  (if (= "false" (:path st))
-    st
-    (at ctx stmt nil (statement* ctx st stmt))))
+  (cond
+    (= "false" (:path st)) st
+    ;; Ghost code, which a run never runs (nex.ghost): it must raise
+    ;; nothing, as a lemma's body must, and change nothing.
+    (and (:ghost? stmt) (not (:ghost ctx)))
+    (let [end (at ctx stmt nil (statement* (assoc ctx :total true :ghost true) st stmt))]
+      (when (not= (heap-of st) (heap-of end))
+        (swap! (:ghost-changes ctx) conj (or (:dbg/line stmt) @(:line ctx))))
+      end)
+    :else (at ctx stmt nil (statement* ctx st stmt))))
 
 (defn- statement*
   [ctx st stmt]
@@ -2831,7 +2870,8 @@
                         (if condition
                           (let [[e st] (with-heap ctx st #(bool-or-fresh ctx st condition (:path st) :check))]
                             (oblige! ctx (:path st) (:term e)
-                                     {:kind :assert :node condition :label (:label a) :opaque (:opaque e)})
+                                     {:kind :assert :node condition :label (:label a) :opaque (:opaque e)
+                                      :ghost? (:ghost? a)})
                             st)
                           st))
                       st (:assertions stmt))
@@ -3093,7 +3133,9 @@
 
 (defn- obligations*
   [routine contracts opts classes fields]
-  (let [params (:params routine)
+  (let [;; its ghost code marked (nex.ghost), lemma calls with it
+        routine (update routine :body #(ghost/mark % (lemma-of contracts)))
+        params (:params routine)
         collections (sort-by kind-tag (vals *collection-kinds*))
         ;; a map's or set's keys and values may be listed in an array
         kinds (set (concat (keep array-kind (concat (map :kind params) [(:result routine)] (vals (:locals routine))
@@ -3146,6 +3188,8 @@
              ;; it is called but a run never runs it
              :lemmas-used (atom #{})
              :total (boolean (:lemma? routine))
+             ;; the ghost statements that may change something
+             :ghost-changes (atom [])
              :captured (captured-names [(:body routine) (:require routine) (:ensure routine)])}
         ;; A contract that changes an array: what any holds is known nowhere.
         ctx (assoc ctx :chaotic (boolean (or (:chaotic? opts) (contract-writes? ctx routine))))
@@ -3276,6 +3320,7 @@
      :called @(:called ctx)
      :defs-used @(:defs-used ctx)
      :lemmas-used @(:lemmas-used ctx)
+     :ghost-changes @(:ghost-changes ctx)
      :changes? @changed
      ;; the definitions its queries need, in the order they were made
      :definitions (definitions-text (:definitions ctx) @(:defs-used ctx))
