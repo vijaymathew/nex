@@ -3353,8 +3353,23 @@
        :field (token-text field-name)
        :value (transform-node expr)})))
 
+(declare handle-local-var-decl*)
+
 (defn- handle-local-var-decl
   [[_ _let name & rest]]
+  ;; `let ghost x := e`: a ghost variable (nex.ghost). `ghost` is a soft
+  ;; keyword: the first of two names after `let`.
+  (if (and (seq rest) (not (#{":" ":="} (token-text (first rest)))))
+    (let [word (token-text name)]
+      (when (not= "ghost" word)
+        (throw (ex-info (str "Unexpected " (pr-str word) " before " (pr-str (token-text (first rest))))
+                        {:error (str "Expected 'ghost' between `let` and the name, got '" word
+                                     "'. A ghost variable is written let ghost found_at := 0.")})))
+      (assoc (handle-local-var-decl* (first rest) (next rest)) :ghost? true))
+    (handle-local-var-decl* name rest)))
+
+(defn- handle-local-var-decl*
+  [name rest]
   ;; Handle optional type: "let x: Integer := 10" or "let x := 10"
   (let [has-type? (and (>= (count rest) 4)
                        (= ":" (first rest)))

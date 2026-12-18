@@ -16,10 +16,10 @@ functions, and `across ... after` (but for `Set` and `Map` in proofs).
 Stage C, objects, is designed as step 11, and its five parts are done:
 conversions, objects read, what a routine may change, constructors and
 class invariants, and `Map` and `Set`. Stage D, help for hard proofs, is
-designed as step 12, and its first four parts, termination, quantifiers,
-functions as definitions and lemmas (`src/nex/lemmas.clj`), are done;
-generics and
-function values are designed as step 13, and `Real` as step 14.
+designed as step 12, and its five parts, termination, quantifiers,
+functions as definitions, lemmas (`src/nex/lemmas.clj`) and ghost code
+(`src/nex/ghost.clj`), are done; generics and function values are designed
+as step 13, and `Real` as step 14.
 
 ## Summary
 
@@ -1230,7 +1230,7 @@ function largest(xs: Array[Integer]): Integer
   require
     not_empty: not xs.is_empty
   do
-    ghost let found_at := 0
+    let ghost found_at := 0
     result := xs.get(0)
     across 1 |..| xs.length - 1 as i
     invariant
@@ -1249,7 +1249,7 @@ function largest(xs: Array[Integer]): Integer
 Without `found_at`, the invariant would need a `some`, which Z3 finds harder
 to keep than an equation.
 
-- **Ghost statements** are a `ghost let`, an assignment to a ghost variable,
+- **Ghost statements** are a `let ghost`, an assignment to a ghost variable,
   and a call of a lemma. An `if` or a loop whose body has only ghost
   statements is ghost too.
 - **The type checker keeps ghost values out of the program:**
@@ -1263,8 +1263,8 @@ to keep than an equation.
 - **When the program runs**, ghost statements are removed, by both backends,
   so a program with ghost code runs exactly as it would without it.
 
-`ghost` is a word only before `let`. Ghost fields and parameters are left
-until an example needs them.
+`ghost` is a word only between `let` and a name. Ghost fields and
+parameters are left until an example needs them.
 
 #### What stage D leaves out
 
@@ -1425,7 +1425,7 @@ These choices cost little now and avoid rewriting A and B later:
 4. **New words are not reserved.** `modifies` and any words for stage D should
    be keywords only where the clause can appear, so that existing programs that
    use them as names still compile. Stage D's words are `lemma`, before a
-   name and `(` at the top level; `ghost`, before `let`; and `all` and
+   name and `(` at the top level; `ghost`, between `let` and a name; and `all` and
    `some`, after `across ... as x`. Its one new symbol is `|..|`.
 
 ### What is not covered
@@ -2361,9 +2361,48 @@ B](#what-is-still-unknown-after-stage-b).)
        definition. Lemmas are never run to confirm what Z3 finds.
        `examples/proofs/triangle.nex` proves `n * (n + 1) / 2` is
        `sum_to(n)` through `sum_formula`, in full (17 obligations).
-    5. **Ghost code.** `ghost let`, the type checker's rules that keep ghost
+    5. **Ghost code.** `let ghost`, the type checker's rules that keep ghost
        values out of the program, and ghost statements removed by both
        backends ([Ghost code](#ghost-code)).
+       *Done*, with these changes to the design:
+       - **The syntax is `let ghost x := e`, not `ghost let x := e`.** Nex's
+         parser cannot tell `ghost let` from a bare call of something named
+         `ghost` followed by a `let` on the next line, so `ghost` would have
+         had to be reserved. Between `let` and a name, it stays a soft
+         keyword: `let ghost := 3` still declares a variable named `ghost`.
+       - **What is ghost.** A `let ghost`; an assignment to a ghost
+         variable; a call that reads one, which must be of a lemma; an
+         `if` or loop whose condition (or an `across`'s collection) reads
+         one, or whose own statements are all ghost; an invariant clause
+         or assertion that reads one, and an `assert` whose assertions all
+         do; a loop variant that reads one. For `nex verify`, any call of
+         a lemma is ghost too. `nex.ghost` marks these, and the type
+         checker rejects a ghost value reaching the program, a statement
+         that is not ghost under a ghost condition, a ghost variable
+         declared outside a routine's body (at the top level, in the REPL,
+         in a `fn`), and ghost code in a `case`, `match` or other statement
+         it does not look inside. A lemma's body is ghost whole.
+       - **Removed only where it is declared.** Each backend, and the
+         REPL, is given each routine without its ghost code, by the same
+         step that empties lemmas. A routine that declares no ghost
+         variable is given as it is, and a call of a lemma that reads no
+         ghost variable evaluates its arguments, as 12.4 has it.
+       - **Proved as a lemma's body is,** where it is: it must end (a
+         ghost loop needs a variant, or goes over what an `across` gives),
+         raise nothing, and change nothing that is not ghost; each
+         obligation in it is ghost. Ghost obligations are never run to
+         confirm what Z3 finds, since a run never runs them. A routine
+         whose ghost code is not proved is reported, with why, and is not
+         used as a definition. Where a callee's body is followed in place
+         of a call, it is followed without its ghost code, which is what a
+         run of it does.
+       Two gaps found on the way are filled: the calls an `across` makes of
+       a built-in cursor raise nothing, so a lemma or ghost code may have
+       an `across` loop; and an interval and its cursor are pure receivers,
+       so a function with an `across 1 |..| n` loop can be pure.
+       `examples/proofs/largest_at.nex` proves, with the ghost variable
+       `found_at`, that the largest element is one of the elements, in full
+       (9 obligations).
 
     Programs in `examples/` rarely need any of this, so the measure of
     stage D is a set of programs written for it, in `examples/proofs/`:

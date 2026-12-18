@@ -1,0 +1,29 @@
+-- The largest element of an array is one of its elements. The loop does
+-- not need to know where the largest so far is, but the proof does: the
+-- ghost variable found_at keeps it, and the invariant says the result is
+-- the element there. A run never has found_at: it is ghost code, which
+-- `nex verify` proves and a run leaves out.
+--
+--   nex verify examples/proofs/largest_at.nex --all
+
+function largest(xs: Array[Integer]): Integer
+require
+  not_empty: not xs.is_empty
+do
+  let ghost found_at := 0
+  result := xs.get(0)
+  across 1 |..| xs.length - 1 as i
+  invariant
+    known: 0 <= found_at and found_at < xs.length and result = xs.get(found_at)
+  do
+    if xs.get(i) > result then
+      result := xs.get(i)
+      found_at := i
+    end
+  end
+ensure
+  an_element: across xs as x some x = result end
+end
+
+print(largest([3, 9, 2, 7]))
+print(largest([-5]))

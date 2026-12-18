@@ -79,7 +79,7 @@
     end
   end" "f")]
       (is (empty? unfollowed))
-      (is (= [{:names ["result"] :invariant? false :variant? false}]
+      (is (= [{:names ["result"] :invariant? false :variant? false :ends? false :ghost? false}]
              (map #(dissoc % :node) loops))
           "a name the loop declares is gone after it")
       (is (= ["line 3: this loop has no invariant, so after it nothing is known of result but that `until` holds"

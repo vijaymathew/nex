@@ -7,6 +7,7 @@
             [nex.extend :as extend]
             [nex.field-shadowing :as field-shadowing]
             [nex.fmt :as fmt]
+            [nex.ghost :as ghost]
             [nex.redeclare :as redeclare]
             [nex.contracts :as contracts]
             [nex.static-contracts :as static-contracts]
@@ -133,7 +134,9 @@
    are called on: values, collections and their cursors."
   #{"String" "Integer" "Integer64" "Byte" "Integer16" "Integer32" "Real" "Char" "Boolean"
     "Array" "Map" "Set" "Min_Heap" "Map_Entry"
-    "Cursor" "ArrayCursor" "StringCursor" "MapCursor" "SetCursor"})
+    "Cursor" "ArrayCursor" "StringCursor" "MapCursor" "SetCursor"
+    ;; `lo |..| hi`, two Integers, and its cursor
+    "Interval" "IntervalCursor"})
 
 (def ^:private effect-builtin-prefixes
   "Built-in functions that reach outside the program, as nex check sees them
@@ -9467,6 +9470,39 @@
         (when (and *routines* (not (:closure? method)))
           (record-routine! env class-name method @*routine-locals*))))))
 
+(defn- lemma-call?
+  "Whether a bare call of NAME with ARITY arguments, here, calls a lemma."
+  [env name arity]
+  (and (free-function-call? env name arity)
+       (let [t (or (env-lookup-var env name) (env-lookup-global env name))
+             base (if (map? t) (:base-type t) t)
+             class-def (when (string? base) (env-lookup-class env base))]
+         (boolean (some #(and (= :method (:type %)) (:lemma? %) (= name (:function-name %)))
+                        (when class-def (feature-members class-def)))))))
+
+(defn- check-ghost!
+  "Ghost code in ROUTINE (a method, constructor or function), whose BODY
+   and RESCUE were checked in ENV: an error where a ghost value would reach
+   the program (nex.ghost). A lemma is ghost whole, and a closure's body,
+   which a run never strips, and a REPL input, whose variables later
+   inputs read, hold none."
+  [env class-name routine body rescue]
+  (let [outside (cond
+                  (:closure? routine) "an anonymous function"
+                  (= class-name "__ReplTemp__") "the REPL")
+        errors (cond
+                 (:lemma? routine) nil
+                 outside (ghost/top-level-errors (concat body rescue)
+                                                 (str "a ghost variable cannot be declared in " outside
+                                                      ": only in a routine's body"))
+                 :else (let [lemma? (fn [n arity] (lemma-call? env n arity))]
+                         (concat (ghost/check-errors body lemma?)
+                                 (when rescue (ghost/check-errors rescue lemma?)))))]
+    (when-let [{:keys [node message]} (first errors)]
+      (with-type-error-location
+        node
+        #(throw (ex-info message {:error (type-error message)}))))))
+
 (defn- check-method*
   [env class-name {:keys [name params return-type require body ensure rescue] :as method}]
   (let [deferred? (:declaration-only? method)
@@ -9550,6 +9586,7 @@
       ;; Check method body
       (check-missing-call-parens! method-env body)
       (check-statements method-env body)
+      (check-ghost! method-env class-name method body rescue)
       ;; A REPL cell is run as `__ReplTemp__.__eval__` and may end in a bare
       ;; expression, whose value the REPL shows.
       (when-not (and (= class-name "__ReplTemp__") (= name "__eval__"))
@@ -9648,6 +9685,7 @@
     ;; Check body
     (check-missing-call-parens! ctor-env body)
     (check-statements ctor-env body)
+    (check-ghost! ctor-env class-name constructor body rescue)
     (check-no-discarded-values! ctor-env body {:routine? true :returns-value? false})
 
     ;; Check postconditions
@@ -12646,8 +12684,13 @@
    (nex.extend/apply-extensions; a no-op when the caller already did)."
   ([program] (check-program program {}))
   ([program opts]
-   (binding [*member-origins-cache* (or *member-origins-cache* (atom {}))]
-     (check-program-with-extensions program opts))))
+   (if-let [{:keys [node message]} (first (ghost/top-level-errors
+                                           (concat (:statements program) (:calls program))))]
+     ;; a ghost variable outside any routine (nex.ghost)
+     {:success false
+      :errors [(type-error message (:dbg/line node) (:dbg/col node))]}
+     (binding [*member-origins-cache* (or *member-origins-cache* (atom {}))]
+       (check-program-with-extensions program opts)))))
 
 
 ;; Recursion's variants (docs/proposals/static-contracts.md, Termination).

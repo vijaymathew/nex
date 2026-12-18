@@ -1457,6 +1457,44 @@ at each call checks its `require` and assumes its `ensure`.
 `lemma` is a keyword only at the start of a declaration, followed by a
 name and `(`: elsewhere it is an ordinary name, as in `let lemma := 3`.
 
+### Ghost variables
+
+A *ghost variable* exists only for proofs, for
+[`nex verify`](../cmd/verify.md#ghost-code). It is declared in a routine's
+body with `let ghost`:
+
+```nex
+function largest(xs: Array[Integer]): Integer
+  require
+    not_empty: not xs.is_empty
+  do
+    let ghost found_at := 0
+    result := xs.get(0)
+    across 1 |..| xs.length - 1 as i
+    invariant
+      known: 0 <= found_at and found_at < xs.length and result = xs.get(found_at)
+    do
+      if xs.get(i) > result then
+        result := xs.get(i)
+        found_at := i
+      end
+    end
+  ensure
+    an_element: across xs as x some x = result end
+  end
+```
+
+What declares, assigns or reads a ghost variable is *ghost code*: a
+program never runs it, so it does what it does without it, and an
+invariant clause or assertion that reads one is not checked when it runs.
+Code that is not ghost cannot read a ghost variable or be under a
+condition that reads one, and only a lemma may be called with one. A ghost
+variable cannot be declared at the top level, in the REPL or in an
+anonymous function.
+
+`ghost` is a keyword only between `let` and a name: elsewhere it is an
+ordinary name, as in `let ghost := 3`.
+
 ### Contracts and inheritance
 
 An override inherits every ancestor's contract. Its own `require` is OR-ed with

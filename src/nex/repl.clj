@@ -14,6 +14,7 @@
             [nex.debugger :as dbg]
             [nex.lower :as lower]
             [nex.typechecker :as tc]
+            [nex.ghost :as ghost]
             [nex.cli :as cli]
             [clojure.string :as str]
             [clojure.edn :as edn]
@@ -1676,6 +1677,27 @@
 
 (declare check-repl-input)
 
+(defn- reject-top-level-ghost!
+  "Throw, as a type error does, when AST, a REPL input, declares a ghost
+   variable outside any routine's body: a later input would read it, and a
+   run never has one (nex.ghost). Whether or not type checking is on."
+  [ast]
+  (let [top (if (= :program (:type ast))
+              (concat (:statements ast) (:calls ast)
+                      ;; a statement wrapped as the body of __ReplTemp__'s method
+                      (for [c (:classes ast)
+                            :when (= "__ReplTemp__" (:name c))
+                            section (:body c)
+                            m (:members section)]
+                        (select-keys m [:body :rescue])))
+              [ast])]
+    (when-let [{:keys [node]} (first (ghost/top-level-errors top))]
+      (let [message "a ghost variable cannot be declared in the REPL: only in a routine's body"]
+        (println (str "Type error"
+                      (when (:dbg/line node) (str " at line " (:dbg/line node)))
+                      ": " message))
+        (throw (ex-info "Type checking failed" {:errors [message]}))))))
+
 (defn- type-check-repl-input!
   "Type-check `ast` against the session so far (`ctx`'s previously defined
    classes/functions/imports plus everything interned), when type checking
@@ -2153,6 +2175,7 @@
            (sync-and-remember-type-aliases! exec-ctx source-id ast)
            (let [ast (define-element-refinement-checkers! exec-ctx ast source-id)
                  ast (fold-session-extensions exec-ctx source-id ast)
+                 _ (reject-top-level-ghost! ast)
                  checked (type-check-repl-input! ctx ast source-id)
                  ast (-> ast
                          ;; Calls of a built-in type's extension features
