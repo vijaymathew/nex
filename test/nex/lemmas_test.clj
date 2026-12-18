@@ -565,3 +565,94 @@ end
         (is (< 100 @counted))
         ;; the runs do check what a lemma states
         (is (< 10 @broken))))))
+
+(deftest what-a-lemma-cannot-be-relied-on-for
+  (with-z3 [path]
+    (let [found (proofs "lemma wrong(n: Integer)
+do
+ensure
+  absurd: n > n
+end
+
+lemma resting(n: Integer)
+do
+  wrong(n)
+ensure
+  absurd: false
+end
+
+lemma stuck(n: Integer)
+require
+  natural: n >= 0
+variant
+  n
+do
+  stuck(n)
+ensure
+  absurd: false
+end
+
+lemma about_real(x: Real)
+do
+  raise \"never\"
+ensure
+  absurd: false
+end
+
+lemma unfollowed(n: Integer)
+require
+  half: n.to_real > 0.5
+do
+ensure
+  absurd: false
+end
+
+function via_real(n: Integer): Integer
+do
+  about_real(1.5)
+  result := n
+ensure
+  absurd: false
+end
+
+function via_unfollowed(n: Integer): Integer
+do
+  unfollowed(n)
+  result := n
+ensure
+  absurd: false
+end
+
+function leaning(n: Integer): Integer
+require
+  small: 0 <= n and n <= 10
+do
+  wrong(n)
+  result := n + 1
+end
+
+function user(n: Integer): Integer
+require
+  small: 0 <= n and n <= 10
+do
+  result := leaning(n)
+ensure
+  next: result = n + 1
+end
+" path)
+          why #(:lemma-unproved (get found %))]
+      (testing "a lemma that rests on one not proved is not proved"
+        (is (= "it assumes the lemma `wrong`, which is not proved" (why "resting"))))
+      (testing "a call of a lemma in its own cycle must make the variant smaller"
+        (is (some #{[:recursion :unknown]} (results (get found "stuck"))) (results (get found "stuck")))
+        (is (some? (why "stuck"))))
+      (testing "a lemma whose arguments are not followed gives nothing, and its body is not followed"
+        (is (not= :proved (:result (last (:obligations (get found "via_real")))))
+            (results (get found "via_real"))))
+      (testing "nor does one whose precondition is not followed"
+        (is (not= :proved (:result (last (:obligations (get found "via_unfollowed")))))
+            (results (get found "via_unfollowed"))))
+      (testing "a function that rests on a lemma not proved is no definition"
+        (is (empty? (:defs-used (get found "user"))))
+        (is (= {"leaning" "it assumes the lemma `wrong`, which is not proved"}
+               (into {} (:definition-notes (get found "user")))))))))

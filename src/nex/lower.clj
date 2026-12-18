@@ -9623,9 +9623,7 @@
 
 (defn lower-class-def
   [class-def opts]
-  (let [class-def (redeclare/desugar-class (redeclare/class-lookup (:classes opts))
-                                           ;; a run never runs a lemma (nex.lemmas)
-                                           (lemmas/runnable-class class-def))]
+  (let [class-def (redeclare/desugar-class (redeclare/class-lookup (:classes opts)) class-def)]
     (lower-class-def* class-def opts)))
 
 (defn- lower-class-def*

@@ -1416,12 +1416,18 @@
 
 (defn- callee-clauses
   "Each of CLAUSES, of ROUTINE's contract, read where a call of it with
-   argument terms ARGS starts, where GUARD holds: [{:clause c :e e}]."
+   argument terms ARGS starts, where GUARD holds: [{:clause c :e e}]. A
+   clause with a part not followed is the term false, and :opaque: as an
+   obligation it is never proved, and it is never assumed."
   [ctx routine args guard clauses]
   (let [st (callee-state ctx routine args guard)
         sub (callee-ctx ctx)]
-    (vec (for [c clauses :when (:condition c)]
-           {:clause c :e (expression sub st (:condition c) guard :assume)}))))
+    (vec (for [c clauses :when (:condition c)
+               :let [e (expression sub st (:condition c) guard :assume)]]
+           {:clause c
+            :e (if (and (= :bool (:sort e)) (:term e) (not (:opaque e)))
+                 e
+                 {:sort :bool :term "false" :opaque (or (:opaque e) (:condition c))})}))))
 
 (defn- fits?
   "Whether ARGS, translated, are of the kinds of ROUTINE's parameters."
