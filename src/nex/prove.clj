@@ -1543,6 +1543,16 @@
   [name]
   (smt/symbol-for (str "ret:" name)))
 
+(defn definition-heap
+  "The heap variables a definition of ROUTINE takes after its parameters:
+   what the arrays of each element kind of its array parameters hold, and
+   how long they are, so that each use passes them as they are there, and a
+   definition read before an array changes is not used after."
+  [routine]
+  (vec (for [k (sort (distinct (keep (comp array-kind :kind) (:params routine))))
+             n [(elems-name k) (length-name k)]]
+         n)))
+
 (defn- applied
   "The function SYM applied to the terms ARGS."
   [sym args]
@@ -1558,17 +1568,25 @@
    not one, or its arguments do not fit."
   [ctx node routine args guard]
   (when-let [d (and routine (get (:definitions ctx) (:name routine)))]
-    (when (and (not (contains? (:own ctx) (:name routine)))
-               (fits? routine args)
-               (not-any? :opaque args))
-      (swap! (:defs-used ctx) conj (:name routine))
-      (let [k (:result d)
-            v {:sort k :term (applied (def-symbol (:name routine)) (map :term args))}]
-        (doseq [f (value-facts k (:term v))] (assume! ctx "true" f))
-        ;; where the call runs, it returned: else it raised
-        (assume! ctx guard (applied (returns-symbol (:name routine)) (map :term args)))
-        (call-contract ctx node routine args v guard false)
-        v))))
+    (let [heap (definition-heap routine)
+          now @(:heap ctx)]
+      (when (and (not (contains? (:own ctx) (:name routine)))
+                 (fits? routine args)
+                 (not-any? :opaque args)
+                 ;; a definition says what it returns, not what it changes
+                 (not (changes? ctx node))
+                 ;; what the arrays hold here is known
+                 (or (empty? heap)
+                     (and (not (:chaotic ctx)) (every? #(contains? now %) heap))))
+        (swap! (:defs-used ctx) conj (:name routine))
+        (let [k (:result d)
+              terms (concat (map :term args) (map now heap))
+              v {:sort k :term (applied (def-symbol (:name routine)) terms)}]
+          (doseq [f (value-facts k (:term v))] (assume! ctx "true" f))
+          ;; where the call runs, it returned: else it raised
+          (assume! ctx guard (applied (returns-symbol (:name routine)) terms))
+          (call-contract ctx node routine args v guard false)
+          v)))))
 
 (defn- call*
   [ctx st node guard mode]
@@ -2903,9 +2921,11 @@
 (declare obligations)
 
 (defn definition-of
-  "ROUTINE, a free function whose parameters and result are values, read
-   as a definition (docs/proposals/static-contracts.md, Functions as
-   definitions): {:name :params [[symbol kind]] :result :pre :body :uses},
+  "ROUTINE, a free function whose parameters are values or arrays of
+   values, and whose result is a value, read as a definition
+   (docs/proposals/static-contracts.md, Functions as definitions):
+   {:name :params [[symbol kind]] :result :pre :body :uses}, its
+   parameters followed by the heap variables it reads (definition-heap);
    its precondition and what it returns as terms of its parameters, and
    the definitions those use; or {:not reason} when what it returns is not
    one term. DEFS are the definitions made so far, and GROUP those of its
@@ -2916,8 +2936,10 @@
                        (assoc opts :defining? true
                               :definitions (merge defs group)
                               :own #{}))
-        {:keys [result pre returns origins]} (:defined p)
-        params (mapv (fn [q] [(smt/symbol-for (:name q)) (:kind q)]) (:params routine))
+        {:keys [result pre returns origins heap]} (:defined p)
+        params (into (mapv (fn [q] [(smt/symbol-for (:name q)) (:kind q)]) (:params routine))
+                     ;; and what the arrays hold, as they are where it is called
+                     (map (fn [n] [(smt/symbol-for n) (heap-sort n)]) (definition-heap routine)))
         allowed (set (map first params))
         body (when result (closed-term result origins allowed))
         pre-terms (map #(when % (closed-term % origins allowed)) pre)]
@@ -2925,6 +2947,9 @@
       (and (contains? (:called p) (:name routine)) (not (contains? group (:name routine))))
       {:not "it calls itself, and has no variant"}
       (seq (:unfollowed p)) {:not "nex verify does not follow all of its body"}
+      ;; a definition says what it returns, not what it changes
+      (not-every? (fn [n] (= (smt/symbol-for n) (get heap n))) (definition-heap routine))
+      {:not "it changes an array"}
       (or (nil? body) (some nil? pre-terms))
       {:not "what it returns is not a term of its parameters nex verify translates"}
       :else {:name (:name routine) :params params :result (:result routine)
@@ -2974,7 +2999,13 @@
         collections (sort-by kind-tag (vals *collection-kinds*))
         ;; a map's or set's keys and values may be listed in an array
         kinds (set (concat (keep array-kind (concat (map :kind params) [(:result routine)] (vals (:locals routine))
-                                                    (vals fields)))
+                                                    (vals fields)
+                                                    ;; and the arrays the free functions it calls take, so
+                                                    ;; that one can be passed a new array
+                                                    (for [n (tree-seq coll? seq [(:require routine) (:body routine) (:ensure routine)])
+                                                          :when (and (map? n) (= :call (:type n)) (nil? (:target n)))
+                                                          q (:params (get contracts (:method n)))]
+                                                      (:kind q))))
                            (for [ck collections
                                  x (if (map-kind? ck) [(second ck) (nth ck 2)] [(second ck)])
                                  :let [ak (if (keyword? x) x (array-kind x))]
@@ -3110,7 +3141,9 @@
           _ (reset! (:recursion ctx) nil)
           _ (when (:defining? opts)
               (reset! (:defined ctx) {:result (get-in end [:store "result"]) :pre @pre
-                                      :returns (:path end) :origins @(:origins ctx)}))]
+                                      :returns (:path end) :origins @(:origins ctx)
+                                      ;; what the arrays hold where it ends
+                                      :heap (heap-of end)}))]
       (doseq [{:keys [condition label]} (:ensure routine)
               :when condition]
         (at ctx condition nil

@@ -818,8 +818,8 @@ four conditions is also *used as a definition*: Z3 is given what it
 computes, for any argument, and unfolds it as far as a proof needs. The
 function must:
 
-1. be pure, and take and return only `Integer`s, `Boolean`s, `Char`s and
-   `String`s;
+1. be pure, change no array, return an `Integer`, a `Boolean`, a `Char` or
+   a `String`, and take only those and arrays of them;
 2. have no loop, so that what it returns is one expression of its
    parameters;
 3. end, when it calls itself or is in a cycle of calls: each routine of
@@ -889,7 +889,25 @@ $ nex verify --all examples/proofs/sums.nex
 and, for a function it could not use, a line that says why, such as
 "judges calls of `looped` by its contract only: it has a loop".
 
-A function whose parameters are arrays is not used as a definition yet.
+A function may read arrays it is passed. Its definition is then of what
+the arrays hold too, and each call uses what they hold where it is made:
+after `xs.set(0, 5)`, a call of `first_of(xs)` gives 5, and
+`old first_of(xs)` gives what `xs` held where the routine started. So a
+loop over an array can be specified by a function too
+(`examples/proofs/largest.nex`):
+
+```nex
+  invariant
+    counted: 1 <= i and i <= xs.length
+    so_far: result = max_of(xs, i)
+  ...
+ensure
+  largest: result = max_of(xs, xs.length)
+```
+
+Z3 unfolds a definition only as far as the lengths it knows: that `add`
+leaves what `count_of(xs, n, v)` says the same for every `n` up to the old
+length takes induction, which lemmas will give.
 
 ### Running what Z3 finds
 

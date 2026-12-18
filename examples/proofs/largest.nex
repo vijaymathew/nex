@@ -1,0 +1,48 @@
+-- The largest element of an array, found by a loop, and said by a
+-- recursive function: `nex verify` proves the loop finds what the
+-- function says, using the function as a definition.
+--
+--   nex verify examples/proofs/largest.nex --all
+
+function max_of(xs: Array[Integer], n: Integer): Integer
+require
+  in_range: 1 <= n and n <= xs.length
+variant
+  n
+do
+  if n = 1 then
+    result := xs.get(0)
+  else
+    result := max_of(xs, n - 1)
+    if xs.get(n - 1) > result then
+      result := xs.get(n - 1)
+    end
+  end
+end
+
+function largest(xs: Array[Integer]): Integer
+require
+  not_empty: xs.length >= 1
+do
+  result := xs.get(0)
+  from
+    let i := 1
+  invariant
+    counted: 1 <= i and i <= xs.length
+    so_far: result = max_of(xs, i)
+  variant
+    xs.length - i
+  until
+    i = xs.length
+  do
+    if xs.get(i) > result then
+      result := xs.get(i)
+    end
+    i := i + 1
+  end
+ensure
+  largest: result = max_of(xs, xs.length)
+end
+
+print(largest([3, 9, 2, 7]))
+print(largest([-5]))

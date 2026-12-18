@@ -9,6 +9,12 @@
   says. A loop can now be specified by a recursive function, as in
   `examples/proofs/sums.nex`. The report says which functions a routine
   used so, and why any other it calls was judged by its contract only.
+- **`nex verify` uses functions that read arrays as definitions.** A
+  function used as a definition may now take arrays of `Integer`,
+  `Boolean`, `Char` or `String`; each call uses what the arrays hold where
+  it is made, so a definition read before an array changes is not used
+  after. A loop over an array can be specified by a recursive function, as
+  in `examples/proofs/largest.nex`.
 - **An error Z3 reports in a query is never a proof.** Z3 goes on past a
   command it cannot read, and may then answer unsat, which `nex verify`
   read as proved. Such a query is now unknown. No proof in `examples/` or

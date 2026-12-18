@@ -519,6 +519,11 @@
 
 (def ^:private value-kinds #{:int :bool :str :char})
 
+(defn- value-array?
+  "Whether KIND is an array of values."
+  [kind]
+  (and (vector? kind) (= :array (first kind)) (contains? value-kinds (second kind))))
+
 (def ^:private definition-passes
   "How many times routines are proved again with the definitions the
    last proofs allow: a function may be proved, and so used as a
@@ -552,8 +557,9 @@
    meets them. PURE? says which functions are pure."
   [r proof pure?]
   (cond
-    (not (and (value-kinds (:result r)) (every? #(value-kinds (:kind %)) (:params r))))
-    "a parameter or its result is not an Integer, a Boolean, a Char or a String"
+    (not (and (value-kinds (:result r))
+              (every? #(or (value-kinds (:kind %)) (value-array? (:kind %))) (:params r))))
+    "a parameter or its result is not an Integer, a Boolean, a Char or a String, or a parameter an array of them"
     (not (and pure? (pure? (:name r)))) "it is not pure"
     (some #(and (map? %) (= :loop (:type %))) (tree-seq coll? seq (:body r))) "it has a loop"
     (not (prove/in-scope? r)) "nex verify does not prove it"
