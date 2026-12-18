@@ -453,6 +453,8 @@
   [r]
   (and (= :function (:kind r))
        (not (:lemma? r))
+       ;; nothing can be made of a type parameter's sort
+       (not-any? prove/generic? (cons (:result r) (map :kind (:params r))))
        (not-any? #(and (vector? (:kind %)) (= :ref (first (:kind %)))) (:params r))))
 
 (defn- confirm-obligation
@@ -612,6 +614,8 @@
    are not proved (lemma-failures)."
   [r proof pure? unproved]
   (cond
+    (some prove/generic? (cons (:result r) (map :kind (:params r))))
+    "it is generic: a call of it is followed with the types its arguments give, where it can be"
     (not (and (value-kinds (:result r))
               (every? #(or (value-kinds (:kind %)) (value-array? (:kind %))) (:params r))))
     "a parameter or its result is not an Integer, a Boolean, a Char or a String, or a parameter an array of them"

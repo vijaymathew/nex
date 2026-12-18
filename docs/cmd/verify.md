@@ -402,9 +402,10 @@ is: `get` of a key a literal lacks is reported failed.
 
 ### Objects
 
-An object of one of the program's own classes is followed, unless the class
-is generic: a method of such a class is proved, and so is a routine that
-takes, returns or makes such objects. `?Account`, an object or `nil`, is
+An object of one of the program's own classes is followed, and so is a
+routine that takes, returns or makes such objects. An object of a generic
+class is followed only in the class's own routines (see [Generic routines
+and classes](#generic-routines-and-classes)). `?Account`, an object or `nil`, is
 followed too. Each field that holds an `Integer`, a `Boolean`, a `String`,
 a `Char`, an array of one of these or another object is known as it is
 assigned and read, of `this` and of any other object; so is `old` of one.
@@ -482,6 +483,45 @@ forgets the field it assigns, of every object.
 A loop forgets what its body may change, of any object, unless its
 invariant says what it holds. A `fn` that assigns a field changes it when
 it is called, so a call given one may change anything.
+
+### Generic routines and classes
+
+A generic function, and each routine of a generic class, is proved once, for
+every type its type parameters may be. A value of a type parameter `T` is one
+nothing is known of, and an `Array[T]` is followed as an `Array[Integer]` is.
+
+```nex
+function index_of[T](xs: Array[T], x: T): Integer
+  do
+    result := -1
+    across 0 |..| xs.length - 1 as i
+    invariant
+      range: -1 <= result and result < xs.length
+    do
+      if result = -1 and xs.get(i) = x then
+        result := i
+      end
+    end
+  ensure
+    in_range: -1 <= result and result < xs.length
+  end
+```
+
+Every obligation of `index_of` is proved. Nothing is known of `=` on `T`,
+not even that `x = x`: `T` may be `Real`, and a `NaN` is not equal to
+itself. So a postcondition `result = xs.get(0)` after `result := xs.get(0)`
+is unknown in a generic routine; `==` on `T` is not followed either.
+
+A call of a generic function is judged by its contract with `T` the type its
+arguments give: after `first := first_or(xs, n)` with `xs` an
+`Array[Integer]`, its postcondition `result = xs.get(0)` is about
+`Integer`s, and `=` is equality. A generic function is never followed into
+its body, used as a definition, or run to confirm what Z3 finds.
+
+A generic class's fields of a type parameter are followed in the class's own
+routines. Elsewhere, including in a subclass that gives the parameter a type
+(`class Int_Box inherit Box[Integer]`), they are not, and neither is an
+object of a generic type, such as a parameter `b: Box[Integer]`.
 
 ### Constructors and class invariants
 

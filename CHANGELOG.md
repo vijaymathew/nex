@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **`nex verify` proves generic functions and the routines of generic
+  classes**, once for every type: a value of a type parameter is one
+  nothing is known of, and an `Array[T]` is followed as an
+  `Array[Integer]` is. `=` and `==` on a type parameter are given no
+  properties, since `T` may be `Real` and a `NaN` is not equal to itself.
+  A call of a generic function is judged by its contract with each type
+  parameter the type its arguments give. The stacks in the book are
+  among the routines now proved in full. Objects of a generic class are
+  still followed only in the class's own routines.
+
 - **Ghost code.** `let ghost x := e`, in a routine's body, declares a
   variable that exists only for proofs, such as where the largest element
   so far was found (`examples/proofs/largest_at.nex`). What declares,

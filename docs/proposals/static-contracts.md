@@ -18,8 +18,10 @@ conversions, objects read, what a routine may change, constructors and
 class invariants, and `Map` and `Set`. Stage D, help for hard proofs, is
 designed as step 12, and its five parts, termination, quantifiers,
 functions as definitions, lemmas (`src/nex/lemmas.clj`) and ghost code
-(`src/nex/ghost.clj`), are done; generics and function values are designed
-as step 13, and `Real` as step 14.
+(`src/nex/ghost.clj`), are done. Generics and function values are designed
+as step 13, whose first part, generic routines and classes, is done for a
+class's own routines and for generic functions; `Real` is designed as step
+14.
 
 ## Summary
 
@@ -1290,8 +1292,9 @@ values.
 
 - **`=` on `T` has no properties at all,** not even that `x = x`: for `Real`,
   `0.0 / 0.0` is not equal to itself, and `T` may be `Real`. So a postcondition
-  `value = v` after `value := v` is not proved, rightly; `value == v` and
-  contracts that do not compare `T`s are.
+  `value = v` after `value := v` is not proved, rightly. Nor is `value == v`:
+  on numbers `==` compares values too, so it is false for a `NaN` as well.
+  Contracts that do not compare `T`s are proved.
 - **A constraint** `T -> Comparable` gives the contracts of `Comparable`'s
   features at calls of them, as a call bound at run time is judged by the
   declared class's contract.
@@ -1302,7 +1305,9 @@ values.
   replaced, and read fields through the map of their instance.
 
 In the measurement after step 11.2, 88 routines were left out because of a
-generic class.
+generic class. Generic code takes `Array[T]` often, as `numel` and `reshape`
+in `examples/apl.nex` do, so arrays, maps and sets whose elements are of a
+type parameter's sort are part of it.
 
 #### Function values
 
@@ -1317,9 +1322,38 @@ not known.
   literal once, and never assigned again, is followed into the literal's
   body, with the literal's `require` an obligation at the call. Otherwise
   nothing is known of it.
+- **A parameter or result of a function type is followed,** as a value of a
+  sort of its own of which nothing is known but what the two points above
+  give. Without this, a routine that takes a function is left out whole,
+  and that is where almost every call of a function value is (see the
+  measurement below).
 - **Contracts on function types**, such as a parameter that must be given a
   function returning at least its argument, would need new syntax. They are
   left until a measurement shows how many proofs they would help.
+
+#### What step 13 can bring in
+
+Measured after step 12, over `examples/` and `lib/`: of 3,790 routines, 944
+are left out, by what stops them:
+
+| What stops them | Routines |
+|---|---|
+| `Real` alone | 292 |
+| `Real` with something else | 49 |
+| Other types, such as arrays of objects and `?` values | 267 |
+| Generics alone: a type parameter, an `Array[T]`, or a generic class's instance | 63 |
+| Function values alone: a function-typed parameter or result | 20 |
+| Generics and function values together (`each`, `reduce`, `zip` and the like) | 78 |
+| Generics with another type | 25 |
+| A constructor whose parameters are not followed | 122 |
+| A `rescue` | 23 |
+
+So step 13 can bring in up to about 160 routines, and `Real` (step 14) about
+340. Among the routines already proved, only one calls a function value (12
+calls), and 6 unknown obligations depend on such a call: function values
+matter almost only through parameters, which is why 13.2 follows them. 134
+routines in generic classes are proved already, their own parameters being
+followed, but not their fields of type `T`; 13.1 helps those too.
 
 ### `Real`
 
@@ -2414,10 +2448,46 @@ B](#what-is-still-unknown-after-stage-b).)
 13. **Generics and function values.** No syntax changes.
     1. **Generic routines and classes**, proved once for every type, with
        fields kept per instance ([Generic routines and
-       classes](#generic-routines-and-classes)).
-    2. **Function values**: what a call may change, from every `fn` literal
-       and routine that fits, and what it returns where the value is known
-       ([Function values](#function-values)).
+       classes](#generic-routines-and-classes)). *Done* for generic
+       functions and the routines of generic classes:
+       - **A type parameter's values** are of a Z3 sort of their own, and
+         `=` on them is a function nothing is known of. `==` on them is not
+         followed: on numbers it compares values, so it is false for a
+         `NaN`, as `=` is. Arrays of them are followed as arrays of
+         `Integer`s are.
+       - **A generic class's own routines** follow its fields of a type
+         parameter's. Elsewhere, including in a subclass that gives the
+         parameter a type (`Int_Box inherit Box[Integer]`), such a field is
+         not followed: there it is of another type.
+       - **A call of a generic function** is judged by its contract, read
+         with each type parameter the sort of the argument that gives it.
+         The proof of the callee holds whatever the sort and whatever its
+         `=` does, so it holds for that one. A call whose arguments do not
+         give every type parameter, or give one two sorts, is judged by
+         nothing. A generic function is never followed into its body, used
+         as a definition, or run to confirm what Z3 finds: nothing can be
+         made of a type parameter's sort.
+       - **Not yet:** objects of a generic class outside its own routines
+         (`b: Box[Integer]` in a caller), which need fields kept per
+         instance; `T -> Comparable` constraints; and `?T`.
+
+       Measured over `examples/` and `lib/`, 49 more routines are attempted
+       (1,148 against 1,099), and 28 more are proved in full (287 against
+       259). Most are `pop`, `peek` and `push` of the stacks in the book,
+       whose reads of `items.get(items.length - 1)` are now proved where a
+       precondition says the stack is not empty; 6 more postconditions, 57
+       more position checks and 60 more overflow checks are proved. No proof
+       is lost, the same 23 obligations fail, and the run takes 431 s
+       against 404 s. The tests check 163 proofs of random generic routines
+       by running them with `Integer`s, `String`s and `Real`s, a `NaN`
+       among them; none broke.
+    2. **Function values**: function-typed parameters and results followed,
+       what a call may change, from every `fn` literal and routine that
+       fits, and what it returns where the value is known ([Function
+       values](#function-values)).
+    Measured before it began ([What step 13 can bring
+    in](#what-step-13-can-bring-in)), it can bring in up to about 160
+    routines.
 14. **`Real`.** No syntax changes. Nothing in steps 12 and 13 depends on it,
     so it can come before or after them ([`Real`](#real)).
     1. **Ranges of `Real`**: intervals with `NaN` and the infinities,

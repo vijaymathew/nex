@@ -76,6 +76,13 @@
    (prove-kind); TABLE, what it needs to know of each (prove-class-table)."
   nil)
 
+(def ^:dynamic *type-params*
+  "While *routines* is on, the names of the type parameters of the generic
+   class or function whose routine is being checked: prove-kind follows a
+   value of one as [:tparam name], a value of a type nothing is known of
+   (docs/proposals/static-contracts.md, Generic routines and classes)."
+  #{})
+
 (def ^:dynamic *int-ops*
   "While *routines* is on, an IdentityHashMap whose keys are the arithmetic
    operations (binary + - * / % ^, unary -) whose operands are Integers, and
@@ -3717,6 +3724,8 @@
               names (:names (some-> *prove-classes* deref))]
           (cond
             (= "Char" e) :char
+            ;; a type parameter of the routine's class or function
+            (and (string? e) (contains? *type-params* e)) [:tparam e]
             (and (string? e) (contains? names e)) [:ref e]
             (and (map? e) (contains? names (:base-type e)) (empty? (:type-args e)))
             (if (:detachable e) [:ref (:base-type e) :nil] [:ref (:base-type e)])
@@ -3724,7 +3733,7 @@
             (and (map? e) (= "Array" (:base-type e)) (not (:detachable e))
                  (= 1 (count (or (:type-args e) (:type-params e)))))
             (let [k (prove-kind env (first (or (:type-args e) (:type-params e))))]
-              (when (keyword? k) [:array k]))
+              (when (or (keyword? k) (and (vector? k) (= :tparam (first k)))) [:array k]))
             (and (map? e) (#{"Map" "Set"} (:base-type e)) (not (:detachable e)))
             (let [args (or (:type-args e) (:type-params e))
                   scalar? #{:int :bool :str :char}
@@ -9386,6 +9395,11 @@
                         sources)
                   (:require method))))))
 
+(defn- class-type-params
+  "The names of the type parameters of the class CLASS-NAME, in ENV."
+  [env class-name]
+  (set (keep :name (:generic-params (env-lookup-class env class-name)))))
+
 (defn- record-routine!
   "For nex.prove, note METHOD of class CLASS-NAME (a free function's own
    class for one), checked in ENV, with LOCALS ({name #{kind}}, from
@@ -9465,7 +9479,10 @@
                                  *fresh-locals*)
                 *routine-locals* (if (and *routines* (not (:closure? method)))
                                    (atom {})
-                                   *routine-locals*)]
+                                   *routine-locals*)
+                *type-params* (if (and *routines* (not (:closure? method)))
+                                (class-type-params env class-name)
+                                *type-params*)]
         (with-retry-spans #(check-method* env class-name method))
         (when (and *routines* (not (:closure? method)))
           (record-routine! env class-name method @*routine-locals*))))))
@@ -9638,7 +9655,8 @@
                              #{})]
     (when *effects*
       (swap! (:notes *effects*) update *current-routine* #(or % {})))
-    (binding [*routine-locals* (if *routines* (atom {}) *routine-locals*)]
+    (binding [*routine-locals* (if *routines* (atom {}) *routine-locals*)
+              *type-params* (if *routines* (class-type-params env class-name) *type-params*)]
       (with-retry-spans #(check-constructor* env class-name constructor))
       (when *routines*
         (record-routine! env class-name (assoc constructor :constructor? true) @*routine-locals*)))))
@@ -12330,7 +12348,7 @@
        (reset! (:ambiguous-classes env) ambiguous-classes)
        (reset! (:ambiguous-functions env) ambiguous-functions)
        (when *prove-classes*
-         (reset! *prove-classes* {:names (prove-class-names classes ambiguous-classes)
+         (reset! *prove-classes* {:names (prove-class-names classes ambiguous-classes true)
                                   :all (prove-class-names classes #{} true)}))
        (try
          (try
@@ -12619,7 +12637,9 @@
 (defn- prove-class-names
   "The names of the classes of CLASS-DEFS, a program's, whose objects
    nex.prove follows: each but a generic one, one whose name is ambiguous
-   (in AMBIGUOUS), and a free function's; with ALL?, generic ones too."
+   (in AMBIGUOUS), and a free function's; with ALL?, generic ones too. A
+   generic class's objects are followed in its own routines, as `this`:
+   elsewhere, as Box[Integer], prove-kind follows none."
   ([class-defs ambiguous] (prove-class-names class-defs ambiguous false))
   ([class-defs ambiguous all?]
   (set (for [cd class-defs
@@ -12644,9 +12664,12 @@
               :when cd]
           [n {:followed? (contains? names n)
               :parents (vec (keep :parent (:parents cd)))
-              :fields (into {} (for [m (feature-members cd)
-                                     :when (and (= :field (:type m)) (not (:constant? m)))]
-                                 [(:name m) (when (:field-type m) (prove-kind env (:field-type m)))]))
+              ;; a field of a type parameter's, [:tparam name] (prove-kind),
+              ;; which nex.prove follows only in the class's own routines
+              :fields (binding [*type-params* (set (keep :name (:generic-params cd)))]
+                        (into {} (for [m (feature-members cd)
+                                       :when (and (= :field (:type m)) (not (:constant? m)))]
+                                   [(:name m) (when (:field-type m) (prove-kind env (:field-type m)))])))
               :constants (into {} (for [m (feature-members cd)
                                         :when (and (= :field (:type m)) (:constant? m))]
                                     [(:name m) (:value m)]))

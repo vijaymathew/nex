@@ -77,12 +77,46 @@
 ;; ---------------------------------------------------------------------------
 ;; Terms
 
-(def ^:private default-value
+(def ^:private default-values
   {:int "0" :bool "false" :str "\"\"" :char (smt/char-literal 0)})
+
+(declare tparam)
+
+(defn- default-value
+  "The default value of kind K: of a type parameter, one constant nothing
+   is known of, since a run gives each type one default."
+  [k]
+  (if (tparam k)
+    (str "|default:" (tparam k) "|")
+    (get default-values k)))
 
 (def ^:private max-length
   "The most elements an array can hold: Java's limit."
   "2147483647")
+
+(defn- tparam
+  "N, when SORT is [:tparam n], a value of the type parameter N of the
+   routine's generic class or function: of a Z3 sort of its own, of which
+   nothing is known, not even that its `=` is reflexive, since it may be
+   Real's (docs/proposals/static-contracts.md, Generic routines and
+   classes)."
+  [sort]
+  (when (and (vector? sort) (= :tparam (first sort))) (second sort)))
+
+(defn tparam-sort-name
+  "The Z3 sort of the values of the type parameter N."
+  [n]
+  (str "|T:" n "|"))
+
+(defn tparam-eq-name
+  "The Z3 function that is `=` on the values of the type parameter N."
+  [n]
+  (str "|eq:" n "|"))
+
+(defn generic?
+  "Whether a sort of the type parameters' is part of K."
+  [k]
+  (boolean (some tparam (tree-seq vector? seq k))))
 
 (defn- array-kind
   "K, when SORT is [:array k], an array of values of kind k."
@@ -152,7 +186,8 @@
       :valmap (let [[_ k v] (second sort)] (str "(Array " (sort-name k) " " (sort-name v) ")"))
       :valmaps (str "(Array Int " (sort-name [:valmap (second sort)]) ")")
       ;; a position for each key of a set of kind ck
-      :positions (str "(Array " (sort-name (second (second sort))) " Int)"))
+      :positions (str "(Array " (sort-name (second (second sort))) " Int)")
+      :tparam (tparam-sort-name (second sort)))
     ({:int "Int" :bool "Bool" :str "String" :char "String" :lengths "(Array Int Int)" :nil "Int"} sort)))
 
 (defn- value-facts
@@ -350,14 +385,17 @@
 (defn- with-opaque [result & parts]
   (if-let [o (some :opaque parts)] (assoc result :opaque o) result))
 
-(defn- elems-name [k] (str "#elems:" (name k)))
-(defn- length-name [k] (str "#length:" (name k)))
+(declare kind-tag)
+
+(defn- elems-name [k] (str "#elems:" (kind-tag k)))
+(defn- length-name [k] (str "#length:" (kind-tag k)))
 
 (defn- kind-tag
   "The kind K in a word, for the name of a heap variable."
   [k]
   (cond
     (keyword? k) (name k)
+    (tparam k) (str "tparam-" (tparam k))
     (array-kind k) (str "array-" (name (array-kind k)))
     (ref-class k) (str "ref-" (ref-class k))
     (map-kind? k) (str "map-" (kind-tag (second k)) "-" (kind-tag (nth k 2)))
@@ -390,7 +428,10 @@
 
 (defn- heap-sort [name]
   (cond
-    (str/starts-with? name "#elems:") [:elems (keyword (subs name 7))]
+    (str/starts-with? name "#elems:") [:elems (let [tag (subs name 7)]
+                                                (if (str/starts-with? tag "tparam-")
+                                                  [:tparam (subs tag 7)]
+                                                  (keyword tag)))]
     (field-heap-name? name) [:field (get *field-kinds* name)]
     (str/starts-with? name "#keys:") [:keysets (get *collection-kinds* (subs name 6))]
     (str/starts-with? name "#vals:") [:valmaps (get *collection-kinds* (subs name 6))]
@@ -1436,10 +1477,54 @@
                  e
                  {:sort :bool :term "false" :opaque (or (:opaque e) (:condition c))})}))))
 
+(defn- unify
+  "B, the bindings {name sort} of type parameters, with those that make
+   KIND, a parameter's, the sort S of its argument; nil when none do."
+  [b kind s]
+  (cond
+    (nil? b) nil
+    (tparam kind) (let [n (tparam kind)]
+                    (cond
+                      (or (nil? s) (#{:void :nil} s)) nil
+                      (not (contains? b n)) (assoc b n s)
+                      (= (get b n) s) b))
+    (not (generic? kind)) b
+    (and (vector? s) (= (count kind) (count s)) (= (first kind) (first s)))
+    (reduce (fn [b [k x]] (unify b k x)) b (map vector (rest kind) (rest s)))))
+
+(defn- substitute
+  "KIND with each type parameter of B replaced by its sort."
+  [b kind]
+  (cond
+    (tparam kind) (get b (tparam kind) kind)
+    (vector? kind) (mapv #(substitute b %) kind)
+    :else kind))
+
+(defn- instantiate
+  "ROUTINE, a free function, as a call with argument terms ARGS runs it:
+   when it is generic, with each type parameter replaced by the sort of the
+   argument that gives it, so that its contract is read of those; a
+   generic one whose type parameters the arguments do not all give is
+   :unfit, judged by nothing (fits?)."
+  [routine args]
+  (let [kinds (cons (:result routine) (map :kind (:params routine)))]
+    (if-not (and routine (some generic? kinds))
+      routine
+      (let [b (when (= (count args) (count (:params routine)))
+                (reduce (fn [b [p a]] (unify b (:kind p) (:sort a)))
+                        {} (map vector (:params routine) args)))
+            bound? (fn [k] (every? #(contains? b %) (keep tparam (tree-seq vector? seq k))))]
+        (if (and b (every? bound? kinds))
+          (-> routine
+              (update :params (fn [ps] (mapv #(update % :kind (partial substitute b)) ps)))
+              (update :result #(when % (substitute b %))))
+          (assoc routine :unfit true))))))
+
 (defn- fits?
   "Whether ARGS, translated, are of the kinds of ROUTINE's parameters."
   [routine args]
   (and routine
+       (not (:unfit routine))
        (= (count args) (count (:params routine)))
        (every? (fn [[p a]] (and (:sort a) (compatible? (:kind p) (:sort a))))
                (map vector (:params routine) args))))
@@ -1541,6 +1626,10 @@
         k (:result routine)
         ek (array-kind k)]
     (when (and routine (:result routine) (seq (:body routine)) (empty? (:rescue routine))
+               ;; a generic one's body is of its own type parameters' sorts
+               (not (some generic? (concat [(:result routine)] (map :kind (:params routine))
+                                           (vals (:locals routine)))))
+               (not (:unfit routine))
                ;; in a lemma, only a definition shows where a call returns
                (not (:total ctx))
                (if on
@@ -1623,7 +1712,7 @@
    how long they are, so that each use passes them as they are there, and a
    definition read before an array changes is not used after."
   [routine]
-  (vec (for [k (sort (distinct (keep (comp array-kind :kind) (:params routine))))
+  (vec (for [k (sort-by kind-tag (distinct (keep (comp array-kind :kind) (:params routine))))
              n [(elems-name k) (length-name k)]]
          n)))
 
@@ -1703,10 +1792,12 @@
         args (vec (map-indexed
                    (fn [i a]
                      (let [k (array-kind (:kind (get (:params routine) i)))]
-                       (if (and k (empty-array? a))
+                       (if (and k (not (generic? k)) (empty-array? a))
                          (array-literal ctx st a guard mode k)
                          (expression ctx st a guard mode))))
-                   (:args node)))]
+                   (:args node)))
+        ;; a generic one, of the sorts its arguments give
+        routine (instantiate routine args)]
     (cond
       ;; a lemma is never run: never follow its body, and when its arguments
       ;; are not followed, assume nothing of it (finish-call)
@@ -2212,6 +2303,11 @@
         (case operator
           ("=" "/=")
           (cond
+            ;; on a type parameter's values, a function nothing is known
+            ;; of: `x = x` may be false, as for Real's NaN
+            (and (tparam ls) (= ls rs))
+            (let [eq (str "(" (tparam-eq-name (tparam ls)) " " lt " " rt ")")]
+              {:sort :bool :term (if (= "=" operator) eq (negate eq))})
             ;; an object is never equal to nil, whatever its `equals` says;
             ;; two objects are equal when their `equals` says, which is not
             ;; followed
@@ -2956,7 +3052,11 @@
                   seen))]
     (into {} (for [[c {:keys [fields]}] classes
                    [f k] fields
-                   :when (and k (contains? names f))]
+                   ;; a field of a type parameter's, only in its own class's
+                   ;; routines, whose type parameter it is: a subclass may
+                   ;; give the class another type
+                   :when (and k (contains? names f)
+                              (or (not (generic? k)) (= c (:class routine))))]
                [(field-heap-name c f) k])))))
 
 (defn- invariant-names
@@ -3142,16 +3242,18 @@
                                                     (vals fields)
                                                     ;; and the arrays the free functions it calls take, so
                                                     ;; that one can be passed a new array
+                                                    ;; (a generic one's, of its own type parameters, gives none)
                                                     (for [n (tree-seq coll? seq [(:require routine) (:body routine) (:ensure routine)])
                                                           :when (and (map? n) (= :call (:type n)) (nil? (:target n)))
-                                                          q (:params (get contracts (:method n)))]
+                                                          q (:params (get contracts (:method n)))
+                                                          :when (not (generic? (:kind q)))]
                                                       (:kind q))))
                            (for [ck collections
                                  x (if (map-kind? ck) [(second ck) (nth ck 2)] [(second ck)])
                                  :let [ak (if (keyword? x) x (array-kind x))]
                                  :when ak]
                              ak)))
-        heap0 (merge (into {} (for [k (sort kinds) n [(elems-name k) (length-name k)]] [n (smt/symbol-for n)]))
+        heap0 (merge (into {} (for [k (sort-by kind-tag kinds) n [(elems-name k) (length-name k)]] [n (smt/symbol-for n)]))
                      (into {} (for [ck collections
                                     n (if (map-kind? ck) [(keys-name ck) (vals-name ck) (size-name ck)]
                                           [(keys-name ck) (size-name ck)])]
@@ -3378,8 +3480,11 @@
    values of the names small enough for a run, beyond each Integer's
    bounds."
   [{:keys [decls facts params arrays objects definitions]} {:keys [guard goal assumes loop-values]}]
-  (let [av (array-values arrays)
-        refs (set (keep (fn [[n sort]] (when (or (ref-class sort) (collection? sort)) n)) decls))]
+  (let [;; values of a type parameter's sort, nothing a run can be given
+        arrays (into {} (remove (comp tparam val)) arrays)
+        av (array-values arrays)
+        refs (set (keep (fn [[n sort]] (when (or (ref-class sort) (collection? sort) (generic? sort)) n)) decls))
+        tparams (sort (distinct (keep tparam (mapcat #(tree-seq vector? seq %) (vals decls)))))]
   {:names (-> (vec (remove #(or (contains? arrays %) (contains? refs %)) params))
               (into (:names av))
               (into (:names objects))
@@ -3388,6 +3493,13 @@
    :script (str/join
             "\n"
             (concat
+             ;; each type parameter's sort, and its `=`, of which nothing is known
+             (for [t tparams
+                   line [(str "(declare-sort " (tparam-sort-name t) " 0)")
+                         (str "(declare-fun " (tparam-eq-name t) " (" (tparam-sort-name t) " "
+                              (tparam-sort-name t) ") Bool)")
+                         (str "(declare-const " (default-value [:tparam t]) " " (tparam-sort-name t) ")")]]
+               line)
              (for [[n sort] (sort-by key decls)]
                (str "(declare-const " (smt/symbol-for n) " " (sort-name sort) ")"))
              ;; the functions used as definitions
