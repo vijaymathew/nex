@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **`nex verify` proves routines that take or return functions.** A
+  function value is one nothing is known of, and a call of it may change
+  what any `fn` literal or function of the program of its type may
+  change, rather than anything: a routine that maps an array through the
+  function it is given keeps what it knows of the arrays, unless some
+  `fn` of that type changes one. `route_cost` in `examples/digital_map`,
+  which totals a route with the cost function it is given, is now proved
+  in full, and the searches that take one are now attempted.
+
+- **`nex verify` proves generic functions and the routines of generic
+  classes**, once for every type: a value of a type parameter is one
+  nothing is known of, and an `Array[T]` is followed as an
+  `Array[Integer]` is. `=` and `==` on a type parameter are given no
+  properties, since `T` may be `Real` and a `NaN` is not equal to itself.
+  A call of a generic function is judged by its contract with each type
+  parameter the type its arguments give. The stacks in the book are
+  among the routines now proved in full. Objects of a generic class are
+  still followed only in the class's own routines.
+
 - **Ghost code.** `let ghost x := e`, in a routine's body, declares a
   variable that exists only for proofs, such as where the largest element
   so far was found (`examples/proofs/largest_at.nex`). What declares,

@@ -166,7 +166,8 @@
        :log log
        :spans (vals (span-ends log))
        :changes changes
-       :outside (settle notes :outside)})))
+       :outside (settle notes :outside)
+       :closures (:closures effects)})))
 
 (defn- what-changed
   "Where something may change between a state condition learned at SINCE
@@ -453,6 +454,8 @@
   [r]
   (and (= :function (:kind r))
        (not (:lemma? r))
+       ;; nothing can be made of a type parameter's sort
+       (not-any? prove/generic? (cons (:result r) (map :kind (:params r))))
        (not-any? #(and (vector? (:kind %)) (= :ref (first (:kind %)))) (:params r))))
 
 (defn- confirm-obligation
@@ -612,6 +615,8 @@
    are not proved (lemma-failures)."
   [r proof pure? unproved]
   (cond
+    (some prove/generic? (cons (:result r) (map :kind (:params r))))
+    "it is generic: a call of it is followed with the types its arguments give, where it can be"
     (not (and (value-kinds (:result r))
               (every? #(or (value-kinds (:kind %)) (value-array? (:kind %))) (:params r))))
     "a parameter or its result is not an Integer, a Boolean, a Char or a String, or a parameter an array of them"
@@ -654,7 +659,10 @@
                                         {} routines)
                       :by-name (group-by :name routines))
           ;; what each routine may change, worked out once for the file
-          opts (assoc opts :summaries (prove/summaries routines (assoc opts :classes (or (:classes (first routines)) {}))))
+          ;; the `fn` literals, whose calls a call of a function value may make
+          opts (assoc opts :closures (:closures ctx))
+          opts (assoc opts :summaries (prove/summaries (into (vec routines) (:closures opts))
+                                                       (assoc opts :classes (or (:classes (first routines)) {}))))
           ;; where Nex checks invariants: which routines are called how
           opts (assoc opts :call-names (prove/call-names routines (or (:classes (first routines)) {})))
           ;; each cycle of calls with variants, its routines

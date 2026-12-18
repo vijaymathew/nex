@@ -76,6 +76,22 @@
    (prove-kind); TABLE, what it needs to know of each (prove-class-table)."
   nil)
 
+(def ^:dynamic *closures*
+  "While *routines* is on, an atom of the `fn` literals of the program, each
+   recorded as record-routine! records a routine, with :kind :closure and
+   :enclosing, the class of the routine it is written in (nil in a free
+   function or top-level code): nex.prove judges a call of a function value
+   by what any of them may change (docs/proposals/static-contracts.md,
+   Function values)."
+  nil)
+
+(def ^:dynamic *type-params*
+  "While *routines* is on, the names of the type parameters of the generic
+   class or function whose routine is being checked: prove-kind follows a
+   value of one as [:tparam name], a value of a type nothing is known of
+   (docs/proposals/static-contracts.md, Generic routines and classes)."
+  #{})
+
 (def ^:dynamic *int-ops*
   "While *routines* is on, an IdentityHashMap whose keys are the arithmetic
    operations (binary + - * / % ^, unary -) whose operands are Integers, and
@@ -3717,6 +3733,14 @@
               names (:names (some-> *prove-classes* deref))]
           (cond
             (= "Char" e) :char
+            ;; a function, [:fn arity result-kind], the kind nil when it
+            ;; returns nothing or what is not followed
+            (and (map? e) (= "Function" (:base-type e)) (not (:detachable e))
+                 (contains? e :param-types))
+            (let [r (:return-type e)]
+              [:fn (count (:param-types e)) (if (or (nil? r) (= "Void" r)) :void (prove-kind env r))])
+            ;; a type parameter of the routine's class or function
+            (and (string? e) (contains? *type-params* e)) [:tparam e]
             (and (string? e) (contains? names e)) [:ref e]
             (and (map? e) (contains? names (:base-type e)) (empty? (:type-args e)))
             (if (:detachable e) [:ref (:base-type e) :nil] [:ref (:base-type e)])
@@ -3724,7 +3748,7 @@
             (and (map? e) (= "Array" (:base-type e)) (not (:detachable e))
                  (= 1 (count (or (:type-args e) (:type-params e)))))
             (let [k (prove-kind env (first (or (:type-args e) (:type-params e))))]
-              (when (keyword? k) [:array k]))
+              (when (or (keyword? k) (and (vector? k) (= :tparam (first k)))) [:array k]))
             (and (map? e) (#{"Map" "Set"} (:base-type e)) (not (:detachable e)))
             (let [args (or (:type-args e) (:type-params e))
                   scalar? #{:int :bool :str :char}
@@ -5234,6 +5258,8 @@
                     (lookup-class-method env base m argc))]
         (or (nil? sig) (contains? #{nil "Void"} (:return-type sig))))))
 
+(declare function-value-effect)
+
 (defn- target-call-effect
   "What call EXPR, on a target (check-target-call's CALL-INFO), may do."
   [env {:keys [target method args has-parens] :as expr}
@@ -5256,7 +5282,13 @@
 
       (nil? base-type) unknown-effect
 
-      (= "Function" base-type) unknown-effect
+      (= "Function" base-type) (if (or (nil? method) (re-matches #"call\d*" method))
+                                 (function-value-effect
+                                  env (some->> (or target-name (ranges/bound-name target))
+                                               (env-lookup-var env)
+                                               (expand-type-aliases env))
+                                  n)
+                                 unknown-effect)
 
       (contains? value-receiver-types base-type)
       (if (or (builtin-method-signature base-type method n {})
@@ -6365,6 +6397,18 @@
         (let [msg (unknown-call-message "Undefined function: " method)]
           (throw (ex-info msg {:error (type-error msg)})))))))
 
+(defn- function-value-effect
+  "What a call of a function value of type T (nil when not known), with N
+   arguments, may do: anything, as far as the type checker tells; for
+   nex.prove, :function-value, its arity and the kinds of the parameters of
+   its type, nil where not known, so that it can unite what every `fn`
+   literal and function that fits may change."
+  [env t n]
+  (assoc unknown-effect :function-value
+         {:arity n
+          :params (when (and (map? t) (= n (count (:param-types t))))
+                    (mapv #(prove-kind env (:type %)) (:param-types t)))}))
+
 (defn- bare-call-effect
   "What call EXPR, of a bare name, may do."
   [env {:keys [method args has-parens]}]
@@ -6388,6 +6432,14 @@
       {}
 
       (free-function-call? env method n) {:calls #{[:function method]}}
+
+      ;; a function value's: any `fn` literal's or function's that fits,
+      ;; which nex.prove unites
+      (function-type? (some->> (or (env-lookup-var env method) (env-lookup-global env method))
+                               (expand-type-aliases env)))
+      (function-value-effect env (some->> (or (env-lookup-var env method) (env-lookup-global env method))
+                                          (expand-type-aliases env))
+                             n)
 
       :else unknown-effect)))
 
@@ -9386,6 +9438,11 @@
                         sources)
                   (:require method))))))
 
+(defn- class-type-params
+  "The names of the type parameters of the class CLASS-NAME, in ENV."
+  [env class-name]
+  (set (keep :name (:generic-params (env-lookup-class env class-name)))))
+
 (defn- record-routine!
   "For nex.prove, note METHOD of class CLASS-NAME (a free function's own
    class for one), checked in ENV, with LOCALS ({name #{kind}}, from
@@ -9429,6 +9486,28 @@
               :locals (into {} (map (fn [[n ks]] [n (when (= 1 (count ks)) (first ks))])) locals)
               :line (or (:dbg/line method) (some :dbg/line (:body method)))}))))
 
+(defn- record-closure!
+  "For nex.prove, note the `fn` literal whose routine METHOD of class
+   CLASS-NAME is, as record-routine! notes a routine: with :kind :closure,
+   and :enclosing, the class of the routine it is written in."
+  [env class-name method]
+  (let [kind-of #(when (some? %) (prove-kind env %))
+        [k c] *current-routine*]
+    (swap! *closures* conj
+           {:name (:name method)
+            :class class-name
+            :kind :closure
+            :enclosing (when (#{:method :constructor} k) c)
+            :params (mapv (fn [{:keys [name type]}] {:name name :kind (kind-of type)}) (:params method))
+            :result (kind-of (:return-type method))
+            ;; the kind of a value of it
+            :fn-kind [:fn (count (:params method))
+                      (let [r (:return-type method)]
+                        (if (or (nil? r) (= "Void" r)) :void (kind-of r)))]
+            :body (:body method)
+            :rescue (:rescue method)
+            :locals {}})))
+
 (defn- check-routine-variant!
   "A routine's VARIANT, checked in ENV (its parameters'): an Integer, like a
    loop's (docs/proposals/static-contracts.md, Termination)."
@@ -9465,10 +9544,15 @@
                                  *fresh-locals*)
                 *routine-locals* (if (and *routines* (not (:closure? method)))
                                    (atom {})
-                                   *routine-locals*)]
+                                   *routine-locals*)
+                *type-params* (if (and *routines* (not (:closure? method)))
+                                (class-type-params env class-name)
+                                *type-params*)]
         (with-retry-spans #(check-method* env class-name method))
         (when (and *routines* (not (:closure? method)))
-          (record-routine! env class-name method @*routine-locals*))))))
+          (record-routine! env class-name method @*routine-locals*))
+        (when (and *closures* (:closure? method))
+          (record-closure! env class-name method))))))
 
 (defn- lemma-call?
   "Whether a bare call of NAME with ARITY arguments, here, calls a lemma."
@@ -9638,7 +9722,8 @@
                              #{})]
     (when *effects*
       (swap! (:notes *effects*) update *current-routine* #(or % {})))
-    (binding [*routine-locals* (if *routines* (atom {}) *routine-locals*)]
+    (binding [*routine-locals* (if *routines* (atom {}) *routine-locals*)
+              *type-params* (if *routines* (class-type-params env class-name) *type-params*)]
       (with-retry-spans #(check-constructor* env class-name constructor))
       (when *routines*
         (record-routine! env class-name (assoc constructor :constructor? true) @*routine-locals*)))))
@@ -12330,7 +12415,7 @@
        (reset! (:ambiguous-classes env) ambiguous-classes)
        (reset! (:ambiguous-functions env) ambiguous-functions)
        (when *prove-classes*
-         (reset! *prove-classes* {:names (prove-class-names classes ambiguous-classes)
+         (reset! *prove-classes* {:names (prove-class-names classes ambiguous-classes true)
                                   :all (prove-class-names classes #{} true)}))
        (try
          (try
@@ -12619,7 +12704,9 @@
 (defn- prove-class-names
   "The names of the classes of CLASS-DEFS, a program's, whose objects
    nex.prove follows: each but a generic one, one whose name is ambiguous
-   (in AMBIGUOUS), and a free function's; with ALL?, generic ones too."
+   (in AMBIGUOUS), and a free function's; with ALL?, generic ones too. A
+   generic class's objects are followed in its own routines, as `this`:
+   elsewhere, as Box[Integer], prove-kind follows none."
   ([class-defs ambiguous] (prove-class-names class-defs ambiguous false))
   ([class-defs ambiguous all?]
   (set (for [cd class-defs
@@ -12644,9 +12731,12 @@
               :when cd]
           [n {:followed? (contains? names n)
               :parents (vec (keep :parent (:parents cd)))
-              :fields (into {} (for [m (feature-members cd)
-                                     :when (and (= :field (:type m)) (not (:constant? m)))]
-                                 [(:name m) (when (:field-type m) (prove-kind env (:field-type m)))]))
+              ;; a field of a type parameter's, [:tparam name] (prove-kind),
+              ;; which nex.prove follows only in the class's own routines
+              :fields (binding [*type-params* (set (keep :name (:generic-params cd)))]
+                        (into {} (for [m (feature-members cd)
+                                       :when (and (= :field (:type m)) (not (:constant? m)))]
+                                   [(:name m) (when (:field-type m) (prove-kind env (:field-type m)))])))
               :constants (into {} (for [m (feature-members cd)
                                         :when (and (= :field (:type m)) (:constant? m))]
                                     [(:name m) (:value m)]))
@@ -12806,6 +12896,7 @@
                                   (java.util.HashMap.))
              *call-sites* (when (:call-sites? opts) (atom []))
              *routines* (when (:call-sites? opts) (atom []))
+             *closures* (when (:call-sites? opts) (atom []))
              *int-ops* (when (:call-sites? opts) (java.util.IdentityHashMap.))
              *prove-classes* (when (:call-sites? opts) (atom nil))
              *purity* (when (:call-sites? opts) (atom {}))
@@ -12839,6 +12930,9 @@
                                                       :outside #{"calls a comparator a Min_Heap was made with"}}
                                                      {}))
                                      :spawn? @(:spawn? *effects*)
+                                     ;; the `fn` literals, each as a routine
+                                     :closures (let [table (or (:table @*prove-classes*) {})]
+                                                 (mapv #(assoc % :classes table :int-ops *int-ops*) @*closures*))
                                      ;; what each call and `create` node may do,
                                      ;; by identity (record-call-effect!)
                                      :described (:described *effects*)}))))))

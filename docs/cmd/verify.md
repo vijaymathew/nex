@@ -402,9 +402,10 @@ is: `get` of a key a literal lacks is reported failed.
 
 ### Objects
 
-An object of one of the program's own classes is followed, unless the class
-is generic: a method of such a class is proved, and so is a routine that
-takes, returns or makes such objects. `?Account`, an object or `nil`, is
+An object of one of the program's own classes is followed, and so is a
+routine that takes, returns or makes such objects. An object of a generic
+class is followed only in the class's own routines (see [Generic routines
+and classes](#generic-routines-and-classes)). `?Account`, an object or `nil`, is
 followed too. Each field that holds an `Integer`, a `Boolean`, a `String`,
 a `Char`, an array of one of these or another object is known as it is
 assigned and read, of `this` and of any other object; so is `old` of one.
@@ -472,8 +473,9 @@ function other_kept(a, b: Account): Boolean
 
 Without `apart`, `a` and `b` may be one object, and `b_kept` is unknown.
 A field of an object held in a field, or in a parameter the routine
-assigns, may be any object's. A call of a function value, a call-back, or
-a call `nex verify` cannot see into may change anything, and so may a
+assigns, may be any object's. A call-back, or a call `nex verify` cannot
+see into, may change anything; a call of a function value, what any `fn` or
+function of its type may (see [Function values](#function-values)), and so may a
 call on a collection when its elements' `equals`, `hash` or `compare` may
 change something. Output, and the commands of a `Map` or a `Set`, change
 nothing `nex verify` follows. A statement `nex verify` does not follow
@@ -482,6 +484,87 @@ forgets the field it assigns, of every object.
 A loop forgets what its body may change, of any object, unless its
 invariant says what it holds. A `fn` that assigns a field changes it when
 it is called, so a call given one may change anything.
+
+### Generic routines and classes
+
+A generic function, and each routine of a generic class, is proved once, for
+every type its type parameters may be. A value of a type parameter `T` is one
+nothing is known of, and an `Array[T]` is followed as an `Array[Integer]` is.
+
+```nex
+function index_of[T](xs: Array[T], x: T): Integer
+  do
+    result := -1
+    across 0 |..| xs.length - 1 as i
+    invariant
+      range: -1 <= result and result < xs.length
+    do
+      if result = -1 and xs.get(i) = x then
+        result := i
+      end
+    end
+  ensure
+    in_range: -1 <= result and result < xs.length
+  end
+```
+
+Every obligation of `index_of` is proved. Nothing is known of `=` on `T`,
+not even that `x = x`: `T` may be `Real`, and a `NaN` is not equal to
+itself. So a postcondition `result = xs.get(0)` after `result := xs.get(0)`
+is unknown in a generic routine; `==` on `T` is not followed either.
+
+A call of a generic function is judged by its contract with `T` the type its
+arguments give: after `first := first_or(xs, n)` with `xs` an
+`Array[Integer]`, its postcondition `result = xs.get(0)` is about
+`Integer`s, and `=` is equality. A generic function is never followed into
+its body, used as a definition, or run to confirm what Z3 finds.
+
+A generic class's fields of a type parameter are followed in the class's own
+routines. Elsewhere, including in a subclass that gives the parameter a type
+(`class Int_Box inherit Box[Integer]`), they are not, and neither is an
+object of a generic type, such as a parameter `b: Box[Integer]`.
+
+### Function values
+
+A parameter, local, result or field of a function type is followed: a
+routine that takes or returns a function is proved. Nothing is known of a
+function value, but what a call of it may change: what any `fn` literal or
+free function of the program of its type may change, since it may be any of
+them. A program is checked whole, so they are all known.
+
+```nex
+function map_into(xs: Array[Integer], f: Function(Integer): Integer): Array[Integer]
+  do
+    result := []
+    from
+      let i := 0
+    invariant
+      grown: result.length = i and 0 <= i and i <= xs.length
+    variant
+      xs.length - i
+    until
+      i >= xs.length
+    do
+      result.add(f(xs.get(i)))
+      i := i + 1
+    end
+  ensure
+    same: result.length = xs.length
+  end
+```
+
+Every obligation of `map_into` is proved where no `fn` or function that
+takes an `Integer` changes an array: `xs` and `result` are then as the loop
+left them after each call of `f`. Where one does, such as a `fn` that adds
+to an array it was written with, the invariant is unknown after each pass.
+A `fn` written in a routine of a class may change the fields of its object;
+a call of a function value may then change that field of any object.
+
+Of what a call of a function value returns nothing is known, and its
+precondition is not checked: it is the `fn`'s, which is not known. In a
+lemma or ghost code a call of one is an obligation nothing shows, since it
+may not return. A built-in feature that calls a function it is given, such
+as an array's `map`, may change anything.
 
 ### Constructors and class invariants
 
