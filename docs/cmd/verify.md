@@ -520,9 +520,27 @@ arguments give: after `first := first_or(xs, n)` with `xs` an
 its body, used as a definition, or run to confirm what Z3 finds.
 
 A generic class's fields of a type parameter are followed in the class's own
-routines. Elsewhere, including in a subclass that gives the parameter a type
-(`class Int_Box inherit Box[Integer]`), they are not, and neither is an
-object of a generic type, such as a parameter `b: Box[Integer]`.
+routines, as values of `T`. An object of a generic type given type
+arguments, such as a parameter `b: Box[Integer]` or `create
+Box[Integer].make(5)`, is followed too, and so is a subclass that gives the
+parameter a type (`class Int_Box inherit Box[Integer]`): there `value` is an
+`Integer`, and a call such as `b.put(7)` is judged by `put`'s contract with
+`T` an `Integer`.
+
+```nex
+function put_then_read(b: Box[Integer]): Integer
+  do
+    b.put(7)
+    result := b.value * 2
+  ensure
+    fourteen: result = 14
+  end
+```
+
+If `put` ensures `value = v`, every obligation of `put_then_read` is proved,
+although `put`'s own postcondition is unknown in `Box`, where `=` is on `T`.
+`Box[T]` written in `Box`'s own code, or with a generic routine's type
+parameters of the same names, is the class itself.
 
 ### Function values
 

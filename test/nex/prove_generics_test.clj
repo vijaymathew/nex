@@ -240,7 +240,7 @@ end
 " path)]
       (testing "the class's own routines, for every type"
         (is (all-proved? (get found ["Box" "put"])) (results (get found ["Box" "put"]))))
-      (testing "the field is the subclass's Integer, which a proof of Box's does not follow"
+      (testing "in the subclass the field is an Integer, of any value"
         (is (some #{[:overflow :unknown]} (results (get found ["Int_Box" "doubled"])))
             (results (get found ["Int_Box" "doubled"])))))))
 
