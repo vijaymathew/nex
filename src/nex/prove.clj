@@ -430,6 +430,22 @@
 (defn- field-heap-name? [name]
   (str/starts-with? name "#field:"))
 
+(defn- field-key
+  "[class field] of the heap variable NAME of a field: the class with no
+   type arguments, so that `Box[Integer].value` and `Box.value` are one
+   field seen two ways, which what changes one changes."
+  [name]
+  (let [s (subs name 7)
+        i (str/last-index-of s ".")]
+    [(first (str/split (subs s 0 i) #"\[" 2)) (subs s (inc i))]))
+
+(defn- views
+  "The heap variables, of HEAP-NAMES, of the field whose heap variable is
+   HN: each view of it (field-key)."
+  [heap-names hn]
+  (let [k (field-key hn)]
+    (filter #(and (field-heap-name? %) (= k (field-key %))) heap-names)))
+
 (defn field-name
   "The field whose heap variable is NAME, as `C.f`: nil when NAME is no
    field's."
@@ -582,6 +598,13 @@
 
 (declare class-chain)
 
+(defn- node-kind
+  "The kind of what the `create` NODE makes, as the type checker found it:
+   of a generic class, which instance (nex.typechecker/*node-kinds*)."
+  [ctx node]
+  (when-let [^java.util.IdentityHashMap m (:node-kinds (:routine ctx))]
+    (.get m node)))
+
 (defn- new-object!
   "A new object of class C: not nil, and none of those that exist. Each
    field followed is a value nothing is known of yet, whatever was known of
@@ -638,11 +661,59 @@
     (known-object! ctx k t)
     {:sort k :term t}))
 
+(declare views)
+
 (defn- write-field!
-  "The object R's field whose heap variable is N now holds V."
+  "The object R's field whose heap variable is N now holds V. Every other
+   view of the field (views), as of another instance of its generic class,
+   is unknown at R: it is the same field."
   [ctx n r v]
   (when-not (:chaotic ctx)
-    (swap! (:heap ctx) update n #(str "(store " % " " r " " v ")"))))
+    (swap! (:heap ctx) update n #(str "(store " % " " r " " v ")"))
+    (doseq [hn (views (keys @(:heap ctx)) n) :when (not= hn n)]
+      (let [w (:term (fresh! ctx (get *field-kinds* hn) {:changed n :name hn :one? true}))]
+        (swap! (:heap ctx) update hn #(str "(store " % " " r " " w ")"))))))
+
+(defn- base-of
+  "The class C is an instance of, `Box` of `Box[Integer]`; C itself when it
+   is none."
+  [ctx c]
+  (or (get-in (:classes ctx) [c :instance-of]) c))
+
+(declare substitute)
+
+(defn- as-instance
+  "[class routine]: ROUTINE, of a class, as an object of class C has it.
+   Where C is, or inherits from, an instance of the generic class whose
+   code ROUTINE is, such as `Box[Integer]`, that instance, and ROUTINE with
+   the class's type parameters replaced by the instance's type arguments:
+   its contract is read of those. Else ROUTINE's own class, and ROUTINE."
+  [ctx c routine]
+  (let [d (:class routine)
+        inst (when (and d c)
+               (some #(when (and (not= % d) (= d (base-of ctx %))) %) (class-chain ctx c)))]
+    (if-not inst
+      [d routine]
+      (let [b (get-in (:classes ctx) [inst :bindings])
+            sub (partial substitute b)]
+        [inst (-> routine
+                  (update :params (fn [ps] (mapv #(update % :kind sub) ps)))
+                  (update :result #(when % (sub %)))
+                  (update :locals #(when % (into {} (for [[n k] %] [n (sub k)])))))]))))
+
+(defn- below?
+  "Whether an object of class D may be one of class C: C is D or a class D
+   inherits from. Of an instance C of a generic class B, also a class below
+   B that names no instance of it: a generic class, such as `Sub[T]`
+   inheriting from `B[T]`, which an object of C may be an instance of."
+  [ctx c d]
+  (let [chain (class-chain ctx d)
+        b (base-of ctx c)]
+    (boolean
+     (or (some #{c} chain)
+         ;; (B itself is not one: its instance C stands for it)
+         (and (not= b c) (not= b d) (some #{b} chain)
+              (not (some #(and (not= % b) (= b (base-of ctx %))) chain)))))))
 
 (defn- class-routine
   "The routine named M that an object of class C has, from the nearest
@@ -655,10 +726,11 @@
   "Whether a class of the program that inherits from C redeclares its
    query M as a field, whose reads check no postcondition."
   [ctx c m]
-  (some (fn [[d info]]
-          (and (not= d c) (contains? (:fields info) m)
-               (some #{c} (class-chain ctx d))))
-        (:classes ctx)))
+  (let [c (base-of ctx c)]
+    (some (fn [[d info]]
+            (and (not= d c) (contains? (:fields info) m)
+                 (some #{c} (class-chain ctx d))))
+          (:classes ctx))))
 
 (defn- own-routine?
   "Whether an object of class C has a routine named M, deferred or not."
@@ -669,10 +741,12 @@
   "Whether a class of the program other than C, that inherits from it,
    redefines its routine M."
   [ctx c m]
-  (some (fn [[d info]]
-          (and (not= d c) (contains? (:routines info) m)
-               (some #{c} (class-chain ctx d))))
-        (:classes ctx)))
+  ;; of an instance, its class's: what is below it is below its class
+  (let [c (base-of ctx c)]
+    (some (fn [[d info]]
+            (and (not= d c) (contains? (:routines info) m)
+                 (some #{c} (class-chain ctx d))))
+          (:classes ctx))))
 
 ;; ---------------------------------------------------------------------------
 ;; What a routine may change (docs/proposals/static-contracts.md, step 11.3)
@@ -787,7 +861,7 @@
   [ctx c m]
   (vec (distinct
         (mapcat (fn [[d info]]
-                  (when (and (some #{c} (class-chain ctx d)) (not (:deferred? info)))
+                  (when (and (below? ctx c d) (not (:deferred? info)))
                     (let [rs (keep #(get-in (:routines ctx) [:method % m]) (class-chain ctx d))]
                       (if (seq rs) rs [{:kind :method :class d :name m :missing true}]))))
                 (:classes ctx)))))
@@ -926,8 +1000,8 @@
       (if (= :arrays e)
         (doseq [n (keys @(:heap ctx)) :when (not (field-heap-name? n))]
           (swap! (:heap ctx) assoc n (:term (fresh! ctx (heap-sort n) {:changed node :name n}))))
-        (let [[_ hn at] e]
-          (when (contains? @(:heap ctx) hn)
+        (doseq [:let [[_ hn0 at] e]
+                hn (views (keys @(:heap ctx)) hn0)]
             (let [k (get *field-kinds* hn)
                   r (cond
                       (= :this at) recv
@@ -938,7 +1012,7 @@
                   (doseq [f (value-facts k v)] (assume! ctx "true" f))
                   (known-object! ctx k v)
                   (swap! (:heap ctx) update hn #(str "(store " % " " r " " v ")")))
-                (swap! (:heap ctx) assoc hn (:term (fresh! ctx (heap-sort hn) {:changed node :name hn})))))))))))
+                (swap! (:heap ctx) assoc hn (:term (fresh! ctx (heap-sort hn) {:changed node :name hn}))))))))))
 
 (defn- call-summary
   "What the call or `create` NODE of one of ROUTINES (those that may run
@@ -987,15 +1061,23 @@
    class it inherits from, each with the :class that declares it. What an
    object of class C, or of any class below it, holds where it is checked."
   [ctx c]
-  (vec (distinct (for [d (class-chain ctx c)
-                       cl (get-in (:classes ctx) [d :invariant])]
-                   (assoc cl :class d)))))
+  (let [chain (class-chain ctx c)
+        ;; a generic class an instance of which is in the chain is read as
+        ;; that instance, whose fields are of its type arguments' kinds
+        shadowed? (fn [d] (some #(and (not= % d) (= d (base-of ctx %))) chain))]
+    (vec (distinct (for [d chain
+                         :when (not (shadowed? d))
+                         cl (get-in (:classes ctx) [d :invariant])]
+                     (assoc cl :class d))))))
 
 (defn- invariant-below
   "The clauses Nex may check on an object of class C: of C's invariant, and
    of the invariant of every class below it, which the object may be of."
   [ctx c]
-  (vec (distinct (mapcat (fn [[d _]] (when (some #{c} (class-chain ctx d)) (invariant-of ctx d)))
+  ;; not of another instance of a generic class, whose clauses are its
+  ;; class's, which is below C too
+  (vec (distinct (mapcat (fn [[d info]] (when (and (below? ctx c d) (or (= c d) (not (:instance-of info))))
+                                          (invariant-of ctx d)))
                          (:classes ctx)))))
 
 (defn- parent-routine
@@ -1620,9 +1702,10 @@
    one."
   ([ctx node c this m args guard] (method-call ctx node c this m args guard :check false))
   ([ctx node c this m args guard mode qualified?]
-  (let [routine (when-not (redeclared-as-field? ctx c m) (class-routine ctx :method c m))
-        ;; the class that declares it, whose code it is
-        on {:this this :class (or (:class routine) c)
+  (let [[rc routine] (as-instance ctx c (when-not (redeclared-as-field? ctx c m) (class-routine ctx :method c m)))
+        ;; the class that declares it, whose code it is: of an instance of
+        ;; a generic class, that instance
+        on {:this this :class (or rc c)
             :require? (and (:require-holds? routine) (not (redefined? ctx c m)))
             ;; what may run in its place
             :versions (versions ctx c m)}
@@ -2257,11 +2340,13 @@
         (and (this-of st) (parent-routine ctx (:class ctx) node))
         ;; `super.m(...)` or `Parent.m(...)`: that routine itself, on `this`,
         ;; unqualified
-        (let [[p r] (parent-routine ctx (:class ctx) node)
+        (let [[p0 r0] (parent-routine ctx (:class ctx) node)
+              ;; of a generic parent given type arguments: as that instance
+              [p r] (let [[ip ir] (as-instance ctx (:class ctx) r0)] (if (= ip (:class r0)) [p0 r0] [ip ir]))
               as (mapv #(expression ctx st % guard mode) (:args node))]
           (apply with-opaque
                  (finish-call ctx node r as guard {:this (:term (this-of st)) :class p :parent? true
-                                                   :require? (boolean (:require-holds? r)) :versions [r]})
+                                                   :require? (boolean (:require-holds? r)) :versions [r0]})
                  as))
         ;; one not found may change anything of `this`, which the type
         ;; checker does not count for a constructor
@@ -2526,15 +2611,21 @@
                       (apply with-opaque
                              (allocate! ctx k (:term n) (str "((as const (Array Int " (sort-name k) ")) " (:term v) ")"))
                              as))
-                  (if-let [c (and (get-in (:classes ctx) [(:class-name node) :followed?]) (:class-name node))]
+                  (if-let [c (let [made (ref-class (node-kind ctx node))]
+                               (cond
+                                 ;; of a generic class: which instance
+                                 (seq (get-in (:classes ctx) [(:class-name node) :type-params]))
+                                 (when (get-in (:classes ctx) [made :followed?]) made)
+                                 (get-in (:classes ctx) [(:class-name node) :followed?]) (:class-name node)))]
                     ;; a new object, as its constructor's contract says
-                    (let [routine (constructor-of ctx c (:constructor node))
+                    (let [routine0 (constructor-of ctx c (:constructor node))
+                          [rc routine] (as-instance ctx c routine0)
                           o (new-object! ctx c)
-                          forget #(forget! ctx node (call-summary ctx node (when routine [routine]))
+                          forget #(forget! ctx node (call-summary ctx node (when routine0 [routine0]))
                                            (:term o) (vec as))]
                       (if (fits? routine as)
                         (call-contract ctx node routine as nil guard forget
-                                       {:this (:term o) :class (or (:class routine) c) :require? true})
+                                       {:this (:term o) :class (or rc c) :require? true})
                         (forget))
                       ;; Nex checks its invariant once it is made: of exactly C
                       (when-not (:validating ctx)
@@ -2700,7 +2791,7 @@
       true (into (sort (filter #(and (field-heap-name? %)
                                      (contains? fields (subs % (inc (str/last-index-of % ".")))))
                                heap)))
-      true (into (sort (filter (set (keep #(when (vector? %) (second %)) summary)) heap)))
+      true (into (sort (distinct (mapcat #(views heap %) (keep #(when (vector? %) (second %)) summary)))))
       arrays? (into (sort (remove field-heap-name? heap)))
       (contains? summary :all) (into (sort heap))
       true (-> distinct vec))))
@@ -3502,7 +3593,11 @@
       (when (and this-class (or constructor? obliged-at-end?))
         (let [m (:name routine)
               runs-it? (fn [d info]
+                         ;; not an instance of a generic class: its routines
+                         ;; and invariant are its class's, which this is or
+                         ;; is below
                          (and (some #{this-class} (class-chain ctx d)) (not (:deferred? info))
+                              (not (:instance-of info))
                               (or (= d this-class)
                                   (if constructor?
                                     (= (routine-key (constructor-of ctx d m)) (routine-key routine))

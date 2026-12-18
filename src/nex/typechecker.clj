@@ -76,6 +76,21 @@
    (prove-kind); TABLE, what it needs to know of each (prove-class-table)."
   nil)
 
+(def ^:dynamic *instances*
+  "While *routines* is on, an atom {name {:base b :bindings {param kind}}}
+   of the instances of generic classes the program's types name, such as
+   `Box[Integer]`, whose type arguments are all of kinds nex.prove follows
+   (prove-kind): it follows an object of one as of a class of its own,
+   whose fields of a type parameter's are of those kinds
+   (docs/proposals/static-contracts.md, Generic routines and classes)."
+  nil)
+
+(def ^:dynamic *node-kinds*
+  "While *routines* is on, an IdentityHashMap from each `create` of a
+   program's class to the kind of what it makes (prove-kind): of which
+   instance, where the class is generic."
+  nil)
+
 (def ^:dynamic *closures*
   "While *routines* is on, an atom of the `fn` literals of the program, each
    recorded as record-routine! records a routine, with :kind :closure and
@@ -3718,6 +3733,51 @@
       "String" :str
       nil)))
 
+(declare prove-kind)
+
+(defn- substitute-kind
+  "The kind K with each type parameter of BINDINGS ({name kind}) replaced by
+   its kind; nil when K is nil."
+  [bindings k]
+  (when (some? k)
+    (clojure.walk/postwalk #(if (and (vector? %) (= :tparam (first %)))
+                              (get bindings (second %) %)
+                              %)
+                           k)))
+
+(defn- kind-display
+  "The kind K as a Nex type, for the name of an instance: `Integer`,
+   `Array[String]`, `Box[Integer]`, `?Account`, a type parameter's name."
+  [k]
+  (cond
+    (keyword? k) ({:int "Integer" :bool "Boolean" :str "String" :char "Char"} k (name k))
+    (= :array (first k)) (str "Array[" (kind-display (second k)) "]")
+    (= :ref (first k)) (str (when (= 3 (count k)) "?") (second k))
+    (= :tparam (first k)) (second k)
+    (= :map (first k)) (str "Map[" (kind-display (second k)) ", " (kind-display (nth k 2)) "]")
+    (= :set (first k)) (str "Set[" (kind-display (second k)) "]")
+    :else (pr-str k)))
+
+(defn- instance-kind
+  "The kind of an object of BASE, a generic class of the program, with the
+   type arguments ARGS (types): [:ref name], `Box[Integer]` its name, noted
+   in *instances*; nil when an argument is of a kind not followed, or its
+   number is not the class's."
+  [env base args]
+  (when *instances*
+    (let [cd (env-lookup-class env base)
+          params (mapv :name (:generic-params cd))
+          ks (mapv #(prove-kind env %) args)]
+      (when (and (seq params) (= (count params) (count ks)) (every? some? ks))
+        (if (= ks (mapv (fn [p] [:tparam p]) params))
+          ;; `Box[T]` in Box's own code, or of a generic routine's type
+          ;; parameters of the same names: the class itself, whose fields of
+          ;; a type parameter's are followed only in its own routines
+          [:ref base]
+        (let [n (str base "[" (str/join ", " (map kind-display ks)) "]")]
+          (swap! *instances* assoc n {:base base :bindings (zipmap params ks)})
+          [:ref n]))))))
+
 (defn- prove-kind
   "The kind of value nex.prove follows a value of type T as: type-kind's,
    :char for a Char, [:array k] for an Array (not detachable) of a type of
@@ -3744,6 +3804,10 @@
             (and (string? e) (contains? names e)) [:ref e]
             (and (map? e) (contains? names (:base-type e)) (empty? (:type-args e)))
             (if (:detachable e) [:ref (:base-type e) :nil] [:ref (:base-type e)])
+            ;; an instance of a generic class, `Box[Integer]`
+            (and (map? e) (contains? names (:base-type e)) (seq (:type-args e)))
+            (when-let [[_ n] (instance-kind env (:base-type e) (:type-args e))]
+              (if (:detachable e) [:ref n :nil] [:ref n]))
             ;; an array literal's type has :type-params
             (and (map? e) (= "Array" (:base-type e)) (not (:detachable e))
                  (= 1 (count (or (:type-args e) (:type-params e)))))
@@ -6962,7 +7026,11 @@
     (note-impure! (str "creates a " class-name)))
   (if-let [handler (get check-create-builtin-dispatch class-name)]
     (handler env expr)
-    (check-create-user-class env expr)))
+    (let [t (check-create-user-class env expr)]
+      (when *node-kinds*
+        (when-let [k (try (prove-kind env t) (catch Exception _ nil))]
+          (.put ^java.util.IdentityHashMap *node-kinds* expr k)))
+      t)))
 
 (defn check-array-literal
   "Check the type of an array literal"
@@ -12725,12 +12793,37 @@
    names of the routines it declares or redefines, and its own invariant's
    clauses ({:label :condition})."
   [env {:keys [names all]}]
-  (into {}
+  (let [parent-names (fn [cd bindings]
+                       ;; a generic parent's instance, given type arguments
+                       (vec (for [{:keys [parent generic-args]} (:parents cd)
+                                  :when parent]
+                              (or (when (seq generic-args)
+                                    (binding [*type-params* (set (keys bindings))]
+                                      (let [ks (mapv #(substitute-kind bindings (prove-kind env %)) generic-args)]
+                                        ;; of the class's own type parameters: itself
+                                        (when (and (every? some? ks)
+                                                   (not-any? #(and (vector? %) (= :tparam (first %)))
+                                                             (mapcat (fn [k] (tree-seq vector? seq k)) ks)))
+                                          (let [n (str parent "[" (str/join ", " (map kind-display ks)) "]")]
+                                            (swap! *instances* assoc n
+                                                   {:base parent
+                                                    :bindings (zipmap (map :name (:generic-params (env-lookup-class env parent))) ks)})
+                                            n)))))
+                                  parent))))
+        base-table
+        (into {}
         (for [n all
               :let [cd (env-lookup-class env n)]
               :when cd]
           [n {:followed? (contains? names n)
-              :parents (vec (keep :parent (:parents cd)))
+              :type-params (mapv :name (:generic-params cd))
+              ;; a generic parent given type arguments, as that instance,
+              ;; `Int_Box inherit Box[Integer]`; of the class's own type
+              ;; parameters, as itself: its fields of a type parameter's
+              ;; are followed only in its own routines
+              :parents (if *instances*
+                         (parent-names cd {})
+                         (vec (keep :parent (:parents cd))))
               ;; a field of a type parameter's, [:tparam name] (prove-kind),
               ;; which nex.prove follows only in the class's own routines
               :fields (binding [*type-params* (set (keep :name (:generic-params cd)))]
@@ -12744,7 +12837,38 @@
                                    :when (= :method (:type m))]
                                (:name m)))
               :deferred? (boolean (:deferred? cd))
-              :invariant (vec (filter :condition (:invariant cd)))}])))
+              :invariant (vec (filter :condition (:invariant cd)))}]))]
+    (if-not *instances*
+      base-table
+      ;; each instance, as a class of its own: its fields of a type
+      ;; parameter's, of the kinds its type arguments give; the instances of
+      ;; its generic parents, then its class, as its parents. Its other
+      ;; fields and its routines are its class's.
+      (loop [table base-table done #{}]
+        (let [todo (remove #(contains? done (key %)) @*instances*)]
+          (if (empty? todo)
+            table
+            (recur
+             (into table
+                   (for [[n {:keys [base bindings]}] todo
+                         :let [cd (env-lookup-class env base)
+                               info (get base-table base)]
+                         ;; of a class not in the table: not followed
+                         :when (and cd info)]
+                     [n {:followed? (:followed? info)
+                         :instance-of base
+                         :bindings bindings
+                         :parents (conj (vec (remove #(= % base) (parent-names cd bindings))) base)
+                         :fields (into {} (for [[f k] (:fields info)
+                                                :when (and (vector? k)
+                                                           (some #(and (vector? %) (= :tparam (first %)))
+                                                                 (tree-seq vector? seq k)))]
+                                            [f (substitute-kind bindings k)]))
+                         :constants {}
+                         :routines #{}
+                         :deferred? (:deferred? info)
+                         :invariant (:invariant info)}]))
+             (into done (map key todo)))))))))
 
 (defn- extension-type-error
   "The TypeError for E, an extension nex.extend rejected."
@@ -12897,6 +13021,8 @@
              *call-sites* (when (:call-sites? opts) (atom []))
              *routines* (when (:call-sites? opts) (atom []))
              *closures* (when (:call-sites? opts) (atom []))
+             *instances* (when (:call-sites? opts) (atom {}))
+             *node-kinds* (when (:call-sites? opts) (java.util.IdentityHashMap.))
              *int-ops* (when (:call-sites? opts) (java.util.IdentityHashMap.))
              *prove-classes* (when (:call-sites? opts) (atom nil))
              *purity* (when (:call-sites? opts) (atom {}))
@@ -12921,7 +13047,7 @@
        *call-sites* (assoc :call-sites @*call-sites* :purity @*purity*
                            ;; each with the program's classes, which nex.prove needs
                            :routines (let [table (or (:table @*prove-classes*) {})]
-                                       (mapv #(assoc % :classes table :int-ops *int-ops*) @*routines*))
+                                       (mapv #(assoc % :classes table :int-ops *int-ops* :node-kinds *node-kinds*) @*routines*))
                            :classes (:table @*prove-classes*)
                            :effects {:log @(:log *effects*)
                                      :notes (assoc @(:notes *effects*) [:heap-comparators]
@@ -12932,7 +13058,7 @@
                                      :spawn? @(:spawn? *effects*)
                                      ;; the `fn` literals, each as a routine
                                      :closures (let [table (or (:table @*prove-classes*) {})]
-                                                 (mapv #(assoc % :classes table :int-ops *int-ops*) @*closures*))
+                                                 (mapv #(assoc % :classes table :int-ops *int-ops* :node-kinds *node-kinds*) @*closures*))
                                      ;; what each call and `create` node may do,
                                      ;; by identity (record-call-effect!)
                                      :described (:described *effects*)}))))))
