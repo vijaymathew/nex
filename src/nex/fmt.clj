@@ -707,6 +707,11 @@
                          (and pending? (not (some #{"do"} words)))
                          (boolean
                           (or (and (= "function" w0) (not (some #{"do"} words)))
+                              ;; `lemma name(` (a soft keyword) begins a
+                              ;; lemma's header, as `function` does
+                              (and (= "lemma" w0) (> (count toks) 2)
+                                   (= :word (:kind (second toks))) (= "(" (:text (nth toks 2)))
+                                   (not (some #{"do"} words)))
                               ;; a member, maybe after its section's word
                               ;; (`create make(x: Integer)`)
                               (and (= :class (:kind (last (remove #(= :bracket (:kind %)) stack))))

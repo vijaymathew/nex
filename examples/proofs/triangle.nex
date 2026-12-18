@@ -1,0 +1,51 @@
+-- The sum 1 + 2 + ... + n by its closed form, n * (n + 1) / 2. Z3 cannot
+-- see that it is the sum: that holds for every n, and Z3 unfolds sum_to
+-- only a few steps. The lemma sum_formula states it and proves it by
+-- induction: its body calls itself for n - 1, which gives the fact for
+-- n - 1, and one unfolding of sum_to then gives it for n. triangle calls
+-- the lemma, and its postcondition follows.
+--
+-- A run never runs a lemma: the call in triangle does nothing.
+--
+--   nex verify examples/proofs/triangle.nex --all
+
+function sum_to(n: Integer): Integer
+require
+  in_range: 0 <= n and n <= 1000000
+variant
+  n
+do
+  if n = 0 then
+    result := 0
+  else
+    result := n + sum_to(n - 1)
+  end
+ensure
+  bounded: 0 <= result and result <= n * 1000000
+end
+
+lemma sum_formula(n: Integer)
+require
+  in_range: 0 <= n and n <= 1000000
+variant
+  n
+do
+  if n > 0 then
+    sum_formula(n - 1)
+  end
+ensure
+  closed_form: 2 * sum_to(n) = n * (n + 1)
+end
+
+function triangle(n: Integer): Integer
+require
+  in_range: 0 <= n and n <= 1000000
+do
+  sum_formula(n)
+  result := n * (n + 1) / 2
+ensure
+  same: result = sum_to(n)
+end
+
+print(triangle(100))
+print(triangle(10))

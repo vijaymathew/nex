@@ -1417,6 +1417,46 @@ again from the variants in force where the `rescue` is. With
 [`nex verify`](../cmd/verify.md) proves that each call within a cycle makes
 the variant smaller.
 
+### Lemmas
+
+A *lemma* states a fact and proves it, for
+[`nex verify`](../cmd/verify.md#lemmas). It is declared at the top level
+like a function with no result, `lemma` in place of `function`, and is
+called as a statement:
+
+```nex
+lemma sum_formula(n: Integer)
+  require
+    in_range: 0 <= n and n <= 1000000
+  variant
+    n
+  do
+    if n > 0 then
+      sum_formula(n - 1)
+    end
+  ensure
+    closed_form: 2 * sum_to(n) = n * (n + 1)
+  end
+
+function triangle(n: Integer): Integer
+  require
+    in_range: 0 <= n and n <= 1000000
+  do
+    sum_formula(n)
+    result := n * (n + 1) / 2
+  end
+```
+
+Its `ensure` is what it states; its `require`, where that holds; and its
+body, the proof. A program never runs a lemma: a call of one evaluates its
+arguments and nothing else, so neither its body nor its contract is run
+or checked, and the call costs nothing. `nex verify` proves the lemma, and
+at each call checks its `require` and assumes its `ensure`.
+[`nex check`](../cmd/check.md) tests what it states.
+
+`lemma` is a keyword only at the start of a declaration, followed by a
+name and `(`: elsewhere it is an ordinary name, as in `let lemma := 3`.
+
 ### Contracts and inheritance
 
 An override inherits every ancestor's contract. Its own `require` is OR-ed with

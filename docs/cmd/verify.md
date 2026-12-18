@@ -907,7 +907,77 @@ ensure
 
 Z3 unfolds a definition only as far as the lengths it knows: that `add`
 leaves what `count_of(xs, n, v)` says the same for every `n` up to the old
-length takes induction, which lemmas will give.
+length takes induction, which a lemma gives.
+
+### Lemmas
+
+Z3 unfolds a definition a few steps, so it cannot see a fact that holds
+for every `n`, such as `2 * sum_to(n) = n * (n + 1)`. A *lemma* states such
+a fact and proves it. It is declared at the top level, like a function
+with no result, and called as a statement:
+
+```nex
+lemma sum_formula(n: Integer)
+require
+  in_range: 0 <= n and n <= 1000000
+variant
+  n
+do
+  if n > 0 then
+    sum_formula(n - 1)
+  end
+ensure
+  closed_form: 2 * sum_to(n) = n * (n + 1)
+end
+
+function triangle(n: Integer): Integer
+require
+  in_range: 0 <= n and n <= 1000000
+do
+  sum_formula(n)
+  result := n * (n + 1) / 2
+ensure
+  same: result = sum_to(n)
+end
+```
+
+The proof of `sum_formula` is by induction: its call of itself, for
+`n - 1`, gives the fact for `n - 1`, and one unfolding of `sum_to` gives
+it for `n`. `triangle` calls the lemma, and its postcondition follows
+(`examples/proofs/triangle.nex`). At a call of a lemma, its `require` is
+an obligation, and its `ensure` is assumed after the call, where the
+`require` holds.
+
+A run never runs a lemma: a call evaluates its arguments and nothing else,
+so it costs nothing and the program does what the proofs say it does. As
+what a lemma ensures is assumed but never checked, it is proved only when
+it also
+
+1. is pure and changes nothing;
+2. ends: when it calls itself, or is in a cycle of calls, each routine of
+   the cycle has a variant and each such call is proved, and each loop in
+   it has a variant;
+3. raises nothing: a `raise` in it must be unreachable, and each function
+   it calls must be one used as a definition, whose obligations are all
+   proved, not one judged by its contract only, which may raise;
+4. has every obligation in it proved;
+5. assumes no lemma that is not proved, but those of its own cycle, which
+   is induction.
+
+A routine that calls a lemma that is not proved says so, and why:
+
+```text
+  use_wrong, line 82
+    assumes the lemma `wrong`, which is not proved: not every obligation in it is proved
+```
+
+and the lemma itself, "is not proved as a lemma: ...". A function whose
+proof assumes a lemma that is not proved is not used as a definition.
+
+`lemma` is a keyword only at the start of a declaration, before a name and
+`(`: elsewhere it is an ordinary name. `nex check` calls lemmas as tests:
+there a lemma keeps its contract, so a call of it checks that what it
+states holds there, but still not its body.
 
 ### Running what Z3 finds
 

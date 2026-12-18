@@ -448,9 +448,11 @@
 
 (defn- runnable?
   "Whether the routine R can be run with values Z3 finds: a free function
-   whose parameters are values, not objects."
+   whose parameters are values, not objects. Not a lemma: a run never runs
+   one (nex.lemmas)."
   [r]
   (and (= :function (:kind r))
+       (not (:lemma? r))
        (not-any? #(and (vector? (:kind %)) (= :ref (first (:kind %)))) (:params r))))
 
 (defn- confirm-obligation
@@ -551,11 +553,47 @@
                     (if (seen m) (recur (vec more) seen) (recur (into (vec more) (get calls m)) (conj seen m)))
                     seen))])))
 
+(defn- lemma-failures
+  "{name reason}: each lemma of LEMMAS that is not proved, and why
+   (docs/proposals/static-contracts.md, Lemmas). What it ensures is assumed
+   where it is called, but a run never runs it: so it must end, raise
+   nothing and change nothing, as well as have every obligation proved;
+   and a lemma whose proof assumes one that is not proved is not proved
+   either, but within its own cycle of calls, which is induction. BY-KEY
+   gives each routine's proof, PURE? which functions are pure, REACHES the
+   free functions each reaches by its calls, and OWN-OF a routine's cycle
+   of calls."
+  [lemmas by-key pure? reaches own-of]
+  (let [own (into {} (for [r lemmas
+                           :let [p (get by-key (routine-key r))
+                                 n (:name r)
+                                 why (cond
+                                       (nil? p) "nex verify does not prove it"
+                                       (not (and pure? (pure? n))) "it is not pure"
+                                       (seq (:unfollowed p)) "nex verify does not follow all of its body"
+                                       (some #(not (:variant? %)) (:loops p)) "a loop in it has no variant"
+                                       (and (contains? (get reaches n) n) (not (:cycle r)))
+                                       "it calls itself, and has no variant"
+                                       (:changes? p) "it may change something"
+                                       (not-every? #(= :proved (:result %)) (:obligations p))
+                                       "not every obligation in it is proved")]
+                           :when why]
+                       [n why]))]
+    (loop [failing own]
+      (let [more (into {} (for [r lemmas
+                                :let [n (:name r)]
+                                :when (not (contains? failing n))
+                                :let [bad (first (sort (filter failing (remove (own-of r) (:lemmas-used (get by-key (routine-key r)))))))]
+                                :when bad]
+                            [n (str "it assumes the lemma `" bad "`, which is not proved")]))]
+        (if (seq more) (recur (merge failing more)) failing)))))
+
 (defn- not-a-definition
   "Why the function R, proved as PROOF, cannot be used as a definition,
    by the conditions nex.prove/definition-of does not check; nil when it
-   meets them. PURE? says which functions are pure."
-  [r proof pure?]
+   meets them. PURE? says which functions are pure; UNPROVED, which lemmas
+   are not proved (lemma-failures)."
+  [r proof pure? unproved]
   (cond
     (not (and (value-kinds (:result r))
               (every? #(or (value-kinds (:kind %)) (value-array? (:kind %))) (:params r))))
@@ -564,7 +602,10 @@
     (some #(and (map? %) (= :loop (:type %))) (tree-seq coll? seq (:body r))) "it has a loop"
     (not (prove/in-scope? r)) "nex verify does not prove it"
     (not-every? #(= :proved (:result %)) (:obligations proof)) "not every obligation in it is proved"
-    (seq (:unfollowed proof)) "nex verify does not follow all of its body"))
+    (seq (:unfollowed proof)) "nex verify does not follow all of its body"
+    (some unproved (:lemmas-used proof))
+    (str "it assumes the lemma `" (first (sort (filter unproved (:lemmas-used proof))))
+         "`, which is not proved")))
 
 (defn prove-routines
   "Each routine of ROUTINES (nex.typechecker/record-routine!) that
@@ -612,9 +653,11 @@
           pure? (:pure? opts)]
       (loop [proofs (prove-some routines {}) defs {} why {} pass 1]
         (let [by-key (into {} (map (fn [p] [(routine-key (:routine p)) p]) proofs))
+              lemmas (filter :lemma? (vals contracts))
+              unproved (lemma-failures lemmas by-key pure? reaches own-of)
               candidates (for [[n r] contracts :when (not (contains? defs n))] r)
               reasons (into {} (for [r candidates
-                                     :let [w (not-a-definition r (get by-key (routine-key r)) pure?)]
+                                     :let [w (not-a-definition r (get by-key (routine-key r)) pure? unproved)]
                                      :when w]
                                  [(:name r) w]))
               ;; a cycle of calls is used as definitions only as a whole
@@ -656,7 +699,15 @@
                                                 (:result (get contracts n))
                                                 (not (contains? (:defs-used p) n))
                                                 (get why n))]
-                                 [n (get why n)]))))))))))))
+                                 [n (get why n)]))
+                          ;; the lemmas it assumes that are not proved, and,
+                          ;; for a lemma, why it is not
+                          :lemma-notes
+                          (vec (for [n (sort (:lemmas-used p))
+                                     :when (and (not ((own-of (:routine p)) n)) (get unproved n))]
+                                 [n (get unproved n)]))
+                          :lemma-unproved (when (:lemma? (:routine p))
+                                            (get unproved (:name (:routine p))))))))))))))
 
 (defn- site-key [o] [(:line o) (:column o) (:callee o)])
 
@@ -883,6 +934,12 @@
       :index (str "`" text "` is within the " (if (= :array (:in o)) "array" "string")
                   (phase-text phase))
       :key (str "`" text "` gets a key the map holds" (phase-text phase))
+      (:lemma-require :callee-require)
+      (str "`" text "` meets the precondition of " (:called o) ", "
+           (when label (str label ": ")) (or (source (:clause o)) "..."))
+      :returns (str "`" text "` returns: a lemma must raise nothing")
+      :raises (str (if (= :raise (:type node)) "this `raise`" (str "`" text "`"))
+                   " is not reached: a lemma must raise nothing")
       text)))
 
 (defn- line-of [node] (or (:dbg/line node) 0))
@@ -1037,12 +1094,23 @@
                                      " as " (if (= 1 (count (:defs-used p))) "a definition" "definitions")))
                           true (into (for [[n reason] (:definition-notes p)]
                                        (str "judges calls of `" n "` by its contract only: " reason)))
+                          (:lemma-unproved p)
+                          (conj (str "is not proved as a lemma: " (:lemma-unproved p)))
+                          (seq (remove (set (map first (:lemma-notes p)))
+                                       (remove #{(:name routine)} (:lemmas-used p))))
+                          (conj (let [ls (sort (remove (set (map first (:lemma-notes p)))
+                                                       (remove #{(:name routine)} (:lemmas-used p))))]
+                                  (str "uses the " (if (= 1 (count ls)) "lemma " "lemmas ")
+                                       (str/join " and " (map #(str "`" % "`") ls)))))
+                          true (into (for [[n reason] (:lemma-notes p)]
+                                       (str "assumes the lemma `" n "`, which is not proved: " reason)))
                           true (into (for [[c clauses] (group-by first (:unchecked-clauses p))]
                                        (str "does not check `" c "`'s "
                                             (str/join " and " (map second clauses))
                                             " before its calls: nex verify does not follow a part of "
                                             (if (= 1 (count clauses)) "it" "them")))))]
-            :when (or (seq shown-os) (seq (:unfollowed p)) (seq (loop-notes p)) (seq (:unchecked-clauses p)))]
+            :when (or (seq shown-os) (seq (:unfollowed p)) (seq (loop-notes p)) (seq (:unchecked-clauses p))
+                      (:lemma-unproved p) (seq (:lemma-notes p)))]
       (println)
       (println (str "  " (:name routine)
                     (case (:kind routine)
@@ -1053,7 +1121,8 @@
       (doseq [o shown-os]
         (println (str "    line " (format "%-4d" (or (:line o) (:dbg/line (:node o)) 0)) " "
                       (when (= :failed (:result o)) "FAILED  ") (obligation-text o)))
-        (println (str "              " (or (obligation-reason o) "proved by Z3"))))
+        (println (str "              " (or (when (not= :proved (:result o)) (:because o))
+                                           (obligation-reason o) "proved by Z3"))))
       (doseq [u (:unfollowed p)]
         (println (str "    " (unfollowed-text u))))
       (doseq [n notes]

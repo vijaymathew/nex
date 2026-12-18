@@ -16,8 +16,9 @@ functions, and `across ... after` (but for `Set` and `Map` in proofs).
 Stage C, objects, is designed as step 11, and its five parts are done:
 conversions, objects read, what a routine may change, constructors and
 class invariants, and `Map` and `Set`. Stage D, help for hard proofs, is
-designed as step 12, and its first three parts, termination, quantifiers
-and functions as definitions, are done; generics and
+designed as step 12, and its first four parts, termination, quantifiers,
+functions as definitions and lemmas (`src/nex/lemmas.clj`), are done;
+generics and
 function values are designed as step 13, and `Real` as step 14.
 
 ## Summary
@@ -2327,6 +2328,39 @@ B](#what-is-still-unknown-after-stage-b).)
     4. **Lemmas.** Declarations, calls removed by both backends, their
        proofs, the report of proofs that assume a lemma not proved, and
        `nex check` running lemmas as tests ([Lemmas](#lemmas)).
+       *Done*, with three changes to the design:
+       - **A call is not removed: it evaluates its arguments and nothing
+         else.** Each backend is given the lemma with no body and no
+         contract. Removing the call with its arguments would break the
+         proofs that follow, which assume each argument was evaluated and
+         raised nothing.
+       - **`nex check` runs a lemma's contract, but not its body.** A
+         lemma's body is a proof, not a computation: run, the induction of
+         `sum_formula` over a million recurses a million deep. So `nex
+         check` gives each lemma its `require` and `ensure`, and calls it
+         as a test, which finds a false lemma; and every call of it in a
+         routine checks it too, which finds a call where its precondition
+         does not hold.
+       - **What "raises nothing" takes.** In a lemma's proof, a call
+         judged by a contract only may raise, so it is an obligation
+         nothing shows; a call of a function used as a definition obliges
+         its precondition and that it returns; a `raise` must be
+         unreachable; and a function's body is never followed in place of
+         its call, as no run shows it returns.
+       At a call, each `require` clause is an obligation, not assumed
+       after it, since no run checks it; the `ensure` is assumed where the
+       `require` holds, and nowhere when part of the `require` is not
+       followed; the recursion obligation is made as for any call; and the
+       call changes nothing. A lemma whose arguments are not followed is
+       judged by nothing. A lemma is proved when it is pure, changes
+       nothing, follows all of its body, has a variant on each loop and on
+       its cycle of calls, has every obligation proved, and assumes no
+       lemma not proved outside its own cycle, which is induction; that is
+       worked out as a fixpoint. A routine that assumes a lemma not proved
+       is reported, with why, and a function that does is not used as a
+       definition. Lemmas are never run to confirm what Z3 finds.
+       `examples/proofs/triangle.nex` proves `n * (n + 1) / 2` is
+       `sum_to(n)` through `sum_formula`, in full (17 obligations).
     5. **Ghost code.** `ghost let`, the type checker's rules that keep ghost
        values out of the program, and ghost statements removed by both
        backends ([Ghost code](#ghost-code)).

@@ -2,6 +2,7 @@
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
             [nex.parser :as parser]
+            [nex.lemmas :as lemmas]
             [nex.walker :as walker]
             [nex.types.runtime :as rt]
             [nex.types.concurrency :as conc]
@@ -494,8 +495,15 @@
         (register-class ctx class-def))
       ctx)))
 
+(declare register-class*)
+
 (defn register-class
-  "Register a class definition in the context."
+  "Register a class definition in the context: a lemma's generated class
+   with its method emptied, since a run never runs a lemma (nex.lemmas)."
+  [ctx class-def]
+  (register-class* ctx (lemmas/runnable-class class-def)))
+
+(defn- register-class*
   [ctx class-def]
   (letfn [(cycle-path [class-name start-parent]
             (letfn [(visit [current path seen]
