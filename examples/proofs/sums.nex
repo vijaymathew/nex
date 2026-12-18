@@ -1,0 +1,46 @@
+-- The sum 1 + 2 + ... + n, said once by a recursive function and computed
+-- by a loop. `nex verify` proves the loop computes what the function says:
+-- sum_to has no loop, its recursion ends and it cannot overflow, so it is
+-- used as a definition, which Z3 unfolds where a proof needs it.
+--
+--   nex verify examples/proofs/sums.nex --all
+
+function sum_to(n: Integer): Integer
+require
+  in_range: 0 <= n and n <= 1000000
+variant
+  n
+do
+  if n = 0 then
+    result := 0
+  else
+    result := n + sum_to(n - 1)
+  end
+ensure
+  bounded: 0 <= result and result <= n * 1000000
+end
+
+function total(n: Integer): Integer
+require
+  in_range: 0 <= n and n <= 1000000
+do
+  result := 0
+  from
+    let i := 0
+  invariant
+    counted: 0 <= i and i <= n
+    so_far: result = sum_to(i)
+  variant
+    n - i
+  until
+    i = n
+  do
+    i := i + 1
+    result := result + i
+  end
+ensure
+  same: result = sum_to(n)
+end
+
+print(total(10))
+print(sum_to(100))

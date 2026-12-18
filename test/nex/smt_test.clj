@@ -144,20 +144,30 @@
 (deftest reading-answers
   (let [out (str "nex-query-0\nunsat\n(error \"line 9 column 10: model is not available\")\n"
                  "nex-query-1\nsat\n((|a| 0) (|b| (- 3)) (|s| \"x\"\"y\\u{1f600}\") (|ok| false))\n"
-                 "nex-query-2\nunknown\n")]
+                 "nex-query-2\nunknown\n"
+                 "nex-query-3\n(error \"line 3 column 113: unknown constant def:sum_to (Int) \")\nunsat\n")]
     (is (= [{:status :unsat}
             {:status :sat :model {"a" 0 "b" -3 "s" "x\"y\uD83D\uDE00" "ok" false}}
             {:status :unknown}
+            {:status :unknown}
             {:status :unknown}]
-           (z3/read-answers out 4))
-        "a query with no answer is unknown")))
+           (z3/read-answers out 5))
+        "a query with no answer is unknown, and so is one with an error before its answer")))
+
+(deftest an-error-in-a-query-is-never-a-proof
+  ;; Z3 answers unsat here: it reads the definition's name, not its body
+  (when-let [path (:path (z3/find-z3))]
+    (is (= [{:status :unknown}]
+           (z3/check path [{:script (str "(define-funs-rec ((|def:f| ((|n| Int)) Int)) ((|def:g| |n|)))\n"
+                                         "(assert (not (= (|def:f| 3) 12)))")
+                            :names []}])))))
 
 (deftest a-batch-asks-each-query-on-its-own
   (let [script (z3/batch-script [{:script "(assert true)" :names ["a"]} {:script "(assert false)" :names []}])]
-    (is (str/starts-with? script (str "(reset)\n(set-option :rlimit " z3/rlimit ")\n" smt/preamble "\n(assert true)")) "no conversions where the query uses none")
+    (is (str/starts-with? script (str "(reset)\n(echo \"nex-query-0\")\n(set-option :rlimit " z3/rlimit ")\n" smt/preamble "\n(assert true)")) "no conversions where the query uses none")
     (is (= 2 (count (re-seq #"\(reset\)" script))))
     (is (not (str/includes? script "(push")) "each query starts afresh, not inside a push")
-    (is (str/includes? script "(echo \"nex-query-1\")\n(check-sat)\n(exit)")
+    (is (str/includes? script "(assert false)\n(check-sat)\n(exit)")
         "no values are asked for when there are no names")
     (is (str/includes? (z3/batch-script [{:script "(assert (str.contains |s| \"a\"))" :names []}])
                        (str "(set-option :rlimit " z3/string-rlimit ")"))

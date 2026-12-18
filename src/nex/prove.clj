@@ -1526,9 +1526,54 @@
       (apply with-opaque (method-call ctx node (:class ctx) (:term this) (:method node) args guard) args))
     (call* ctx st node guard mode)))
 
+(defn def-symbol
+  "The SMT-LIB name of the function NAME used as a definition."
+  [name]
+  (smt/symbol-for (str "def:" name)))
+
+(defn- out-symbol
+  "What the function NAME used as a definition gives where its
+   precondition does not hold: nothing is known of it."
+  [name]
+  (smt/symbol-for (str "out:" name)))
+
+(defn- returns-symbol
+  "Whether the function NAME used as a definition returns, rather than
+   raises, for its arguments."
+  [name]
+  (smt/symbol-for (str "ret:" name)))
+
+(defn- applied
+  "The function SYM applied to the terms ARGS."
+  [sym args]
+  (if (seq args) (str "(" sym " " (str/join " " args) ")") sym))
+
+(defn- defined-call
+  "The call NODE of ROUTINE, a function used as a definition
+   (docs/proposals/static-contracts.md, Functions as definitions), its
+   arguments translated to ARGS: the term that applies its definition,
+   which Z3 unfolds as far as a proof needs, judged by its contract too.
+   Not in the proof of a routine of its own cycle of calls (:own), which
+   judges such a call by its contract: that is induction. nil when it is
+   not one, or its arguments do not fit."
+  [ctx node routine args guard]
+  (when-let [d (and routine (get (:definitions ctx) (:name routine)))]
+    (when (and (not (contains? (:own ctx) (:name routine)))
+               (fits? routine args)
+               (not-any? :opaque args))
+      (swap! (:defs-used ctx) conj (:name routine))
+      (let [k (:result d)
+            v {:sort k :term (applied (def-symbol (:name routine)) (map :term args))}]
+        (doseq [f (value-facts k (:term v))] (assume! ctx "true" f))
+        ;; where the call runs, it returned: else it raised
+        (assume! ctx guard (applied (returns-symbol (:name routine)) (map :term args)))
+        (call-contract ctx node routine args v guard false)
+        v))))
+
 (defn- call*
   [ctx st node guard mode]
   (let [routine (and (nil? (:target node)) (get (:contracts ctx) (:method node)))
+        _ (when routine (swap! (:called ctx) conj (:name routine)))
         args (vec (map-indexed
                    (fn [i a]
                      (let [k (array-kind (:kind (get (:params routine) i)))]
@@ -1536,7 +1581,8 @@
                          (array-literal ctx st a guard mode k)
                          (expression ctx st a guard mode))))
                    (:args node)))]
-    (or (inlined ctx node routine args guard)
+    (or (defined-call ctx node routine args guard)
+        (inlined ctx node routine args guard)
         (finish-call ctx node routine args guard))))
 
 (def ^:private string-features
@@ -2788,6 +2834,105 @@
                          part))
            false))
 
+(defn- definitions-text
+  "The SMT-LIB that gives Z3 the definitions DEFS ({name definition}) of
+   those USED, and of those they use: each cycle of calls with one
+   define-funs-rec, in the order the definitions were made, which puts
+   each after those it uses."
+  [defs used]
+  (let [needed (loop [todo (vec used) seen #{}]
+                 (if-let [[n & more] (seq todo)]
+                   (if (or (seen n) (not (get defs n)))
+                     (recur (vec more) seen)
+                     (recur (into (vec more) (concat (:uses (get defs n)) (:group (get defs n))))
+                            (conj seen n)))
+                   seen))
+        groups (->> (vals defs)
+                    (filter #(and (:group %) (needed (:name %))))
+                    (sort-by :order)
+                    (map :group)
+                    distinct)]
+    (vec (for [g groups
+               :let [ds (sort-by :name (map defs g))]
+               line (concat
+                     (for [d ds]
+                       (str "(declare-fun " (out-symbol (:name d)) " ("
+                            (str/join " " (map (comp sort-name second) (:params d))) ") "
+                            (sort-name (:result d)) ")"))
+                     [(str "(define-funs-rec ("
+                           (str/join " " (for [d ds]
+                                           (str "(" (def-symbol (:name d)) " ("
+                                                (str/join " " (for [[sym k] (:params d)] (str "(" sym " " (sort-name k) ")")))
+                                                ") " (sort-name (:result d)) ")")))
+                           ") ("
+                           (str/join " " (for [d ds]
+                                           (str "(ite " (:pre d) " " (:body d) " "
+                                                (applied (out-symbol (:name d)) (map first (:params d))) ")")))
+                           "))")]
+                     ;; where its precondition holds, it returns only where
+                     ;; its body does not raise
+                     (for [d ds]
+                       (str "(define-fun " (returns-symbol (:name d)) " ("
+                            (str/join " " (for [[sym k] (:params d)] (str "(" sym " " (sort-name k) ")")))
+                            ") Bool (=> " (:pre d) " " (:returns d) "))")))]
+           line))))
+
+(def ^:private max-definition-size
+  "The longest term a definition may be, in characters: an `if` that
+   joins values doubles what follows it."
+  200000)
+
+(defn- closed-term
+  "TERM, in which the only names are those of ALLOWED, but values that join
+   others after an `if` (ORIGINS, fresh!), each replaced by the `ite` of
+   what it joins. nil when another value nothing is known of is in it, or
+   it grows too long."
+  [term origins allowed]
+  (loop [t term n 0]
+    (let [syms (set (re-seq #"\|[^|]*\|" t))
+          bad (remove #(or (allowed %) (str/starts-with? % "|def:")) syms)
+          joins (map (fn [sym] [sym (:join (get origins sym))]) bad)]
+      (cond
+        (empty? bad) t
+        (or (> n 1000) (> (count t) max-definition-size) (some (comp nil? second) joins)) nil
+        :else (recur (reduce (fn [t [sym [x y path]]]
+                               (str/replace t sym (str "(ite " path " " x " " y ")")))
+                             t joins)
+                     (inc n))))))
+
+(declare obligations)
+
+(defn definition-of
+  "ROUTINE, a free function whose parameters and result are values, read
+   as a definition (docs/proposals/static-contracts.md, Functions as
+   definitions): {:name :params [[symbol kind]] :result :pre :body :uses},
+   its precondition and what it returns as terms of its parameters, and
+   the definitions those use; or {:not reason} when what it returns is not
+   one term. DEFS are the definitions made so far, and GROUP those of its
+   cycle of calls, given as {name {:result kind}}, whose calls are terms
+   too."
+  [routine contracts opts defs group]
+  (let [p (obligations routine contracts
+                       (assoc opts :defining? true
+                              :definitions (merge defs group)
+                              :own #{}))
+        {:keys [result pre returns origins]} (:defined p)
+        params (mapv (fn [q] [(smt/symbol-for (:name q)) (:kind q)]) (:params routine))
+        allowed (set (map first params))
+        body (when result (closed-term result origins allowed))
+        pre-terms (map #(when % (closed-term % origins allowed)) pre)]
+    (cond
+      (and (contains? (:called p) (:name routine)) (not (contains? group (:name routine))))
+      {:not "it calls itself, and has no variant"}
+      (seq (:unfollowed p)) {:not "nex verify does not follow all of its body"}
+      (or (nil? body) (some nil? pre-terms))
+      {:not "what it returns is not a term of its parameters nex verify translates"}
+      :else {:name (:name routine) :params params :result (:result routine)
+             :pre (conj-all pre-terms) :body body
+             ;; where it returns: else nothing is said of it
+             :returns (or (when returns (closed-term returns origins allowed)) "true")
+             :uses (set (filter #(contains? defs %) (:defs-used p)))})))
+
 (defn obligations
   "The obligations of ROUTINE, as {:obligations [...] :unfollowed [...]
    :loops [...] :decls {symbol sort} :facts [term]}: each obligation with
@@ -2859,9 +3004,18 @@
              :locals (:locals routine)
              :heap (atom heap0) :refs (atom {}) :changes? (:changes? opts)
              :pure? (:pure? opts)
+             ;; functions used as definitions, and the names of the
+             ;; routine's own cycle of calls, whose definitions its proof
+             ;; does not use; the free functions its proof calls, and the
+             ;; definitions it uses
+             :definitions (or (:definitions opts) {})
+             :own (or (:own opts) #{(:name routine)})
+             :called (atom #{})
+             :defs-used (atom #{})
              :captured (captured-names [(:body routine) (:require routine) (:ensure routine)])}
         ;; A contract that changes an array: what any holds is known nowhere.
         ctx (assoc ctx :chaotic (boolean (or (:chaotic? opts) (contract-writes? ctx routine))))
+        ctx (assoc ctx :defined (atom nil))
         ;; Where Nex checks `this`'s invariant (call-names): on entry when
         ;; every call is qualified and none is made by an invariant; on
         ;; exit when some call is qualified. Not known, neither is assumed.
@@ -2916,7 +3070,9 @@
                      (:result routine) (assoc "result" (:result routine))
                      this-class (assoc "this" [:ref this-class]))
             :path "true"
-            :old entry}]
+            :old entry}
+        ;; the terms of its precondition, when its definition is read
+        pre (atom [])]
     ;; The precondition held, or the routine did not run. A redefinition's
     ;; own may not: it runs where an ancestor's holds, and what holds is
     ;; what Nex checks in its place.
@@ -2925,6 +3081,7 @@
                                   (:require routine))
             :when condition]
       (let [e (in-state ctx st #(expression ctx st condition "true" :assume))]
+        (when (:defining? opts) (swap! pre conj (when (and (= :bool (:sort e)) (not (:opaque e))) (:term e))))
         (when (= :bool (:sort e)) (assume! ctx "true" (:term e)))))
     ;; Invariants that hold where the routine starts: of `this`, checked
     ;; there when every call of the routine is qualified; and of each
@@ -2950,7 +3107,10 @@
                              {:cycle (:cycle routine)
                               :v0 (in-state ctx st #(int-or-fresh ctx st (:variant routine) "true" :assume))})))
           end (statements ctx st (:body routine))
-          _ (reset! (:recursion ctx) nil)]
+          _ (reset! (:recursion ctx) nil)
+          _ (when (:defining? opts)
+              (reset! (:defined ctx) {:result (get-in end [:store "result"]) :pre @pre
+                                      :returns (:path end) :origins @(:origins ctx)}))]
       (doseq [{:keys [condition label]} (:ensure routine)
               :when condition]
         (at ctx condition nil
@@ -2973,6 +3133,11 @@
                                              (:classes ctx))))]
           (in-state ctx end #(invariant! ctx this-sym this-class clauses (:path end) :check :class-invariant nil)))))
     {:obligations @(:obligations ctx)
+     :called @(:called ctx)
+     :defs-used @(:defs-used ctx)
+     ;; the definitions its queries need, in the order they were made
+     :definitions (definitions-text (:definitions ctx) @(:defs-used ctx))
+     :defined @(:defined ctx)
      :assumed-invariants (vec (distinct @(:assumed ctx)))
      :unchecked-clauses (vec (distinct @(:unchecked-clauses ctx)))
      :unfollowed @(:unfollowed ctx)
@@ -3025,7 +3190,7 @@
    query for nex.z3/check: {:script :names :small}, SMALL what keeps the
    values of the names small enough for a run, beyond each Integer's
    bounds."
-  [{:keys [decls facts params arrays objects]} {:keys [guard goal assumes loop-values]}]
+  [{:keys [decls facts params arrays objects definitions]} {:keys [guard goal assumes loop-values]}]
   (let [av (array-values arrays)
         refs (set (keep (fn [[n sort]] (when (or (ref-class sort) (collection? sort)) n)) decls))]
   {:names (-> (vec (remove #(or (contains? arrays %) (contains? refs %)) params))
@@ -3038,6 +3203,8 @@
             (concat
              (for [[n sort] (sort-by key decls)]
                (str "(declare-const " (smt/symbol-for n) " " (sort-name sort) ")"))
+             ;; the functions used as definitions
+             definitions
              (:defines av)
              (:defines objects)
              ;; Every Integer fits in 64 bits, and every String in Java's limit.

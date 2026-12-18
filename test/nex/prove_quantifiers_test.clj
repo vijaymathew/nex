@@ -265,8 +265,10 @@ function changing(xs, ys: Array[Integer]): Boolean
     still: not ys.is_empty
   end
 ") path)]
-      (is (= [:unknown] (results (of-kind :ensure (get found "joined"))))
-          "what sign returns is made as its `if` runs: no quantifier can hold it")
+      ;; sign is used as a definition (step 12.3): what it returns, for
+      ;; each element, is a term
+      (is (= [:proved] (results (of-kind :ensure (get found "joined"))))
+          "what sign returns is known for each element")
       (is (= [:failed] (results (of-kind :ensure (get found "all_same"))))
           "what same returns is one value for each element, not one for all: all_same([1, 2])")
       ;; unknown, or failed when the values Z3 suggests make a run remove

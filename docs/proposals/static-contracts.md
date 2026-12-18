@@ -16,8 +16,8 @@ functions, and `across ... after` (but for `Set` and `Map` in proofs).
 Stage C, objects, is designed as step 11, and its five parts are done:
 conversions, objects read, what a routine may change, constructors and
 class invariants, and `Map` and `Set`. Stage D, help for hard proofs, is
-designed as step 12, and its first two parts, termination and quantifiers,
-are done; generics and
+designed as step 12, and its first three parts, termination, quantifiers
+and functions as definitions (of values), are done; generics and
 function values are designed as step 13, and `Real` as step 14.
 
 ## Summary
@@ -2290,6 +2290,24 @@ B](#what-is-still-unknown-after-stage-b).)
     3. **Functions as definitions.** First for functions of values, then
        for functions that read arrays ([Functions as
        definitions](#functions-as-definitions)).
+       *Done for functions of values.* `nex verify` proves the file as
+       before, then reads each function that meets the four conditions,
+       and whose parameters and result are values, as a definition: its
+       body is run as for a proof, with its parameters as names, and the
+       value an `if` joins becomes an `ite` of what each branch gives, so
+       that what it returns is one term of its parameters, or it is not
+       used. Its own cycle's calls are terms only when the cycle has
+       variants: else `liar(b) = not liar(b)` would be one. The routines
+       that call it, directly or through other functions, are proved again
+       with the definition given, as `define-funs-rec` guarded by its
+       precondition, and a call of it is the term that applies it, judged
+       by its contract too. A function proved only with another's
+       definition is used in the next round, up to four. A function's own
+       proof, and those of its cycle, judge its calls by its contract. The
+       report notes, for each function a routine calls, whether it was used
+       as a definition, and if not, which condition it does not meet.
+       `examples/proofs/sums.nex`, a loop specified by `sum_to`, is proved
+       in full. Functions that read arrays are next.
     4. **Lemmas.** Declarations, calls removed by both backends, their
        proofs, the report of proofs that assume a lemma not proved, and
        `nex check` running lemmas as tests ([Lemmas](#lemmas)).
@@ -2489,6 +2507,14 @@ None of these come from the contract check.
    run can still confirm it. `^` is two obligations, a negative exponent,
    which Z3 decides, and a result that does not fit, which it decides only
    for two literals.
+6. **An error in a query could be read as a proof.** Fixed. Z3 goes on past
+   a command it cannot read: given a definition whose body names a function
+   it does not know, it declares the function, drops the body, and answers
+   unsat to the goal. Each query's marker was printed after its script, so
+   the error was read with the query before, and `unsat` as proved. Now
+   the marker comes first, and a query with an error before its answer is
+   unknown. Found by a planted bug in step 12.3 that left out a definition
+   another uses. No proof in `examples/` or `lib/` rested on an error.
 
 ## Appendix: the obligations for `quotient`
 
