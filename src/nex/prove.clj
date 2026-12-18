@@ -1441,7 +1441,7 @@
                          (:this on) (vec args))]
     ;; In a lemma, which must raise nothing, a call judged by its contract
     ;; only may raise: an obligation nothing shows.
-    (when false
+    (when (:total ctx)
       (oblige-only! ctx guard "false" {:kind :returns :node node :called (:name routine)
                                       :because (str "nex verify cannot tell that `" (:name routine)
                                                     "` returns: it is not used as a definition")}))

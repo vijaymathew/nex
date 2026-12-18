@@ -22,7 +22,7 @@
   [m]
   (if (and (map? m) (:lemma? m))
     (cond-> (assoc m :body [] :variant nil :rescue nil)
-      (not *checked?*) (assoc :require nil :ensure nil))
+      false (assoc :require nil :ensure nil))
     m))
 
 (defn runnable-class
