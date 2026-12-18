@@ -17,7 +17,7 @@ Stage C, objects, is designed as step 11, and its five parts are done:
 conversions, objects read, what a routine may change, constructors and
 class invariants, and `Map` and `Set`. Stage D, help for hard proofs, is
 designed as step 12, and its first three parts, termination, quantifiers
-and functions as definitions (of values), are done; generics and
+and functions as definitions, are done; generics and
 function values are designed as step 13, and `Real` as step 14.
 
 ## Summary
@@ -1155,7 +1155,8 @@ At first, definitions are of functions whose parameters and result are
 values: `Integer`, `Boolean`, `Char` and `String`. Functions that read
 arrays come next: the definition takes the heaps it reads as more
 arguments, and each use passes the heap at that point, so that a definition
-read before an array changes is not used after.
+read before an array changes is not used after. (Both are done: see Plan,
+step 12.3.)
 
 `nex verify` says, for each function used in a proof, whether it was used as
 a definition, and if not, which condition it does not meet.
@@ -2307,7 +2308,22 @@ B](#what-is-still-unknown-after-stage-b).)
        report notes, for each function a routine calls, whether it was used
        as a definition, and if not, which condition it does not meet.
        `examples/proofs/sums.nex`, a loop specified by `sum_to`, is proved
-       in full. Functions that read arrays are next.
+       in full.
+       *Done for functions that read arrays.* A function may take arrays
+       of values. Its definition takes, after its parameters, what the
+       arrays of each element kind of its array parameters hold and how
+       long they are (two heap variables for each kind), and each call
+       passes them as they are where it is made, `old` included. A routine
+       follows the arrays of the kinds the functions it calls take, so that
+       one can be passed a new array. A definition says what a function
+       returns, not what it changes, so a function that may change an array
+       is not one, and no call that may change something is read through
+       one: purity alone does not rule it out, since it allows a function
+       to change an array it is passed. Z3 unfolds a definition only as far
+       as a proof's lengths go: that a change leaves what a function says of
+       the elements before it the same, for any length, takes induction,
+       which lemmas (12.4) give. `examples/proofs/largest.nex`, a loop
+       specified by `max_of`, is proved in full (19 obligations).
     4. **Lemmas.** Declarations, calls removed by both backends, their
        proofs, the report of proofs that assume a lemma not proved, and
        `nex check` running lemmas as tests ([Lemmas](#lemmas)).
