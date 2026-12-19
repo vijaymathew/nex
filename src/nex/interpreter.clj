@@ -3501,7 +3501,7 @@
       matched)))
 
 (defmethod eval-node :match
-  [ctx {:keys [expr clauses else]}]
+  [ctx {:keys [expr clauses else] :as node}]
   (maybe-debug-pause ctx {:type :match :expr expr :clauses clauses :else else})
   (let [val (eval-node ctx expr)
         val-class (or (when (nex-object? val) (:class-name val))
@@ -3537,8 +3537,9 @@
       (second matched)
       (if else
         (last (map #(eval-node ctx %) else))
+        ;; :match, which match, for `nex verify` (nex.confirm/breaks?)
         (throw (ex-info "No matching clause in match"
-                        {:value val :builtin-kind "No_Matching_Clause"}))))))
+                        {:value val :builtin-kind "No_Matching_Clause" :match node}))))))
 
 (defmethod eval-node :select
   [ctx {:keys [clauses else timeout] :as node}]

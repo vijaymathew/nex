@@ -22,7 +22,8 @@ functions as definitions, lemmas (`src/nex/lemmas.clj`) and ghost code
 as step 13, whose first part, generic routines and classes, is done for
 generic functions, a class's own routines and objects of a generic type
 outside them, and whose second, function values, is done but for following
-a known `fn` into its body; `Real` is designed as step 14.
+a known `fn` into its body; `match` is followed too. `Real` is designed as
+step 14.
 
 ## Summary
 
@@ -2494,8 +2495,33 @@ B](#what-is-still-unknown-after-stage-b).)
          most of them in the book's `main`s, which use `Stack[Integer]`
          and `Queue[Integer]`), no proof is lost, and the time is
          unchanged (400 s against 405 s).
-       - **Not yet:** `T -> Comparable` constraints; `?T`; and `match`,
-         which the combinators of `Result` and `Option` need.
+       - **`match`**, *done* in a third part, though it is no generic
+         feature: the combinators of `Result` and `Option` need it. Each
+         object is of a class that never changes, a number Z3 knows
+         nothing of but that it is that of the class the object was made
+         of, and of a class below the type it is held as that is not
+         deferred. A clause is a branch, taken where the object is of the
+         clause's class or one below it, its guard holds and no earlier
+         clause was taken; with no `else`, that some clause is taken is an
+         obligation, of kind `match`, which a run confirms where Nex raises
+         `No_Matching_Clause`. A clause naming type arguments tests them
+         too, which is not followed. A `match` is not followed where a
+         guard or pattern may change something, or where two classes of
+         the program share a name, since the classes below a type may then
+         not all be known.
+
+         Measured over `examples/` and `lib/`, 221 more routines are
+         attempted (1,391 against 1,170), and 189 more are proved in full
+         (483 against 294). Those 189 are exactly the new routines whose
+         only obligations are that a `match` over a sealed class takes a
+         clause, which the type checker already makes sure of; 246 such
+         obligations are proved. The other 32 new routines, most of them
+         datalog's `literal_text` and `literal_variables` and the
+         spreadsheet's `assign`, have obligations of other kinds, mostly
+         invariants before a call, now reached inside a clause, and still
+         unknown. No proof is lost, and the time is
+         unchanged (406 s against 400 s).
+       - **Not yet:** `T -> Comparable` constraints and `?T`.
 
        Measured over `examples/` and `lib/`, 49 more routines are attempted
        (1,148 against 1,099), and 28 more are proved in full (287 against

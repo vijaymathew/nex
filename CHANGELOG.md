@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **`nex verify` follows `match`.** Each clause is a branch, taken where
+  the object is of the clause's class and its guard holds; each object is
+  of the class it was made of, below the type it is held as. With no
+  `else`, that some clause is taken is an obligation, and a run confirms
+  one that is not. The combinators of `Result` and `Option`, the
+  spreadsheet's evaluator and datalog's helpers are now attempted: 221 more
+  routines in the examples, 189 of them with nothing to prove but a
+  `match` over a sealed class, which the type checker already makes sure
+  of.
+
 - **`nex verify` follows objects of a generic class outside the class.**
   A parameter `b: Box[Integer]`, a `create Box[Integer].make(5)`, and a
   subclass `Int_Box inherit Box[Integer]` are followed, with `value` an

@@ -217,6 +217,9 @@
             :invariant-kept (and (clause? "Loop invariant") (= :kept (:extra a-loop)))
             :variant-bound (variant? false)
             :variant-decreases (variant? true)
+            ;; a `match` none of whose clauses was taken
+            :match (and (= "No_Matching_Clause" (:builtin-kind data))
+                        (same-node? node (:match data)))
             ;; a call in a cycle whose callee's variant is not smaller
             :recursion (and (= "Variant_Violation" (:builtin-kind data))
                             (:recursion? data)

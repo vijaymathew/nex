@@ -596,7 +596,7 @@
   (when (ref-class sort)
     (swap! (:objects ctx) conj r)))
 
-(declare class-chain)
+(declare class-chain class-of class-id base-of)
 
 (defn- node-kind
   "The kind of what the `create` NODE makes, as the type checker found it:
@@ -620,6 +620,7 @@
             :let [k (get *field-kinds* hn)
                   v (:term (fresh! ctx k nil))]]
       (swap! (:heap ctx) update hn #(str "(store " % " " r " " v ")")))
+    (assume! ctx "true" (str "(= " (class-of ctx r) " " (class-id ctx (base-of ctx c)) ")"))
     (known-object! ctx [:ref c] r)
     {:sort [:ref c] :term r}))
 
@@ -700,6 +701,48 @@
                   (update :params (fn [ps] (mapv #(update % :kind sub) ps)))
                   (update :result #(when % (sub %)))
                   (update :locals #(when % (into {} (for [[n k] %] [n (sub k)])))))]))))
+
+(def ^:private classes-name
+  "The variable that maps each object to its class's number (class-id): a
+   map, since an object's class never changes."
+  "#classes")
+
+(defn- class-id
+  "The number of the class C, not an instance of a generic class: its place
+   among the program's classes, from 1."
+  [ctx c]
+  (inc (.indexOf ^java.util.List (vec (sort (remove #(get-in (:classes ctx) [% :instance-of])
+                                                     (keys (:classes ctx)))))
+                 c)))
+
+(defn- class-of
+  "The number of the class of the object R (class-id)."
+  [ctx r]
+  (swap! (:decls ctx) assoc classes-name [:field :int])
+  (str "(select " (smt/symbol-for classes-name) " " r ")"))
+
+(defn- exact-classes
+  "The classes an object of class C may be exactly of: each class that is
+   C's class or is below it, but a deferred one, which has no objects of
+   its own, and an instance of a generic class, whose objects are of the
+   class."
+  [ctx c]
+  (let [b (base-of ctx c)]
+    (sort (for [[d info] (:classes ctx)
+                :when (and (not (:instance-of info)) (not (:deferred? info))
+                           (some #{b} (class-chain ctx d)))]
+            d))))
+
+(defn- is-a
+  "The term: the object R, not nil, is of class C or one below it."
+  [ctx c r]
+  (let [cl (class-of ctx r)]
+    (conj-all (cons (str "(not (= " r " 0))")
+                    [(let [ds (exact-classes ctx c)]
+                       (case (count ds)
+                         0 "false"
+                         1 (str "(= " cl " " (class-id ctx (first ds)) ")")
+                         (str "(or " (str/join " " (map #(str "(= " cl " " (class-id ctx %) ")") ds)) ")")))]))))
 
 (defn- below?
   "Whether an object of class D may be one of class C: C is D or a class D
@@ -2692,8 +2735,12 @@
   [ctx st name kind e]
   (cond
     (nil? kind) (-> st (update :store dissoc name) (update :sorts dissoc name))
-    :else (let [v (if (and (= kind (:sort e)) (:term e) (not (:opaque e)))
-                    e
+    :else (let [v (if (and (:term e) (not (:opaque e))
+                           (or (= kind (:sort e))
+                               ;; an object, or nil, held as of a class above
+                               ;; its own: the type checker has checked it
+                               (and (ref-class kind) (or (ref-class (:sort e)) (= :nil (:sort e))))))
+                    (assoc e :sort kind)
                     (fresh! ctx kind {:opaque (or (:opaque e) (:node e))}))]
             (-> st (assoc-in [:store name] (:term v)) (assoc-in [:sorts name] kind)))))
 
@@ -2761,6 +2808,56 @@
                                                    :else (:else node)))
                   (block ctx else-st (:else node)))]
     (merge-states ctx then-st else-st)))
+
+(declare unfollowed)
+
+(defn- match-statement
+  "ST after the `match` NODE: each clause a branch, taken where the object
+   is of the clause's class (is-a) and its guard holds, and no earlier
+   clause was taken; with no `else`, that one is taken is an obligation, of
+   kind :match: else Nex raises No_Matching_Clause. The object is of a
+   class below the type it is followed as. Not followed: an object not
+   followed, a clause of a class the program does not have, a program
+   where two classes may share a name, and guards or bindings that may
+   change something, after which a later clause would start elsewhere."
+  [ctx st node]
+  (let [classes (:classes ctx)
+        clauses (:clauses node)
+        [s st] (with-heap ctx st #(expression ctx st (:expr node) (:path st) :check))
+        kc (ref-class (:sort s))]
+    (if (or (nil? kc) (:opaque s) (not (:term s))
+            (not-every? :followed? (vals classes))
+            (not-every? #(contains? classes (:class-name %)) clauses)
+            (writes? ctx (mapv (juxt :bindings :guard) clauses) true))
+      (unfollowed ctx st node)
+      (let [r (:term s)
+            base-path (:path st)
+            _ (assume! ctx "true" (str "(=> (not (= " r " 0)) " (is-a ctx kc r) ")"))
+            [branches fall]
+            (reduce
+             (fn [[branches fall] {:keys [class-name var-name bindings guard body generic-args]}]
+               (let [;; a clause naming type arguments also tests those
+                     c (conj-all (cond-> [(is-a ctx class-name r)]
+                                   (seq generic-args) (conj (:term (fresh! ctx :bool {:opaque node})))))
+                     in (-> st
+                            (assoc :path (conj-all (concat [base-path] fall [c])))
+                            (as-> x (set-var ctx x var-name (get (:locals ctx) var-name)
+                                             {:sort (get (:locals ctx) var-name) :term r})))
+                     in (statements ctx in bindings)
+                     [g in] (if guard
+                              (with-heap ctx in #(bool-or-fresh ctx in guard (:path in) :check))
+                              [{:term "true"} in])
+                     taken (block ctx (assoc in :path (conj-all [(:path in) (:term g)])) body)
+                     taken (restore-scope st taken (into #{var-name} (declared-names bindings)))]
+                 [(conj branches taken) (conj fall (negate (conj-all [c (:term g)])))]))
+             [[] []] clauses)
+            rest-path (conj-all (cons base-path fall))
+            other (if (:else node)
+                    (block ctx (assoc st :path rest-path) (:else node))
+                    (do (at ctx node nil
+                          (oblige! ctx base-path (negate (conj-all fall)) {:kind :match :node node}))
+                        (assoc st :path "false")))]
+        (reduce #(merge-states ctx %1 %2) other (reverse branches))))))
 
 (defn- assigned-fields
   "The names of the fields STMTS may assign, at any depth: of `this`, or
@@ -3137,6 +3234,7 @@
                 (second (with-heap ctx st #(expression ctx st (:value stmt) (:path st) :check))))
       :member-assign (member-assignment ctx st stmt)
       :if (if-statement ctx st stmt)
+      :match (match-statement ctx st stmt)
       :raise (do
                ;; a lemma must raise nothing
                (when (:total ctx)
