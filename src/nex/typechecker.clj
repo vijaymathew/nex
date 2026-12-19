@@ -8615,6 +8615,10 @@
                            (match-clause-binding-type env expr-type class-name))]
         (env-add-var clause-env var-name binding-type)
         (env-mark-non-nil clause-env var-name)
+        ;; for nex.prove, as a `let` would be
+        (when (and *routine-locals* (string? var-name))
+          (swap! *routine-locals* update var-name (fnil conj #{})
+                 (prove-kind env binding-type)))
         ;; Destructure bindings come into scope before the guard and body.
         (doseq [b bindings]
           (check-statement clause-env b))

@@ -584,6 +584,37 @@ lemma or ghost code a call of one is an obligation nothing shows, since it
 may not return. A built-in feature that calls a function it is given, such
 as an array's `map`, may change anything.
 
+### `match`
+
+A `match` on an object is followed clause by clause. Each object is of a
+class that never changes, the class it was made of, which is below the type
+it is held as. A clause is taken where the object is of the clause's class
+or one below it, its guard holds, and no earlier clause was taken.
+
+```nex
+function sides_of(s: Shape): Integer
+  do
+    match s of
+      Circle then result := 0
+      Square then result := 4
+    end
+  ensure
+    known: result = 0 or result = 4
+  end
+```
+
+If `Circle` and `Square` are the only classes below `Shape` that are not
+deferred, every obligation of `sides_of` is proved. With no `else`, that
+some clause is taken is an obligation, "a clause of `match s` is taken":
+otherwise Nex raises `No_Matching_Clause`. Over a sealed class with no
+guards, the type checker has already made sure of it. A clause naming type
+arguments, such as `Ok[Integer, String]`, tests them too, which is not
+followed: nothing is known of whether that part holds.
+
+A `match` is not followed when its object is not, when a guard or a
+pattern may change something, so that a later clause would start
+elsewhere, or when two classes of the program share a name.
+
 ### Constructors and class invariants
 
 A constructor is proved too. It starts on a new object, none of those

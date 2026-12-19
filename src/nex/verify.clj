@@ -965,6 +965,7 @@
       (:lemma-require :callee-require)
       (str "`" text "` meets the precondition of " (:called o) ", "
            (when label (str label ": ")) (or (source (:clause o)) "..."))
+      :match (str "a clause of `match " (or (source (:expr node)) "...") "` is taken: it has no `else`")
       :returns (str "`" text "` returns: a lemma must raise nothing")
       :raises (str (if (= :raise (:type node)) "this `raise`" (str "`" text "`"))
                    " is not reached: a lemma must raise nothing")
