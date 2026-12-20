@@ -22,8 +22,9 @@ functions as definitions, lemmas (`src/nex/lemmas.clj`) and ghost code
 as step 13, whose first part, generic routines and classes, is done for
 generic functions, a class's own routines and objects of a generic type
 outside them, and whose second, function values, is done but for following
-a known `fn` into its body; `match` is followed too. `Real` is designed as
-step 14.
+a known `fn` into its body; `match`, values that may be `nil` (`?T`,
+`?String`, `?Integer`) and `T -> Comparable` are followed too. `Real` is
+designed as step 14.
 
 ## Summary
 
@@ -1297,9 +1298,11 @@ values.
   `value = v` after `value := v` is not proved, rightly. Nor is `value == v`:
   on numbers `==` compares values too, so it is false for a `NaN` as well.
   Contracts that do not compare `T`s are proved.
-- **A constraint** `T -> Comparable` gives the contracts of `Comparable`'s
-  features at calls of them, as a call bound at run time is judged by the
-  declared class's contract.
+- **A constraint** `T -> Comparable` lets `<` and the other orderings be
+  used on `T`, and nothing is known of what they give: not even that `x < y`
+  twice gives the same, since a class's `compare` is the program's own code.
+  (A field that a `compare` may change is not followed at all, so a `<` that
+  runs one changes nothing a proof knows.)
 - **Fields of a generic class** are kept per instance: each object is a
   `Box[Integer]` or a `Box[String]`, never both, so `Box[Integer].value` is a
   map of its own, from references to `Integer`s. The class's own methods are
@@ -2521,7 +2524,35 @@ B](#what-is-still-unknown-after-stage-b).)
          invariants before a call, now reached inside a clause, and still
          unknown. No proof is lost, and the time is
          unchanged (406 s against 400 s).
-       - **Not yet:** `T -> Comparable` constraints and `?T`.
+       - **Done in a fourth part: values that may be `nil`, and `T ->
+         Comparable`.** A value of `?Integer`, `?Boolean`, `?String`,
+         `?Char` or `?T` is one of a Z3 datatype of its own, `nil` or some
+         value of the type (`|Opt:Int|`, declared in a query only when it
+         names it). It is read as its value only where the type checker
+         requires that, where it is not `nil`: in an operation, as the
+         target of a feature, as a condition, as an argument of a built-in
+         feature, or where a value of the type is held. So no proof
+         depends on what nil's value would be. `=` compares one with `nil`
+         or with a value, and nil with a value is false; two of `?T` are
+         not compared, as two of `T` are not. Where one is held, nil or a
+         value becomes one of the datatype: a field of a generic class of
+         type `?V` is `?Integer` in a `Box[Integer]`, and an object's
+         `?C`, as before. A field or `result` of such a type starts as
+         `nil`. A routine with such a parameter is not run to confirm what
+         Z3 finds.
+
+         A `T -> Comparable` needed nothing new: such routines were
+         already attempted, and an ordering on `T` is a value nothing is
+         known of.
+
+         Measured over `examples/` and `lib/`, nothing changes: no proof is
+         lost, and no routine is newly attempted (1,391; 483 proved in
+         full; 424 s against 406 s). The 91 routines counted after stage B
+         as left out for `?String` or `?Integer` are not left out for that
+         now: those that return one, or have a field of one, were brought
+         in with objects, their values unknown, and no routine in the
+         examples takes one as a parameter. The gain is for new programs:
+         a nil check now shows what it shows.
 
        Measured over `examples/` and `lib/`, 49 more routines are attempted
        (1,148 against 1,099), and 28 more are proved in full (287 against

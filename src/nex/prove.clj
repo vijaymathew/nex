@@ -80,15 +80,17 @@
 (def ^:private default-values
   {:int "0" :bool "false" :str "\"\"" :char (smt/char-literal 0)})
 
-(declare tparam fn-kind)
+(declare tparam fn-kind opt-kind none-of)
 
 (defn- default-value
   "The default value of kind K: of a type parameter, or a function, one
-   constant nothing is known of, since a run gives each type one default."
+   constant nothing is known of, since a run gives each type one default;
+   of one that may be nil, nil."
   [k]
   (cond
     (tparam k) (str "|default:" (tparam k) "|")
     (fn-kind k) "|default:Fn|"
+    (opt-kind k) (none-of k)
     :else (get default-values k)))
 
 (def ^:private max-length
@@ -114,6 +116,53 @@
   "The Z3 sort of the values of the type parameter N."
   [n]
   (str "|T:" n "|"))
+
+(defn- opt-kind
+  "K, when SORT is [:opt k], a value that may be nil, of a type `?T` whose
+   values are of kind k: an Integer's, a Boolean's, a String's, a Char's or
+   a type parameter's (an object that may be nil is [:ref C :nil]). Z3
+   holds one as a value of a datatype of its own, nil or some value of k
+   (opt-declarations)."
+  [sort]
+  (when (and (vector? sort) (= :opt (first sort))) (second sort)))
+
+(defn- opt-tag
+  "The name of the datatype of the values that may be nil of kind K, in
+   the names of its sort and its parts: a Char is a String to Z3."
+  [k]
+  (if-let [n (tparam k)]
+    (str "T:" n)
+    ({:int "Int" :bool "Bool" :str "String" :char "String"} k)))
+
+(defn- none-of
+  "Nil, as a value of SORT, [:opt k]."
+  [sort]
+  (str "|none:" (opt-tag (opt-kind sort)) "|"))
+
+(defn- some-of
+  "TERM, a value of kind (opt-kind SORT), as one of SORT."
+  [sort term]
+  (str "(|some:" (opt-tag (opt-kind sort)) "| " term ")"))
+
+(defn- value-in
+  "The value TERM, of SORT, holds where it is not nil: anything where it
+   is, which is never so where a run reads it, since the type checker
+   lets a program read it only where it is not nil."
+  [sort term]
+  (str "(|val:" (opt-tag (opt-kind sort)) "| " term ")"))
+
+(defn- nil-test
+  "Whether TERM, of SORT, [:opt k], is nil."
+  [sort term]
+  (str "(= " term " " (none-of sort) ")"))
+
+(defn opt-declarations
+  "The datatypes the Z3 script TEXT names a part of, declared: of each
+   kind's values that may be nil, nil or some value of it."
+  [text]
+  (for [tag (sort (distinct (map second (re-seq #"\|(?:Opt|none|some|val):(Int|Bool|String|T:[^|]+)\|" text))))
+        :let [base (if (str/starts-with? tag "T:") (tparam-sort-name (subs tag 2)) tag)]]
+    (str "(declare-datatypes ((|Opt:" tag "| 0)) (((|none:" tag "|) (|some:" tag "| (|val:" tag "| " base ")))))")))
 
 (defn tparam-eq-name
   "The Z3 function that is `=` on the values of the type parameter N."
@@ -161,11 +210,45 @@
 (defn- compatible?
   "Whether a value of sort SORT can be held where KIND is: of that sort, or
    an object, or nil, where an object is; or a function value of the same
-   arity. (The type checker has checked the classes and types.)"
+   arity; or nil, or a value of kind k, where one of [:opt k] is, or one of
+   [:opt k] where one of k is, which the type checker allows only where it
+   is not nil (conform). (The type checker has checked the classes and
+   types.)"
   [kind sort]
   (or (= kind sort)
       (and (ref-class kind) (or (ref-class sort) (= :nil sort)))
-      (and (fn-kind kind) (fn-kind sort) (= (first (fn-kind kind)) (first (fn-kind sort))))))
+      (and (fn-kind kind) (fn-kind sort) (= (first (fn-kind kind)) (first (fn-kind sort))))
+      (and (opt-kind kind) (or (= :nil sort) (= (opt-kind kind) sort)))
+      (and (opt-kind sort) (= kind (opt-kind sort)))))
+
+(defn- conform
+  "E, a value, as one of KIND where it is held: nil, or a value of kind k,
+   as one of [:opt k]; one of [:opt k] as its value, where one of k is,
+   which the type checker allows only where it is not nil. Else E."
+  [kind e]
+  (let [s (:sort e)]
+    (cond
+      (or (nil? kind) (nil? (:term e)) (:opaque e) (= kind s)) e
+      (and (opt-kind kind) (= :nil s)) (assoc e :sort kind :term (none-of kind))
+      (and (opt-kind kind) (= (opt-kind kind) s)) (assoc e :sort kind :term (some-of kind (:term e)))
+      (and (opt-kind s) (= kind (opt-kind s))) (assoc e :sort kind :term (value-in s (:term e)))
+      :else e)))
+
+(defn- unwrap
+  "E, of [:opt k], as its value, of k: where an operation, a feature or a
+   condition reads it, which the type checker allows only where it is not
+   nil. Else E."
+  [e]
+  (if (and (opt-kind (:sort e)) (:term e) (not (:opaque e)))
+    (conform (opt-kind (:sort e)) e)
+    e))
+
+(defn- conform-args
+  "ARGS, as ROUTINE's parameters hold them (conform)."
+  [routine args]
+  (if (= (count args) (count (:params routine)))
+    (mapv (fn [p a] (conform (:kind p) a)) (:params routine) args)
+    args))
 
 (def ^:dynamic ^:private *field-kinds*
   "While a routine's obligations are made, {heap name kind} of the fields
@@ -196,6 +279,7 @@
       ;; a position for each key of a set of kind ck
       :positions (str "(Array " (sort-name (second (second sort))) " Int)")
       :tparam (tparam-sort-name (second sort))
+      :opt (str "|Opt:" (opt-tag (second sort)) "|")
       :fn "|Fn|")
     ({:int "Int" :bool "Bool" :str "String" :char "String" :lengths "(Array Int Int)" :nil "Int"} sort)))
 
@@ -207,6 +291,9 @@
     ;; an attached object is never nil: the type checker sees to it that a
     ;; field of one is set before it is read
     (and (ref-class kind) (= 2 (count kind))) [(str "(not (= " term " 0))")]
+    ;; what holds of its value, where it is not nil
+    (opt-kind kind) (for [f (value-facts (opt-kind kind) (value-in kind term))]
+                      (str "(=> (not " (nil-test kind term) ") " f ")"))
     :else (case kind
             :int [(str "(int64 " term ")")]
             :str [(smt/string-length-limit term)]
@@ -283,9 +370,10 @@
    operation may raise is still an obligation, unknown, with that as the
    reason, and is never dropped."
   [ctx e part]
-  (if (and (= :int (:sort e)) (:term e) (not (:opaque e)))
-    e
-    (fresh! ctx :int {:opaque (or (:opaque e) part)})))
+  (let [e (unwrap e)]
+    (if (and (= :int (:sort e)) (:term e) (not (:opaque e)))
+      e
+      (fresh! ctx :int {:opaque (or (:opaque e) part)}))))
 
 (defn- origins-in
   "Where the fresh values TERM reads came from (fresh!), in the order they
@@ -1476,7 +1564,7 @@
         k (second ck)
         vk (when (map-kind? ck) (nth ck 2))
         term-of (fn [i sort]
-                  (let [e (get as i)]
+                  (let [e (conform sort (get as i))]
                     (if (and (:term e) (compatible? sort (:sort e)) (not= :nil (:sort e)))
                       (:term e)
                       (:term (fresh! ctx sort {:opaque (or (:opaque e) (get (:args node) i))})))))
@@ -1553,7 +1641,7 @@
   "NODE translated as a Boolean, or else a fresh Boolean (with :opaque, the
    part not translated)."
   [ctx st node guard mode]
-  (let [e (expression ctx st node guard mode)]
+  (let [e (unwrap (expression ctx st node guard mode))]
     (if (= :bool (:sort e))
       e
       (assoc (fresh! ctx :bool {:opaque (or (:opaque e) node)}) :opaque (or (:opaque e) node)))))
@@ -1588,7 +1676,8 @@
   ([ctx node routine args result guard changes?]
    (call-contract ctx node routine args result guard changes? {:require? true}))
   ([ctx node routine args result guard changes? on]
-  (let [store (cond-> (into {} (map (fn [p a] [(:name p) (:term a)]) (:params routine) args))
+  (let [args (conform-args routine args)
+        store (cond-> (into {} (map (fn [p a] [(:name p) (:term a)]) (:params routine) args))
                 (:this on) (assoc "this" (:this on)))
         sorts (cond-> (into {} (map (fn [p a] [(:name p) (:sort a)]) (:params routine) args))
                 (:this on) (assoc "this" [:ref (:class on)]))
@@ -1618,7 +1707,8 @@
   "The state where a call of ROUTINE, with argument terms ARGS, starts,
    where GUARD holds: its parameters bound to them."
   [ctx routine args guard]
-  (let [store (into {} (map (fn [p a] [(:name p) (:term a)]) (:params routine) args))]
+  (let [args (conform-args routine args)
+        store (into {} (map (fn [p a] [(:name p) (:term a)]) (:params routine) args))]
     {:store store
      :sorts (into {} (map (fn [p a] [(:name p) (:sort a)]) (:params routine) args))
      :path guard
@@ -1658,6 +1748,9 @@
                       (not (contains? b n)) (assoc b n s)
                       (= (get b n) s) b))
     (not (generic? kind)) b
+    ;; `?T`, given a value of T, or nil, which gives T nothing
+    (and (opt-kind kind) (not (opt-kind s)))
+    (if (= :nil s) b (unify b (opt-kind kind) s))
     (and (vector? s) (= (count kind) (count s)) (= (first kind) (first s)))
     (reduce (fn [b [k x]] (unify b k x)) b (map vector (rest kind) (rest s)))))
 
@@ -1666,6 +1759,13 @@
   [b kind]
   (cond
     (tparam kind) (get b (tparam kind) kind)
+    ;; `?T`, of what T now is: an object's that may be nil is [:ref C :nil]
+    (opt-kind kind) (let [k (substitute b (opt-kind kind))]
+                      (cond
+                        (or (#{:int :bool :str :char} k) (tparam k)) [:opt k]
+                        (ref-class k) [:ref (ref-class k) :nil]
+                        (opt-kind k) k
+                        :else [:opt k]))
     (vector? kind) (mapv #(substitute b %) kind)
     :else kind))
 
@@ -1683,7 +1783,11 @@
                 (reduce (fn [b [p a]] (unify b (:kind p) (:sort a)))
                         {} (map vector (:params routine) args)))
             bound? (fn [k] (every? #(contains? b %) (keep tparam (tree-seq vector? seq k))))]
-        (if (and b (every? bound? kinds))
+        (if (and b (every? bound? kinds)
+                 ;; not `?T` with T an array's, a map's or a function's
+                 (not-any? (fn [k] (some #(and (opt-kind %) (nil? (opt-tag (opt-kind %))))
+                                         (tree-seq vector? seq (substitute b k))))
+                           (remove nil? kinds)))
           (-> routine
               (update :params (fn [ps] (mapv #(update % :kind (partial substitute b)) ps)))
               (update :result #(when % (substitute b %))))
@@ -1816,6 +1920,7 @@
             ;; of the program depends on it.
             body (ghost/strip (ghost/mark (:body routine) (lemma-of (:contracts ctx))))
             names (map :name (:params routine))
+            args (conform-args routine args)
             result (cond ek (:term (allocate! ctx ek "0" (empty-contents ek)))
                          (ref-class k) "0"
                          :else (default-value k))
@@ -1913,7 +2018,7 @@
                      (and (not (:chaotic ctx)) (every? #(contains? now %) heap))))
         (swap! (:defs-used ctx) conj (:name routine))
         (let [k (:result d)
-              terms (concat (map :term args) (map now heap))
+              terms (concat (map :term (conform-args routine args)) (map now heap))
               v {:sort k :term (applied (def-symbol (:name routine)) terms)}]
           (doseq [f (value-facts k (:term v))] (assume! ctx "true" f))
           ;; In a lemma, which must raise nothing, that its precondition
@@ -2414,7 +2519,9 @@
         _ (when (writes? ctx (:args node) false) (fresh-heap! ctx node))
         before-target @heap
         before @assumes
-        s (expression ctx st (if (string? target) {:type :identifier :name target} target) guard mode)
+        ;; a feature of a value that may be nil is called only where it
+        ;; is not, as the type checker sees to it
+        s (unwrap (expression ctx st (if (string? target) {:type :identifier :name target} target) guard mode))
         shown (subvec @assumes (count before))
         target-wrote? (not= before-target @heap)
         after-target @heap
@@ -2436,7 +2543,10 @@
                 (fresh! ctx tk {:opaque (or (:opaque s) target)}))
               s)
             s)
-        k (array-kind (:sort s))]
+        k (array-kind (:sort s))
+        ;; a built-in feature, of a value, an array, a map or a set, takes
+        ;; no argument that may be nil: one that may be is not, there
+        as (if (or (ref-class (:sort s)) (fn-kind (:sort s))) as (mapv unwrap as))]
     (or (cond
           ;; `f.call(x)`, a function value's, or one with no feature named
           (and (fn-kind (:sort s)) (or (nil? (:method node)) (re-matches #"call\d*" (:method node))))
@@ -2506,6 +2616,10 @@
         l r))
     (let [l (expression ctx st left guard mode)
           r (expression ctx st right guard mode)
+          ;; a value that may be nil is compared with `=` as it is, and read
+          ;; as its value by any other operation, which the type checker
+          ;; allows only where it is not nil
+          [l r] (if (#{"=" "/=" "==" "!="} operator) [l r] [(unwrap l) (unwrap r)])
           ;; on Integers: an operand not translated is an Integer nothing
           ;; is known of, so that the operation's obligations remain
           [l r] (if (int-op? ctx node)
@@ -2518,6 +2632,18 @@
         (case operator
           ("=" "/=")
           (cond
+            ;; a value that may be nil: nil only when it is nil; else a
+            ;; value of its kind only when it holds that value
+            (or (and (opt-kind ls) (#{:nil (opt-kind ls)} rs) (not (tparam (opt-kind ls))))
+                (and (opt-kind rs) (#{:nil (opt-kind rs)} ls) (not (tparam (opt-kind rs))))
+                (and (opt-kind ls) (= :nil rs))
+                (and (opt-kind rs) (= :nil ls)))
+            (let [[a b] (if (opt-kind ls) [l r] [r l])
+                  eq (str "(= " (:term a) " " (:term (conform (:sort a) b)) ")")]
+              {:sort :bool :term (if (= "=" operator) eq (negate eq))})
+            ;; two that may be nil, of a type parameter's values: not
+            ;; followed, since `=` on those may not even be reflexive
+            (and (= ls rs) (opt-kind ls) (generic? ls)) nil
             ;; on a type parameter's values, a function nothing is known
             ;; of: `x = x` may be false, as for Real's NaN
             (and (tparam ls) (= ls rs))
@@ -2687,7 +2813,7 @@
                               (<= (- Long/MAX_VALUE) (:value inner) Long/MAX_VALUE))
                        ;; a negative literal
                        {:sort :int :term (smt/int-literal (- (:value inner)))}
-                       (let [e (expression ctx st inner guard mode)
+                       (let [e (unwrap (expression ctx st inner guard mode))
                              e (if (int-op? ctx node) (int-operand ctx e inner) e)]
                          (if (and (= :int (:sort e)) (not (:opaque e)))
                            (let [term (str "(- " (:term e) ")")]
@@ -2735,7 +2861,8 @@
   [ctx st name kind e]
   (cond
     (nil? kind) (-> st (update :store dissoc name) (update :sorts dissoc name))
-    :else (let [v (if (and (:term e) (not (:opaque e))
+    :else (let [e (conform kind e)
+                v (if (and (:term e) (not (:opaque e))
                            (or (= kind (:sort e))
                                ;; an object, or nil, held as of a class above
                                ;; its own: the type checker has checked it
@@ -3153,6 +3280,7 @@
    N, of kind K, is given the value of NODE."
   [ctx st n k o node]
   (let [[e st] (with-heap ctx st #(value-of ctx st node k :check))
+        e (conform k e)
         v (if (and (compatible? k (:sort e)) (:term e) (not (:opaque e)))
             (:term e)
             (:term (fresh! ctx k {:opaque (or (:opaque e) node)})))]
@@ -3609,7 +3737,7 @@
                               (array-kind k) (:term (allocate! ctx (array-kind k) "0" (empty-contents (array-kind k))))
                               (collection? k) (:term (empty-collection! ctx k))
                               (and (ref-class k) (= 3 (count k))) "0"
-                              (#{:int :bool :str :char} k) (default-value k))]
+                              (or (#{:int :bool :str :char} k) (opt-kind k)) (default-value k))]
                     :when v]
               (swap! (:heap ctx) update hn #(str "(store " % " " this-sym " " v ")"))))
         _ (doseq [p params :when (array-kind (:kind p))]
@@ -3769,6 +3897,8 @@
         arrays (into {} (remove (comp tparam val)) arrays)
         av (array-values arrays)
         refs (set (keep (fn [[n sort]] (when (or (ref-class sort) (collection? sort) (generic? sort)
+                                                 ;; nil, or a value: nothing a run is given yet
+                                                 (opt-kind sort)
                                                  (some fn-kind (tree-seq vector? seq sort)))
                                          n))
                         decls))
@@ -3779,8 +3909,7 @@
               (into (:names objects))
               (into (sort (keys loop-values))))
    :small (:small av)
-   :script (str/join
-            "\n"
+   :script (let [lines (vec
             (concat
              ;; function values', of which nothing is known
              (when fns? ["(declare-sort |Fn| 0)" "(declare-const |default:Fn| |Fn|)"])
@@ -3804,10 +3933,20 @@
                (str "(assert " (smt/string-length-limit (smt/symbol-for n)) ")"))
              (for [[n sort] (sort-by key decls) :when (= :char sort)]
                (str "(assert (= (str.len " (smt/symbol-for n) ") 1))"))
+             ;; what holds of the value of one that may be nil, where it is not
+             (for [[n sort] (sort-by key decls) :when (opt-kind sort)
+                   f (value-facts sort (smt/symbol-for n))]
+               (str "(assert " f ")"))
              ;; an attached object is not nil
              (for [[n sort] (sort-by key decls) :when (and (ref-class sort) (= 2 (count sort)))]
                (str "(assert (not (= " (smt/symbol-for n) " 0)))"))
              (for [f facts] (str "(assert " f ")"))
              (for [a assumes] (str "(assert " a ")"))
              [(str "(assert " guard ")")
-              (str "(assert " (negate goal) ")")]))}))
+              (str "(assert " (negate goal) ")")]))
+                 ;; after the sorts of the type parameters, the datatypes of
+                 ;; the values that may be nil the rest names
+                 k (+ (if fns? 2 0) (* 3 (count tparams)))]
+             (str/join "\n" (concat (subvec lines 0 k)
+                                    (opt-declarations (str/join "\n" (subvec lines k)))
+                                    (subvec lines k))))}))

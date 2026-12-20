@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **`nex verify` follows values that may be `nil`.** A `?Integer`,
+  `?Boolean`, `?String`, `?Char` or `?T` is `nil` or a value of its type,
+  read as its value only after a check that it is not `nil`, so
+  `x = nil implies result = 0` and `n > 0 implies result = n` can now be
+  proved. A field `value: ?V` of a `Box[Integer]` is a `?Integer`. A type
+  parameter constrained by `Comparable` can be ordered, with nothing known
+  of the order. No result changes in the examples, none of which takes such
+  a value as a parameter.
+
 - **`nex verify` follows `match`.** Each clause is a branch, taken where
   the object is of the clause's class and its guard holds; each object is
   of the class it was made of, below the type it is held as. With no
