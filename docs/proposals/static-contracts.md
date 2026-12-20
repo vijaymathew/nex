@@ -24,7 +24,7 @@ generic functions, a class's own routines and objects of a generic type
 outside them, and whose second, function values, is done but for following
 a known `fn` into its body; `match`, values that may be `nil` (`?T`,
 `?String`, `?Integer`) and `T -> Comparable` are followed too. `Real` is
-designed as step 14.
+designed as step 14, whose first part, ranges of `Real`, is done.
 
 ## Summary
 
@@ -2612,6 +2612,27 @@ B](#what-is-still-unknown-after-stage-b).)
        rounded outward, in the compile-time check, the type checker's facts
        and `nex verify` for calls. Tested as integer ranges were, against
        running every operation on the special values and random doubles.
+
+       Done. A `Real` range is the doubles from one end to the other, as
+       `<=` orders them, so that `0.0` and `-0.0` are both in it or
+       neither, and whether it may be `NaN`; its ends may be the
+       infinities. No outward rounding was needed: rounding never reverses
+       an order, so an operation's extremes are those of the doubles at
+       the ends, computed in doubles, and exact. `NaN` comes from `NaN`, an
+       infinity minus itself, an infinity times a zero, even one inside the
+       other range (the tests found that one at once), an infinity over an
+       infinity, and a zero over a zero. A divisor that may be zero gives
+       any number, but a zero over it gives a zero or `NaN`. A comparison
+       that holds rules out `NaN` on both sides; one that fails does not,
+       so `not (x < 0.0)` says nothing of `x`, which may be `NaN`, and `x
+       = x` is unknown. The type checker keeps facts of `Real` locals and
+       parameters, and the compile-time check and `nex verify` read
+       preconditions on them; proofs of routines do not follow `Real` yet.
+
+       Measured over `examples/` and `lib/`, 48 more calls with
+       preconditions are proved (622 against 574), and 48 fewer are unknown
+       (967 against 1,015). No example is newly rejected, and nothing else
+       changes.
     2. **`Real` in proofs**: Z3's floating point, the features, the
        obligations of conversions to `Integer`, fields, arrays and the
        values of maps, and running what Z3 finds with `Real` values.

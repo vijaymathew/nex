@@ -1579,9 +1579,11 @@ this never rejects a call that could succeed. At present it decides:
 - calls of free functions and constructors (`create Stack.make(0)`). A call
   of a feature on an object is left to run time: an override in the object's
   class may accept more calls than the routine of its declared type.
-- arguments that are `Integer`, `Boolean` and `Char` constants, or arithmetic
-  on them (`3 - 3`). A variable is not followed, even one set to a constant
-  just before.
+- arguments that are `Integer`, `Boolean`, `Char` and `Real` constants, or
+  arithmetic on them (`3 - 3`, `1.0 / 0.0`). A variable is not followed, even
+  one set to a constant just before. A `Real` follows the doubles: `NaN` is
+  equal to nothing and ordered with nothing, so `sqrt_of(0.0 / 0.0)` cannot
+  meet `x >= 0.0`.
 - assertions made of those values with `+ - * / %`, comparisons, `and`, `or`,
   `implies` and `not`. Anything else, such as a feature call, is undecided.
 

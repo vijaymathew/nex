@@ -2894,7 +2894,7 @@
       (let [msg (static-contracts/refinement-message type-name refinement value)]
         (throw (ex-info msg {:error (type-error msg)}))))))
 
-(declare range-env type-kind)
+(declare range-env type-kind range-kind)
 
 (defn- call-arguments
   "{parameter name -> {:range r :node argument :known? k}} for each of
@@ -2906,7 +2906,7 @@
   (when-let [known (range-env env (mapcat static-contracts/names-read args) proof?)]
     (into {}
           (keep (fn [[{:keys [name type]} arg]]
-                  (when-let [kind (type-kind env type)]
+                  (when-let [kind (range-kind env type)]
                     (let [v (:value (ranges/evaluate known arg))
                           known? (and (map? v) (= kind (:kind v)))]
                       [name {:range (cond known? v
@@ -3733,6 +3733,15 @@
       "String" :str
       nil)))
 
+(defn- range-kind
+  "The kind of range the type checker keeps facts of for a value of type
+   T: type-kind's, or :real for a Real. nex.prove follows no Real yet, so
+   prove-kind keeps to type-kind."
+  [env t]
+  (or (type-kind env t)
+      (when (or (string? t) (map? t))
+        (when (= "Real" (expand-type-aliases env t)) :real))))
+
 (declare prove-kind)
 
 (defn opt-kind
@@ -3856,12 +3865,12 @@
 (defn- fact-kind
   "The kind of range NAME can have facts of, as ENV sees it: :int for an
    Integer local or parameter, :bool for a Boolean one, :str for a String
-   one, else nil."
+   one, :real for a Real one, else nil."
   [env name]
   (when (and (string? name)
              (not (field-var? env name))
              (not (closure-assigned? env name)))
-    (type-kind env (env-lookup-var env name))))
+    (range-kind env (env-lookup-var env name))))
 
 (defn- refinement-range
   "The values of refinement type TYPE-NAME (`Quantity`), of kind KIND: those

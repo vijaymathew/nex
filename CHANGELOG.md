@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **`Real` preconditions are checked.** The type checker and `nex verify`
+  now know what range a `Real` is in and whether it may be `NaN`: inside
+  `if x > 0.0 then`, a call requiring `x >= 0.0` is proved, and
+  `sqrt_of(0.0 / 0.0)` is rejected at compile time, since `NaN` is never
+  `>= 0.0`. A comparison that fails says nothing of a value that may be
+  `NaN`, so `not (x < 0.0)` does not prove `x >= 0.0`. 48 more calls in
+  the examples are proved.
+
 - **`nex verify` follows values that may be `nil`.** A `?Integer`,
   `?Boolean`, `?String`, `?Char` or `?T` is `nil` or a value of its type,
   read as its value only after a check that it is not `nil`, so

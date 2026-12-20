@@ -85,6 +85,14 @@ inside `if name /= "" then`, a call requiring `name.length > 0` is proved,
 and so is one requiring `s.length >= 3` given `t + "!!!"`, whatever `t`
 is. Lengths are counted in characters, as `length` counts them.
 
+A `Real` is known as the numbers it may be between, and whether it may be
+`NaN`. Every comparison with `NaN` is false, so a comparison that holds
+rules `NaN` out, and one that fails does not: inside `if x > 0.0 then`, a
+call requiring `x >= 0.0` is proved, but inside `if not (x < 0.0) then`
+it is unknown, since `x` may be `NaN` there. Arithmetic follows the
+doubles: `x - 1.0` of an `x` above 1.0 is positive, a divisor that may be
+zero gives an infinity or `NaN`, and nothing raises.
+
 A condition the code has already checked is known too. Inside `if
 is_cell_name(name) then`, a call that requires `is_cell_name(name)` is
 proved, and inside `if g.has_node(n) then`, a call `g.degree(n)` whose
@@ -127,7 +135,7 @@ precondition, except for the last item, a `let`'s value, and for checked
 conditions. A `let`'s value is left out so that a program can still put a
 bad value in a variable to show a precondition failing when it runs.
 `nex verify` reports such a call as failed. So far the values of variables
-are followed only for `Integer`, `Boolean` and `String`.
+are followed only for `Integer`, `Boolean`, `String` and `Real`.
 
 In the example above, the second call to `percent` is proved, since
 `count` is 1 or more inside the `if`.

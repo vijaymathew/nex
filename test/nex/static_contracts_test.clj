@@ -134,9 +134,30 @@ end
             (type-check-errors "function f(c: Char) require not_space: c /= #32 do end\nf(#32)")))
   (is (type-checks? "function f(c: Char) require not_x: c /= #x do end\nf(#y)")))
 
+(deftest real-arguments
+  (testing "a constant"
+    (is (= ["This call to f can never meet its precondition `pos` (r > 0.0), since r is -1.0. The call would always fail."]
+           (type-check-errors "function f(r: Real) require pos: r > 0.0 do end\nf(-1.0)"))))
+  (testing "NaN meets no comparison"
+    (is (= ["This call to f can never meet its precondition `non_negative` (r >= 0.0), since r is NaN. The call would always fail."]
+           (type-check-errors "function f(r: Real) require non_negative: r >= 0.0 do end\nf(0.0 / 0.0)")))
+    (is (type-checks? "function f(r: Real) require not_negative: not (r < 0.0) do end\nf(0.0 / 0.0)")))
+  (testing "-0.0 is 0.0"
+    (is (seq (type-check-errors "function f(r: Real) require pos: r > 0.0 do end\nf(-0.0)")))
+    (is (type-checks? "function f(r: Real) require zero: r = 0.0 do end\nf(-0.0)")))
+  (testing "each operation rounds"
+    (is (type-checks? "function f(r: Real) require big: r > 1.0e308 do end\nf(1.0e308 * 10.0)"))
+    (is (seq (type-check-errors "function f(r: Real) require exact: r = 0.3 do end\nf(0.1 + 0.2)"))))
+  (testing "a fact of the caller"
+    (is (seq (type-check-errors "function f(r: Real) require pos: r > 0.0 do end
+function g(x: Real) require neg: x < 0.0 do f(x) end")))
+    (testing "x at most 0.0, or NaN: neither is above 0.0"
+      (is (seq (type-check-errors "function f(r: Real) require pos: r > 0.0 do end
+function g(x: Real) require not_pos: not (x > 0.0) do f(x) end"))))
+    (is (type-checks? "function f(r: Real) require non_neg: r >= 0.0 do end
+function g(x: Real) require not_neg: not (x < 0.0) do f(x) end"))))
+
 (deftest unsupported-parameter-types-are-not-checked
-  (testing "a Real parameter"
-    (is (type-checks? "function f(r: Real) require pos: r > 0.0 do end\nf(-1.0)")))
   (testing "a String's other features"
     (is (type-checks? "function f(s: String) require upper: s = s.to_upper do end\nf(\"a\")"))))
 
