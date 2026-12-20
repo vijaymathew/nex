@@ -248,9 +248,27 @@ function f(a, b: Integer)
         (try
           (spit file "#!/bin/sh\nexit 3\n")
           (.setExecutable file true)
-          (is (nil? (z3/check (.getPath file) (repeat 2000 {:script (apply str (repeat 200 ";"))})))
-              "more than a pipe holds, so writing it fails")
+          (is (nil? (z3/check (.getPath file) (repeat 100 {:script (apply str (repeat 10000 ";"))})))
+              "each batch more than a pipe holds, so writing it fails")
           (is (= [:unknown] (map :result (verified related (.getPath file)))))
+          (finally (.delete file)))))
+    (testing "a batch stopped for taking too long loses only its own queries"
+      (let [file (java.io.File/createTempFile "z3-slow" ".sh")]
+        (try
+          (spit file (str "#!/bin/sh\n"
+                          "input=$(cat)\n"
+                          "case \"$input\" in *slow-query*) exec sleep 20;; esac\n"
+                          "echo \"$input\" | grep -o 'nex-query-[0-9]*' | while read m; do echo \"$m\"; echo unsat; done\n"))
+          (.setExecutable file true)
+          (with-redefs [nex.z3/batch-seconds 3]
+            (let [answers (z3/check (.getPath file)
+                                    (concat (repeat 40 {:script "(assert true)"})
+                                            [{:script "; slow-query"}]))]
+              (is (= 41 (count answers)))
+              (is (every? #(= :unsat (:status %)) (take 40 answers)))
+              (is (= :unknown (:status (last answers)))))
+            (is (nil? (z3/check (.getPath file) [{:script "; slow-query"}]))
+                "and when every batch is stopped, Z3 could not be run"))
           (finally (.delete file)))))
     (testing "a call ranges prove is not asked"
       (stand-in "sat" "((|a| 5))"

@@ -58,27 +58,27 @@
   require
     two: xs.length = 2
   do
-    result := xs.get(1) + 100 / r.to_real.round
+    result := xs.get(1) + 100 / r.bitwise_and(-1)
   end
 
 function negated(r: Integer): Integer
   do
-    result := -(r.to_real.round)
+    result := -(r.bitwise_and(-1))
   end
 
 function absolute(r: Integer): Integer
   do
-    result := (r.to_real.round).abs
+    result := (r.bitwise_and(-1)).abs
   end
 
 function at(s: String, r: Integer): Char
   do
-    result := s.char_at(r.to_real.round)
+    result := s.char_at(r.bitwise_and(-1))
   end
 
 function part(s: String, r: Integer): String
   do
-    result := s.substring(0, r.to_real.round)
+    result := s.substring(0, r.bitwise_and(-1))
   end
 
 function shouted(s: String): Char
@@ -95,7 +95,7 @@ function first_up(s: String): Char
 
 function real_ops(x: Integer): Real
   do
-    result := x.to_real.round.to_real / 0.0
+    result := x.to_real / 0.0 + x.to_real.sqrt * 2.0
   end
 " path)]
       (testing "an operation on Integers with an operand not translated"
@@ -103,7 +103,7 @@ function real_ops(x: Integer): Real
                (kinds (get found "divides")))
             (get found "divides"))
         (testing "with that part as the reason"
-          (is (re-find #"depends on `r.to_real.round`"
+          (is (re-find #"depends on `r.bitwise_and\(-1\)`"
                        (#'v/obligation-reason (last (get found "divides"))))))
         (is (= [[:overflow :unknown]] (kinds (get found "negated")))))
       (testing "`abs` of an Integer not translated"

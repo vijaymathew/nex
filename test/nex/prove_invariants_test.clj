@@ -344,7 +344,7 @@ function pay(a: Account)
   (with-z3 [path]
     (let [ps (proofs "class Pen
   feature
-    radius: Real
+    label: String
     count: Integer
     bump
       do
@@ -355,10 +355,10 @@ function pay(a: Account)
   create
     make
       do
-        radius := 1.0
+        label := \"A\"
       end
   invariant
-    non_negative: radius >= 0.0
+    non_negative: label.to_upper = label
     small: count <= 100
 end
 

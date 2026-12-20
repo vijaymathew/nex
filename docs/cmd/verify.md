@@ -248,18 +248,18 @@ returns. That it does return is shown by its variant (see
 [Recursion](#recursion)).
 
 A routine is proved when each of its parameters is an `Integer`, a
-`Boolean`, a `String`, a `Char`, an `Array` of one of these, or an object
+`Boolean`, a `String`, a `Char`, a `Real`, an `Array` of one of these, or an object
 of one of the program's classes (see [Objects](#objects)), and it has no
 `rescue`. What `nex verify` does not follow yet is reported instead of
 guessed at:
 
-- a field of a type not followed, a `Real`, or a feature call other than
-  these: of a `String`, `length`, `index_of`, `contains`, `starts_with`,
+- a field of a type not followed, or a feature call other than these: of
+  a `String`, `length`, `index_of`, `contains`, `starts_with`,
   `ends_with`, `substring`, `char_at`, `trim`, `to_integer` and
-  `to_string`; of an `Integer`, `to_string`, `to_integer`, `abs`, `min`
-  and `max`; of a `Char`, `to_string` and `to_integer`; of a `Boolean`,
-  `to_string`; and of an array (see [Arrays](#arrays)). The reason names
-  it;
+  `to_string`; of an `Integer`, `to_string`, `to_integer`, `to_real`,
+  `abs`, `min` and `max`; of a `Real`, those under [Reals](#reals); of a
+  `Char`, `to_string` and `to_integer`; of a `Boolean`, `to_string`; and
+  of an array (see [Arrays](#arrays)). The reason names it;
 - a block with a `rescue`: what it asks is not checked, and what it
   assigns is not known after it.
 
@@ -313,9 +313,41 @@ n < 1000`, it is; over the whole range of `Integer`, Z3 gives up.
 Every proof is checked by the tests against running the routine for each
 input in small ranges.
 
+### Reals
+
+A `Real` is followed as the double it is, with each operation rounding as
+the runtime's does, so nothing is proved that holds of real numbers but
+not of doubles: `x = x` is false when `x` is `NaN`, and `(a + b) - b = a`
+is not proved. `+ - * /`, negation, the comparisons, `abs`, `min`, `max`
+and `sqrt` are followed, and an `Integer` with a `Real`, or `to_real` of
+one, is its double. The other features of a `Real` give a double nothing
+is known of. Nothing on a `Real` raises but `round`, `floor`, `ceiling`
+and `truncate`, which raise for `NaN`, the infinities and a value with no
+`Integer`; each is an obligation.
+
+```nex
+function half(x: Real): Integer
+  require
+    small: x >= 0.0 and x <= 1000.0
+  do
+    result := (x / 2.0).round
+  end
+```
+
+Here `round` is proved to have a value. Without `small`, the obligation
+fails: Z3 finds a double too large for an `Integer`, such as
+`1.1235582092889474E307`, and running `half` with it raises.
+
+A run with a `Real` Z3 found writes it as the double it is: `NaN` as
+`(0.0 / 0.0)`, and the infinities as `(1.0 / 0.0)` and `(-1.0 / 0.0)`.
+Z3 decides comparisons and sums quickly, but often gives up on a product
+or a quotient of two values; a map with `Real` keys and a set of `Real`s
+are not followed. In a call's precondition, a `Real` is still decided only
+by what is known of its range (see [What it proves](#what-it-proves)).
+
 ### Arrays
 
-An array of `Integer`s, `Boolean`s, `String`s or `Char`s is followed:
+An array of `Integer`s, `Boolean`s, `String`s, `Char`s or `Real`s is followed:
 its `length`, `is_empty`, `get`, `set`, `add`, `add_at` and `remove`, the
 new arrays `reverse`, `clone`, `take`, `drop`, `slice`, `concat` and
 `sort` make (what `sort` puts where is not followed), `[a, b]`, and
@@ -721,11 +753,11 @@ Here `make` and `deposit` keep `non_negative`. A class `Capped`, inheriting
 from `Account` with the invariant `small: balance < 100`, would make
 `small` an obligation where `deposit` ends too, which nothing shows.
 
-A clause with a part `nex verify` does not follow, such as a `Real` field
-in `pen_radius >= 0.0`, would be unknown before every qualified call, and
+A clause with a part `nex verify` does not follow, such as a `String`'s
+`to_upper` in `label.to_upper = label`, would be unknown before every qualified call, and
 there are many. So it is an obligation only where a routine ends; before
 a call it is left unchecked, and the report notes it once for the
-routine: "does not check `Canvas`'s non_negative_pen before its calls".
+routine: "does not check `Tag`'s upper before its calls".
 Nothing of it is assumed either, so no proof relies on it.
 
 ### `all`, `any` and pure functions
@@ -1276,8 +1308,9 @@ The reason says what to do next:
 - *not a condition nex verify understands*: the precondition uses something
   `nex verify` cannot follow yet, such as a feature call other than a
   string's `length`. The part it names is what it would need to learn.
-- *x is a Real, which nex verify does not follow yet*: the condition reads a
-  parameter whose type is not `Integer`, `Boolean` or `String`.
+- *x is an Any, which nex verify does not follow yet*: the condition reads a
+  parameter whose type is not `Integer`, `Boolean`, `String`, `Char` or
+  `Real`.
 - *nothing here shows that is_cell_name(name) holds*: the condition is one
   the code could check first. An `if` or a `require` that checks it would
   prove the call.

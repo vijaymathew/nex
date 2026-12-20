@@ -78,7 +78,7 @@
 ;; Terms
 
 (def ^:private default-values
-  {:int "0" :bool "false" :str "\"\"" :char (smt/char-literal 0)})
+  {:int "0" :bool "false" :str "\"\"" :char (smt/char-literal 0) :real "(_ +zero 11 53)"})
 
 (declare tparam fn-kind opt-kind none-of)
 
@@ -281,7 +281,7 @@
       :tparam (tparam-sort-name (second sort))
       :opt (str "|Opt:" (opt-tag (second sort)) "|")
       :fn "|Fn|")
-    ({:int "Int" :bool "Bool" :str "String" :char "String" :lengths "(Array Int Int)" :nil "Int"} sort)))
+    ({:int "Int" :bool "Bool" :str "String" :char "String" :real "Float64" :lengths "(Array Int Int)" :nil "Int"} sort)))
 
 (defn- value-facts
   "What holds of every value TERM of kind KIND: an Integer fits in 64 bits,
@@ -375,6 +375,23 @@
       e
       (fresh! ctx :int {:opaque (or (:opaque e) part)}))))
 
+(declare assume!)
+
+(defn- real-named
+  "E, a value whose term does something with a Real, a comparison's or a
+   conversion's: as a fresh value of its sort, defined to be that term by a
+   fact of its own. A path condition, or another term, then names it, not
+   floating point: where the goal reads no Real, the definition is left out
+   (nex.prove/query), and the rest is told what it would be if the Real
+   were not followed. Inside a quantifier's body, where a value made would
+   stop the quantifier being followed, E as it is."
+  [ctx e]
+  (if (or (:quantified? ctx) (not (:term e)) (:opaque e))
+    e
+    (let [v (fresh! ctx (:sort e) nil)]
+      (assume! ctx "true" (str "(= " (:term v) " " (:term e) ")"))
+      (assoc e :term (:term v)))))
+
 (defn- origins-in
   "Where the fresh values TERM reads came from (fresh!), in the order they
    were made. A value that joins others after an `if` ({:join [term ...]})
@@ -402,7 +419,7 @@
     (into {} (keep (fn [sym]
                      (let [o (get origins sym)]
                        (when (and (:loop o)
-                                  (#{:int :bool :str :char} (get decls (subs sym 1 (dec (count sym))))))
+                                  (#{:int :bool :str :char :real} (get decls (subs sym 1 (dec (count sym))))))
                          [(subs sym 1 (dec (count sym))) (select-keys o [:name :at])]))))
           (distinct (re-seq #"\|nex#\d+\|" term)))))
 
@@ -1334,7 +1351,7 @@
   "NODE, `[a, b, ...]`, a new array, of element kind KIND when it is `[]`."
   [ctx st node guard mode kind]
   (let [es (mapv #(expression ctx st % guard mode) (:elements node))
-        k (or kind (some #(when (#{:int :bool :str :char} (:sort %)) (:sort %)) es))]
+        k (or kind (some #(when (#{:int :bool :str :char :real} (:sort %)) (:sort %)) es))]
     (if (and k (followed? ctx k) (every? #(or (nil? (:sort %)) (= k (:sort %))) es))
       (let [terms (mapv #(if (= k (:sort %)) (:term %) (:term (fresh! ctx k {:opaque node}))) es)]
         (apply with-opaque
@@ -1519,7 +1536,7 @@
         [k0 v0] (first pairs)
         ck (or ck (when (and k0 (#{:int :bool :str :char} (:sort k0)))
                     (if map?
-                      (when (#{:int :bool :str :char} (:sort v0)) [:map (:sort k0) (:sort v0)])
+                      (when (#{:int :bool :str :char :real} (:sort v0)) [:map (:sort k0) (:sort v0)])
                       [:set (:sort k0)])))
         parts (mapcat identity pairs)]
     (if (and ck (followed-collection? ctx ck)
@@ -1581,7 +1598,7 @@
         ;; not said: as a quantifier over every question after it, it can
         ;; cost Z3 seconds a question.
         listed (fn [ak]
-                 (when (and (#{:int :bool :str :char} ak) (followed? ctx ak))
+                 (when (and (#{:int :bool :str :char :real} ak) (followed? ctx ak))
                    (value [:array ak] (:term (allocate! ctx ak @n (:term (fresh! ctx [:contents ak] nil)))))))
         other (fn []
                 ;; another set of the same kind: what it holds, and how many
@@ -2205,6 +2222,59 @@
           ["trim" []] (value :str (trimmed! ctx t))
           {:opaque node})))))
 
+(def ^:private real-functions
+  "The features of a Real that give a Real Z3 has no function for: what one
+   gives is a double nothing more is known of."
+  #{"cbrt" "exp" "log" "log10" "log2" "power" "sin" "sinh" "cosh" "tanh" "cos" "tan"
+    "asin" "acos" "atan" "atan2" "to_radians" "to_degrees" "sign" "clamp" "hypot"})
+
+(def ^:private integer-reals
+  "-2^63 and 2^63, as Z3 doubles: a Real converts to an Integer when it is
+   at least the first and less than the second."
+  [(smt/real-literal -9.223372036854775808E18) (smt/real-literal 9.223372036854775808E18)])
+
+(defn- real-feature
+  "NODE, a call of feature METHOD of the Real V (translated), with its
+   arguments AS: as Z3's, by VALUE; nil when it is not one followed.
+
+   `abs`, `min` and `max` are written out as the runtime computes them:
+   `abs` keeps -0.0 and NaN, `min` and `max` give their target when it is
+   NaN, else the smaller (larger) one, or the argument when neither is,
+   so that 0.0.min(-0.0) is -0.0 and (-0.0).min(0.0) is 0.0. `sqrt` is
+   IEEE's, as Java's is.
+
+   `round`, `floor`, `ceiling` and `truncate` raise on NaN, an infinity,
+   and a value with no Integer: an obligation each (:conversion), that
+   the value is at least -2^63 and less than 2^63. For `round` the runtime
+   checks that of the value itself, and for the others of what they round
+   it to, which, the doubles near 2^63 being 1024 apart, holds just when
+   it holds of the value. It is said in floating point, which Z3 decides
+   at once; through Z3's reals, it gives up. The Integer each gives is
+   Z3's conversion of the double rounded so, and `round` is floor(x +
+   1/2), computed exactly, as Java's Math.round is: the floor, plus one
+   when what is left, exact in doubles, is a half or more."
+  [ctx {:keys [method] :as node} v as guard mode value]
+  (let [t (:term v)
+        [a] (map :term as)
+        [lo hi] integer-reals
+        to-int (fn [mode] (str "(sbv_to_int ((_ fp.to_sbv 64) " mode " " t "))"))
+        converted (fn [term]
+                    (check! ctx mode guard (str "(and (fp.geq " t " " lo ") (fp.lt " t " " hi "))")
+                            {:kind :conversion :node node})
+                    (real-named ctx (value :int term)))]
+    (case [method (mapv :sort as)]
+      ["abs" []] (value :real (str "(ite (fp.lt " t " (_ +zero 11 53)) (fp.neg " t ") " t ")"))
+      ["sqrt" []] (value :real (str "(fp.sqrt RNE " t ")"))
+      ["min" [:real]] (value :real (str "(ite (fp.isNaN " t ") " t " (ite (fp.lt " t " " a ") " t " " a "))"))
+      ["max" [:real]] (value :real (str "(ite (fp.isNaN " t ") " t " (ite (fp.gt " t " " a ") " t " " a "))"))
+      ["floor" []] (converted (to-int "RTN"))
+      ["ceiling" []] (converted (to-int "RTP"))
+      ["truncate" []] (converted (to-int "RTZ"))
+      ["round" []] (converted (str "(+ " (to-int "RTN") " (ite (fp.geq (fp.sub RNE " t " (fp.roundToIntegral RTN " t
+                                   ")) " (smt/real-literal 0.5) ") 1 0))"))
+      ["to_string" []] (fresh! ctx :str {:opaque node})
+      (when (real-functions method) (fresh! ctx :real {:opaque node})))))
+
 (defn- value-feature
   "NODE, a call of a feature of the Integer, Boolean or Char V
    (translated), as Z3's: nil when it is not one of those followed. `abs`
@@ -2239,7 +2309,10 @@
         [:bool "to_string" []] (value :str (str "(ite " t " \"true\" \"false\")"))
         [:char "to_string" []] (value :str t)
         [:char "to_integer" []] (value :int (str "(str.to_code " t ")"))
-        nil))))
+        ;; rounded to the nearest double, ties to even, as Java converts
+        [:int "to_real" []] (value :real (str "((_ to_fp 11 53) RNE (to_real " t "))"))
+        (when (= :real (:sort v))
+          (real-feature ctx node v as guard mode value))))))
 
 (defn- fn-literal? [node]
   (and (map? node) (= :anonymous-function (:type node))))
@@ -2329,7 +2402,8 @@
                :old (:old st)}
           sub-ctx (cond-> (-> ctx
                               (update :captured #(apply disj (set %) own))
-                              (update :locals assoc name kind))
+                              (update :locals assoc name kind)
+                              (assoc :quantified? true))
                     (= :assume mode) (assoc :obligations (atom []) :unfollowed (atom []) :loops (atom [])))
           v (try (run sub-ctx sub g)
                  (finally (reset! (:heap ctx) heap)))
@@ -2558,7 +2632,7 @@
           (with-opaque {:sort :int :term (str "(str.len " (:term s) ")")} s)
           (and (= :str (:sort s)) (string-features (:method node)))
           (string-feature ctx node s as guard mode)
-          (#{:int :bool :char} (:sort s))
+          (#{:int :bool :char :real} (:sort s))
           (value-feature ctx node s as guard mode)
           (and k (followed? ctx k))
           (array-feature ctx node s k as guard mode)
@@ -2625,6 +2699,13 @@
           [l r] (if (int-op? ctx node)
                   [(int-operand ctx l left) (int-operand ctx r right)]
                   [l r])
+          ;; an Integer with a Real is that Integer's double
+          to-real (fn [e] (if (and (= :int (:sort e)) (:term e) (not (:opaque e)))
+                            (assoc e :sort :real :term (str "((_ to_fp 11 53) RNE (to_real " (:term e) "))"))
+                            e))
+          [l r] (if (and (#{"+" "-" "*" "/"} operator) (some #(= :real (:sort %)) [l r]))
+                  [(to-real l) (to-real r)]
+                  [l r])
           ls (:sort l) rs (:sort r)
           lt (:term l) rt (:term r)]
       (if-not (and ls rs (not (:opaque l)) (not (:opaque r)) (not= :void ls) (not= :void rs))
@@ -2632,6 +2713,10 @@
         (case operator
           ("=" "/=")
           (cond
+            ;; Reals by IEEE's `=`: NaN equals nothing, and -0.0 equals 0.0
+            (= :real ls rs)
+            (let [eq (:term (real-named ctx {:sort :bool :term (str "(fp.eq " lt " " rt ")")}))]
+              {:sort :bool :term (if (= "=" operator) eq (negate eq))})
             ;; a value that may be nil: nil only when it is nil; else a
             ;; value of its kind only when it holds that value
             (or (and (opt-kind ls) (#{:nil (opt-kind ls)} rs) (not (tparam (opt-kind ls))))
@@ -2668,6 +2753,10 @@
           (cond
             (= :int ls rs)
             {:sort :bool :term (str "(" operator " " lt " " rt ")")}
+            ;; false when either is NaN
+            (= :real ls rs)
+            (real-named ctx {:sort :bool :term (str "(" ({"<" "fp.lt" "<=" "fp.leq" ">" "fp.gt" ">=" "fp.geq"} operator)
+                                                    " " lt " " rt ")")})
             ;; Chars, by code point
             (= :char ls rs)
             {:sort :bool :term (case operator
@@ -2683,19 +2772,28 @@
               {:sort :int :term term})
             (and (= "+" operator) (= :str ls rs))
             {:sort :str :term (str "(str.++ " lt " " rt ")")}
+            ;; rounded to the nearest double, ties to even; nothing raises
+            (= :real ls rs)
+            {:sort :real :term (str "(" ({"+" "fp.add" "-" "fp.sub" "*" "fp.mul"} operator) " RNE " lt " " rt ")")}
             :else {:opaque node})
           ("/" "%")
+          (if (= :real ls rs)
+            (if (= "/" operator)
+              {:sort :real :term (str "(fp.div RNE " lt " " rt ")")}
+              ;; Java's remainder, not IEEE's (fp.rem)
+              (fresh! ctx :real {:opaque node}))
           (when (= :int ls rs)
             (let [term (str "(" (if (= "/" operator) "nex-div" "nex-mod") " " lt " " rt ")")]
               (check! ctx mode guard
                       (conj-all [(str "(not (= " rt " 0))")
                                  (when (= "/" operator) (str "(int64 " term ")"))])
                       {:kind :division :node node})
-              {:sort :int :term term}))
+              {:sort :int :term term})))
           "^"
-          (if (= :int ls rs)
-            (power ctx node l r guard mode)
-            {:opaque node})
+          (cond
+            (= :int ls rs) (power ctx node l r guard mode)
+            (some #{:real} [ls rs]) (fresh! ctx :real {:opaque node})
+            :else {:opaque node})
           {:opaque node})))))
 
 (defn expression
@@ -2719,6 +2817,9 @@
                 {:opaque node})
       :char (if-let [lit (smt/char-literal (:value node))]
               {:sort :char :term lit}
+              {:opaque node})
+      :real (if (number? (:value node))
+              {:sort :real :term (smt/real-literal (:value node))}
               {:opaque node})
       :old (let [old-st (assoc st :store (:old st))
                  saved @(:heap ctx)]
@@ -2774,7 +2875,7 @@
                     e)
                   :else
                 (if (and (= "Array" (:class-name node)) (= "filled" (:constructor node)) (= 2 (count as))
-                         (= :int (:sort n)) (#{:int :bool :str :char} k) (followed? ctx k))
+                         (= :int (:sort n)) (#{:int :bool :str :char :real} k) (followed? ctx k))
                   ;; it raises for a negative size
                   (do (assume! ctx guard (str "(>= " (:term n) " 0)"))
                       (apply with-opaque
@@ -2815,11 +2916,14 @@
                        {:sort :int :term (smt/int-literal (- (:value inner)))}
                        (let [e (unwrap (expression ctx st inner guard mode))
                              e (if (int-op? ctx node) (int-operand ctx e inner) e)]
-                         (if (and (= :int (:sort e)) (not (:opaque e)))
+                         (cond
+                           (and (= :int (:sort e)) (not (:opaque e)))
                            (let [term (str "(- " (:term e) ")")]
                              (check! ctx mode guard (str "(int64 " term ")") {:kind :overflow :node node})
                              {:sort :int :term term})
-                           {:opaque (or (:opaque e) node)}))))
+                           (and (= :real (:sort e)) (not (:opaque e)))
+                           {:sort :real :term (str "(fp.neg " (:term e) ")")}
+                           :else {:opaque (or (:opaque e) node)}))))
                (do (when (writes? ctx node false) (fresh-heap! ctx node))
                    {:opaque node}))
       :binary (or (binary ctx st node guard mode) {:opaque node})
@@ -3423,7 +3527,7 @@
                      c (class-chain ctx (ref-class k))
                      [f fk] (get-in (:classes ctx) [c :fields])
                      :let [hn (field-heap-name c f)]
-                     :when (and (#{:int :bool :str :char} fk) (contains? *field-kinds* hn))
+                     :when (and (#{:int :bool :str :char :real} fk) (contains? *field-kinds* hn))
                      :let [n (if (and (= "this" o) (not (contains? names f))) f (str o "." f))]]
                  [n (str "(define-fun " (smt/symbol-for n) " () " (sort-name fk) " (select "
                          (smt/symbol-for hn) " " (smt/symbol-for o) "))")]))]
@@ -3737,7 +3841,7 @@
                               (array-kind k) (:term (allocate! ctx (array-kind k) "0" (empty-contents (array-kind k))))
                               (collection? k) (:term (empty-collection! ctx k))
                               (and (ref-class k) (= 3 (count k))) "0"
-                              (or (#{:int :bool :str :char} k) (opt-kind k)) (default-value k))]
+                              (or (#{:int :bool :str :char :real} k) (opt-kind k)) (default-value k))]
                     :when v]
               (swap! (:heap ctx) update hn #(str "(store " % " " this-sym " " v ")"))))
         _ (doseq [p params :when (array-kind (:kind p))]
@@ -3887,13 +3991,108 @@
      :defines (vec (mapcat :defines parts))
      :small (vec (mapcat :small parts))}))
 
+(defn- reads-real?
+  "Whether the Z3 term TERM does anything with a Real: an operation, a
+   comparison or a literal of floating point."
+  [term]
+  (boolean (re-find #"\(fp[ .]|\(_ (NaN|[+-]zero|[+-]oo) 11 53\)|\(_ to_fp " term)))
+
+(defn- top-level-parts
+  "The parts of the Z3 term TEXT, a list: what is between its parentheses,
+   split where its own items end. A string literal and a quoted symbol are
+   one item each, whatever they hold."
+  [^String text]
+  (let [n (count text)]
+    (loop [i 1 depth 0 start 1 parts []]
+      (if (>= i n)
+        parts
+        (let [c (.charAt text i)]
+          (cond
+            (= c \") (let [j (loop [j (inc i)]
+                               (cond (>= j n) j
+                                     (and (= \" (.charAt text j)) (< (inc j) n) (= \" (.charAt text (inc j)))) (recur (+ j 2))
+                                     (= \" (.charAt text j)) j
+                                     :else (recur (inc j))))]
+                       (recur (inc j) depth start parts))
+            (= c \|) (let [j (or (str/index-of text "|" (inc i)) n)] (recur (inc j) depth start parts))
+            (= c \() (recur (inc i) (inc depth) start parts)
+            (and (= c \)) (zero? depth)) (let [t (str/trim (subs text start i))]
+                                          (recur (inc i) depth (inc i) (if (seq t) (conj parts t) parts)))
+            (= c \)) (recur (inc i) (dec depth) start parts)
+            (and (Character/isWhitespace c) (zero? depth))
+            (let [t (str/trim (subs text start i))]
+              (recur (inc i) depth (inc i) (if (seq t) (conj parts t) parts)))
+            :else (recur (inc i) depth start parts)))))))
+
+(defn- conjuncts
+  "The conjuncts of the Z3 term TERM: its parts, at any depth, when it is
+   an `and`, else TERM itself."
+  [term]
+  (if (str/starts-with? term "(and ")
+    (mapcat conjuncts (rest (top-level-parts term)))
+    [term]))
+
+(defn- fact-parts
+  "The facts the Z3 term TERM, a fact, says at once: its conjuncts, and of
+   each implication, `(=> g c)`, one implication from g for each conjunct
+   of c."
+  [term]
+  (mapcat (fn [part]
+            (if (str/starts-with? part "(=> ")
+              (let [[_ g c :as items] (top-level-parts part)]
+                (if (= 3 (count items))
+                  (map #(str "(=> " g " " % ")") (conjuncts c))
+                  [part]))
+              [part]))
+          (conjuncts term)))
+
+(defn- without-reals
+  "What a query of a goal that reads no Real is told of what holds: of
+   FACTS, ASSUMES and GUARD, the parts that do nothing with a Real
+   (fact-parts). Telling Z3 less can only leave more unproved, never prove
+   what is false: an implication whose condition reads a Real is left out
+   whole, never weakened to one with less of its condition. What is known
+   of Reals rarely bears on an Integer's or a String's, but it costs Z3
+   most of its work, since it turns each floating-point operation into a
+   circuit. [facts assumes guard]"
+  [facts assumes guard]
+  (let [kept (fn [fact] (if (reads-real? fact) (remove reads-real? (fact-parts fact)) [fact]))]
+    ;; What reads no Real is kept as it is: the query of a routine with no
+    ;; Real in it is the same as before Reals were followed.
+    [(mapcat kept facts)
+     (mapcat kept assumes)
+     (if (reads-real? guard) (conj-all (remove reads-real? (conjuncts guard))) guard)]))
+
+(defn- real-names
+  "The fresh values ASSUMES define, each by a fact `(= |nex#n| term)`
+   (real-named), whose term does something with a Real, or names one of
+   these."
+  [assumes]
+  (let [defs (keep #(when-let [[_ sym term] (re-matches #"(?s)\(= (\|nex#\d+\|) (.*)\)" %)] [sym term])
+                   assumes)]
+    (loop [found #{}]
+      (let [more (into found (for [[sym term] defs
+                                   :when (and (not (found sym))
+                                              (or (reads-real? term) (some #(str/includes? term %) found)))]
+                               sym))]
+        (if (= more found) found (recur more))))))
+
+(defn- goal-reads-real?
+  "Whether GOAL does something with a Real, itself or through a value
+   ASSUMES define by one (real-names)."
+  [goal assumes]
+  (or (reads-real? goal)
+      (let [names (real-names assumes)]
+        (boolean (some #(str/includes? goal %) names)))))
+
 (defn query
   "OBLIGATION of a routine whose obligations are PROVED (obligations), as a
    query for nex.z3/check: {:script :names :small}, SMALL what keeps the
    values of the names small enough for a run, beyond each Integer's
    bounds."
   [{:keys [decls facts params arrays objects definitions]} {:keys [guard goal assumes loop-values]}]
-  (let [;; values of a type parameter's sort, nothing a run can be given
+  (let [[facts assumes guard] (if (goal-reads-real? goal assumes) [facts assumes guard] (without-reals facts assumes guard))
+        ;; values of a type parameter's sort, nothing a run can be given
         arrays (into {} (remove (comp tparam val)) arrays)
         av (array-values arrays)
         refs (set (keep (fn [[n sort]] (when (or (ref-class sort) (collection? sort) (generic? sort)

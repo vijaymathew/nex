@@ -53,6 +53,7 @@
   (case kind
     :int {:t :int :v (long (if (integer? v) v 0))}
     :bool {:t :bool :v (boolean v)}
+    :real {:t :real :v (if (double? v) v 0.0)}
     :str {:t :str :v (if (string? v) v "")}
     :char (let [cp (if (and (string? v) (= 1 (.codePointCount ^String v 0 (count v))))
                      (.codePointAt ^String v 0)
@@ -204,6 +205,9 @@
             :index (and (or (= "Index_Out_Of_Bounds" (:class outcome))
                             (and (= "slice" (:method node)) (= "Host_Exception" (:class outcome))))
                         (innermost-call?))
+            ;; a Real's `round`, `floor`, `ceiling` or `truncate`
+            :conversion (and (re-find #"has no Integer value" (str (:message outcome)))
+                             (innermost-call?))
             ;; a map's `get` of a key it lacks
             :key (and (= "Map.get" (:routine data)) (innermost-call?))
             :division (and (#{"Division_by_Zero" "Arithmetic_Overflow"} (:class outcome))

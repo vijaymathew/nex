@@ -335,7 +335,8 @@
                  ;; an infinity times a zero within the other range
                  (and (= "*" op) (:lo a) (:lo b)
                       (or (and (inf? a) (real-in? b 0.0)) (and (inf? b) (real-in? a 0.0)))))
-        f (case op "+" + "-" - "*" * "/" /)]
+        ;; Java's double division: Clojure's `/` raises for a zero divisor
+        f (case op "+" + "-" - "*" * "/" (fn [x y] (/ (double x) (double y))))]
     (cond
       ;; NaN with anything is NaN
       (not (and (:lo a) (:lo b))) (real-range nil nil true)

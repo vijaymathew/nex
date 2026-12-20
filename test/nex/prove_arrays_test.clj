@@ -79,7 +79,7 @@
         "get, set, add_at and remove; not add"))
   (testing "an array of a type not followed is not a parameter followed"
     (is (not (prove/in-scope? (first (filter #(= "f" (:name %))
-                                             (:routines (prepared "function f(xs: Array[Real]) do end"))))))))
+                                             (:routines (prepared "function f(xs: Array[Array[Integer]]) do end"))))))))
   (testing "nor is an array that may be nil"
     (is (not (prove/in-scope? (first (filter #(= "f" (:name %))
                                              (:routines (prepared "function f(xs: ?Array[Integer]) do end")))))))))

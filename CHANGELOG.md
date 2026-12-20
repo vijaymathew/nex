@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **`nex verify` proves routines that use `Real`.** A `Real` is followed
+  as the double it is, rounding as the runtime does, so nothing is proved
+  that holds of real numbers but not of doubles. `round`, `floor`,
+  `ceiling` and `truncate` are checked to have an `Integer` value: for
+  example `(x / 2.0).round` with no bound on `x` fails, and a run with
+  the value Z3 found confirms it. 166 more routines in the examples are
+  attempted and 61 more proved in full; the new failures found are real,
+  such as `softmax([∞])` giving `NaN`. Z3 is asked in runs of 40 queries,
+  so one slow query no longer loses a whole file's.
 - **`Real` preconditions are checked.** The type checker and `nex verify`
   now know what range a `Real` is in and whether it may be `NaN`: inside
   `if x > 0.0 then`, a call requiring `x >= 0.0` is proved, and
