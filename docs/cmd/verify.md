@@ -485,6 +485,40 @@ A loop forgets what its body may change, of any object, unless its
 invariant says what it holds. A `fn` that assigns a field changes it when
 it is called, so a call given one may change anything.
 
+### Values that may be `nil`
+
+A value of a detachable type, `?Integer`, `?Boolean`, `?String`, `?Char` or a
+type parameter's `?T`, is `nil` or a value of its type. A proof reads its
+value only where Nex lets the program read it: after a check that it is not
+`nil`.
+
+```nex
+function inc(x: ?Integer): Integer
+  do
+    if x /= nil and x < 100 then
+      result := x + 1
+    end
+  ensure
+    nil_zero: x = nil implies result = 0
+  end
+
+function wrap(n: Integer): ?Integer
+  do
+    if n > 0 then
+      result := n
+    end
+  ensure
+    kept: n > 0 implies result = n
+    none: n <= 0 implies result = nil
+  end
+```
+
+Every obligation of both is proved. `x = 5` is false where `x` is `nil`, and
+a field or `result` of such a type starts as `nil`. A field `value: ?V` of a
+generic class is a `?Integer` in a `Box[Integer]`. Two values of `?T` are
+not compared, as two of `T` are not. A routine that takes such a value is
+not run to confirm what Z3 finds.
+
 ### Generic routines and classes
 
 A generic function, and each routine of a generic class, is proved once, for
@@ -541,6 +575,12 @@ If `put` ensures `value = v`, every obligation of `put_then_read` is proved,
 although `put`'s own postcondition is unknown in `Box`, where `=` is on `T`.
 `Box[T]` written in `Box`'s own code, or with a generic routine's type
 parameters of the same names, is the class itself.
+
+A type parameter constrained by `Comparable`, `T -> Comparable`, can be
+ordered with `<` and the others, and nothing is known of what that gives:
+a class's `compare` is the program's own code. So a routine such as
+`count_less(xs, x)` has its other obligations proved, and a postcondition
+that depends on the order, such as "the list stays sorted", stays unknown.
 
 ### Function values
 

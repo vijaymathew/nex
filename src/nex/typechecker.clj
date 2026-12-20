@@ -3735,15 +3735,35 @@
 
 (declare prove-kind)
 
+(defn opt-kind
+  "The kind of a value that may be nil, of a type `?T` whose values are of
+   kind K: [:opt k] when K is an Integer's, a Boolean's, a String's, a
+   Char's or a type parameter's; [:ref C :nil] when K is an object's of
+   class C; K itself when it may be nil already; else nil, not followed."
+  [k]
+  (cond
+    (or (#{:int :bool :str :char} k)
+        (and (vector? k) (= :tparam (first k))))
+    [:opt k]
+    (and (vector? k) (= :ref (first k))) [:ref (second k) :nil]
+    (and (vector? k) (= :opt (first k))) k
+    :else nil))
+
 (defn- substitute-kind
   "The kind K with each type parameter of BINDINGS ({name kind}) replaced by
-   its kind; nil when K is nil."
+   its kind; nil when K is nil, or when it becomes one not followed, `?T`
+   with T an array's."
   [bindings k]
   (when (some? k)
-    (clojure.walk/postwalk #(if (and (vector? %) (= :tparam (first %)))
-                              (get bindings (second %) %)
-                              %)
-                           k)))
+    (let [unfollowed (Object.)
+          r (clojure.walk/postwalk
+             #(cond
+                (and (vector? %) (= :tparam (first %))) (get bindings (second %) %)
+                ;; `?T`, of what T now is
+                (and (vector? %) (= :opt (first %))) (or (opt-kind (second %)) unfollowed)
+                :else %)
+             k)]
+      (when-not (some #(identical? unfollowed %) (tree-seq vector? seq r)) r))))
 
 (defn- kind-display
   "The kind K as a Nex type, for the name of an instance: `Integer`,
@@ -3754,6 +3774,7 @@
     (= :array (first k)) (str "Array[" (kind-display (second k)) "]")
     (= :ref (first k)) (str (when (= 3 (count k)) "?") (second k))
     (= :tparam (first k)) (second k)
+    (= :opt (first k)) (str "?" (kind-display (second k)))
     (= :map (first k)) (str "Map[" (kind-display (second k)) ", " (kind-display (nth k 2)) "]")
     (= :set (first k)) (str "Set[" (kind-display (second k)) "]")
     :else (pr-str k)))
@@ -3801,6 +3822,12 @@
               [:fn (count (:param-types e)) (if (or (nil? r) (= "Void" r)) :void (prove-kind env r))])
             ;; a type parameter of the routine's class or function
             (and (string? e) (contains? *type-params* e)) [:tparam e]
+            ;; `?Integer`, `?String`, `?T`: nil, or a value of that kind
+            (and (map? e) (:detachable e) (empty? (:type-args e)) (empty? (:type-params e))
+                 (not (contains? e :param-types))
+                 (or (#{"Integer" "Boolean" "String" "Char"} (:base-type e))
+                     (contains? *type-params* (:base-type e))))
+            (opt-kind (prove-kind env (:base-type e)))
             (and (string? e) (contains? names e)) [:ref e]
             (and (map? e) (contains? names (:base-type e)) (empty? (:type-args e)))
             (if (:detachable e) [:ref (:base-type e) :nil] [:ref (:base-type e)])
