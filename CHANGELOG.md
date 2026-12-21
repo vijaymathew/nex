@@ -32,6 +32,11 @@
   was still assumed to keep what `B`'s `f` promises, so a false claim could
   be proved. It is now unknown.
 
+- **`nex verify` carries on after a crash in Z3.** Z3 crashes now and then,
+  and every obligation it had not answered by then, up to 40, was reported
+  as one it "could not decide". They are now asked again, so the results
+  no longer differ from run to run. One that Z3 crashes on twice says so.
+
 ## 0.8.4 - 2026-12-21
 
 - **`nex verify` proves contracts (experimental).** It reads a file

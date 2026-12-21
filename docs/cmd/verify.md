@@ -556,6 +556,11 @@ less so, for one that converts between `Integer`s and `String`s. A
 question about `Real`s has the full limit, whatever else it is about,
 unless it is also about every element of something (`all`, `any`).
 
+Z3 itself crashes now and then. What it had not answered by then is asked
+again, so a crash changes nothing in the report, unless Z3 crashes on the
+same question twice. The report then says *Z3 crashed on it, twice, and
+gave no answer*.
+
 ### Where Z3 comes from
 
 Nex uses one release of Z3, 5.5.0, so that everyone gets the same answers.

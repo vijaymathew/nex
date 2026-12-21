@@ -514,14 +514,15 @@
            (update p :obligations
                    (fn [os]
                      (vec (for [[j o] (map-indexed vector os)
-                                :let [{:keys [status model]} (get by-place [i j])
+                                :let [{:keys [status model crashed?]} (get by-place [i j])
                                       model (get small [i j] model)]]
                             (cond
                               (= :unsat status) (assoc o :result :proved)
                               (= :sat status) (confirm-obligation
                                                (assoc o :result :unknown :reason {:why :z3 :model model})
                                                (:routine p) model runner)
-                              :else (assoc o :result :unknown :reason {:why :undecided}))))))))))
+                              :else (assoc o :result :unknown
+                                           :reason {:why (if crashed? :crashed :undecided)}))))))))))
 
 (def ^:private value-kinds #{:int :bool :str :char :real})
 
@@ -637,9 +638,10 @@
    [{:routine r :obligations [o ...] :unfollowed [...]}], each obligation
    with :result :proved or :unknown, and for one not proved a :reason:
    {:why :z3 :model m} when Z3 found values that break it, {:why :undecided}
-   when it could not tell. With RUNNER (nex.confirm/runner), a function is
-   run with the values Z3 found, and an obligation the run breaks is
-   :failed (confirm-obligation). CTX (context) says what calls may change.
+   when it could not tell, {:why :crashed} when it crashed on it
+   twice. With RUNNER (nex.confirm/runner), a function is run with the values
+   Z3 found, and an obligation the run breaks is :failed
+   (confirm-obligation). CTX (context) says what calls may change.
 
    A function that meets the conditions of docs/proposals/static-contracts.md
    (Functions as definitions) once proved is then used as a definition, and
@@ -1080,6 +1082,8 @@
               :else (str found caution (run-text run))))
       :undecided (str "Z3 could not decide it within its limit"
                       (when depends (str "; " depends)))
+      :crashed (str "Z3 crashed on it, twice, and gave no answer"
+                    (when depends (str "; " depends)))
       nil)))
 
 (defn- loop-kind

@@ -2918,6 +2918,14 @@ None of these come from the contract check.
    a class redefines a routine its parent declares in a `private feature`
    section, a compiled program checks the parent's `ensure` too, and
    `--interpret` does not. `nex verify` goes by the compiled program.
+10. **A crash in Z3 was read as an answer.** Fixed. Z3 5.5.0 crashed twice
+    in about two hours of tests and measuring, once on questions it answered
+    when the same file was verified again. The questions left in that run of
+    Z3, up to 40, were reported as ones it could not decide, so two runs of
+    `nex verify` could differ. Now each run of Z3 ends with a marker, and without it the question Z3 was at is
+    asked again on its own, and those after it in a new run. An answer cut
+    short is never used, since `1234` may be read as `12`. A question Z3
+    crashes on twice is unknown, and the report says why.
 
 ## Appendix: the obligations for `quotient`
 
