@@ -886,6 +886,36 @@
                   (some #(find-in (conj seen c) %) (get-in (:classes ctx) [c :parents])))))]
     (find-in #{} c)))
 
+(defn- used-as
+  "The class that says which routine named M, of ARITY, an object of class D
+   runs when it is used as one of class C: D, or, where D inherits the name
+   ambiguously, the first class on the way to its C part that does not
+   (nex.clashes/view-path)."
+  [ctx c d m arity]
+  (let [same? #(= (base-of ctx %1) (base-of ctx %2))
+        ambiguous? (fn [d] (contains? (get-in (:classes ctx) [d :ambiguous]) [m arity]))
+        way (fn way [seen d]
+              (cond
+                (same? c d) [d]
+                (contains? seen d) nil
+                :else (some #(when-let [w (way (conj seen d) %)] (into [d] w))
+                            (get-in (:classes ctx) [d :parents]))))]
+    (if (ambiguous? d)
+      (let [w (way #{} d)]
+        (or (first (remove ambiguous? w)) d))
+      d)))
+
+(defn- deferred-routine?
+  "Whether the routine named M that class C has, as Nex looks it up, is a
+   deferred one, for which there is nothing in (:routines ctx)."
+  [ctx c m]
+  (letfn [(find-in [seen c]
+            (when-not (contains? seen c)
+              (if (contains? (get-in (:classes ctx) [c :routines]) m)
+                (if (get-in (:routines ctx) [:method c m]) :body :deferred)
+                (some #(find-in (conj seen c) %) (get-in (:classes ctx) [c :parents])))))]
+    (= :deferred (find-in #{} c))))
+
 (defn- replaced?
   "Whether an object of class C may have, in place of ROUTINE, the one named
    M that C has, one that does not inherit its contract: where a class below
@@ -897,9 +927,12 @@
     (boolean
      (some (fn [[d info]]
              (when (and (not (:deferred? info)) (below? ctx c d))
-               (let [r (class-routine ctx :method d m)]
+               (let [part (used-as ctx c d m (count (:params routine)))
+                     r (class-routine ctx :method part m)]
                  (or (and r (not (contains? (bases (:class r)) rc)))
-                     (some #(contains? (get-in (:classes ctx) [% :fields]) m) (class-chain ctx d))))))
+                     ;; deferred there: D's own stands in, whichever it is
+                     (and (not= part d) (deferred-routine? ctx part m))
+                     (some #(contains? (get-in (:classes ctx) [% :fields]) m) (class-chain ctx part))))))
            (:classes ctx)))))
 
 (defn- redeclared-as-field?

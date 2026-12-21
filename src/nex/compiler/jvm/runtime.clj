@@ -20,6 +20,7 @@
            [java.util.concurrent.atomic AtomicBoolean AtomicInteger AtomicLong AtomicReference]))
 
 (declare lowered-instance-method-name)
+(declare invariant-method validate-object-state-on-entry validate-object-state-on-exit)
 (declare reflected-field)
 (declare runtime-type-name)
 (declare runtime-compatible-with?)
@@ -1462,6 +1463,96 @@
                                  :arity (count args)
                                  :class (.getName cls)}))))))))))
 
+;; Ambiguous names (nex.clashes): `class C inherit A, B`, A and B each with an
+;; `f` of its own. The type a C is used as says which one `x.f` means, so a
+;; call site passes it, as the JVM name of its class. C has a stub `f` for the
+;; first of them, as for any routine it inherits, but no dispatch interface
+;; for it (nex.compiler.jvm.emit/class-dispatch-keys), so such a call always
+;; reaches the runtime. Its class lists such names (rt/ambiguous-names-field).
+
+(defn- way-to-part
+  "The composition fields leading from an object of CLS to its part of the
+   class named USED-AS, the first way there is, in `inherit` order: [] when
+   that is CLS itself, nil when it has no such part."
+  [^Class cls used-as]
+  (if (= used-as (.getName cls))
+    []
+    (some (fn [^Field f]
+            (when-let [way (way-to-part (.getType f) used-as)]
+              (into [f] way)))
+          (composition-fields cls))))
+
+(defn- ambiguous-names
+  "The names CLS inherits ambiguously, as its __ambiguous_names__ field
+   lists them; nil for almost every class."
+  [^Class cls]
+  (reflect/on-class cls ::ambiguous-names
+                    #(when-let [f (reflected-field cls rt/ambiguous-names-field)]
+                       (set (str/split (.get ^Field f nil) #" ")))))
+
+(defn- ambiguous?
+  "Whether CLS inherits several unrelated members NAME of ARITY (a field has
+   none)."
+  [^Class cls member-name arity]
+  (contains? (ambiguous-names cls) (str member-name "/" arity)))
+
+(defn- part-way
+  "The way from an object of CLS to the part of it that says what NAME of
+   ARITY is when the object is used as a USED-AS: the first on the way to
+   that part that inherits one such member only, so an heir of USED-AS that
+   redefines it still wins. Nil when the name is not ambiguous on CLS, whose
+   own member it is then."
+  [^Class cls member-name arity used-as]
+  (when (ambiguous? cls member-name arity)
+    (when-let [way (seq (way-to-part cls used-as))]
+      (loop [done [] [^Field f & more] way]
+        (let [done (conj done f)]
+          (if (and more (ambiguous? (.getType f) member-name arity))
+            (recur done more)
+            done))))))
+
+(defn- way-class
+  "The class of the part WAY, not empty, leads to."
+  ^Class [way]
+  (.getType ^Field (peek way)))
+
+(defn- find-part-routine
+  "How a call of LOWERED-NAME, the routine NAME of ARITY, on an object of CLS
+   used as a USED-AS runs, when the name is ambiguous on CLS: [way method],
+   the way to the part of the object it runs on (part-way), and its method
+   there. Nil when the name is not ambiguous, or the routine is deferred
+   there: CLS's own stub runs then."
+  [^Class cls ^String lowered-name routine-name arity used-as]
+  (when-let [way (part-way cls routine-name arity used-as)]
+    (when-let [method (or (declared-user-method
+                           (way-class way) (str "__imethod_" (subs lowered-name (count "__method_"))))
+                          (declared-user-method (way-class way) lowered-name))]
+      [way method])))
+
+(defn- part-routine
+  [^Class cls lowered-name routine-name arity used-as]
+  (when (and used-as (ambiguous-names cls))
+    (reflect/on-class cls [::part-routine lowered-name used-as]
+                      #(find-part-routine cls lowered-name routine-name arity used-as))))
+
+(defn- follow [target way]
+  (reduce (fn [x ^Field f] (.get f x)) target way))
+
+(defn- call-part-routine
+  "Call the routine that WAY and METHOD (part-routine) say, on TARGET, as
+   TARGET's own stub calls the one it forwards to (nex.lower/
+   forwarding-method-node): it is TARGET's invariant that must hold."
+  [state target [way ^Method method] method-name args]
+  (let [part (follow target way)
+        result (fn [] (invoke-reflective! method part (method-args state args)))]
+    (if (invariant-method target)
+      (let [routine (fn [x] (str (runtime-type-name state x) "." method-name))]
+        (validate-object-state-on-entry state (routine target) (routine part) target)
+        (let [value (result)]
+          (validate-object-state-on-exit state (routine part) target)
+          value))
+      (result))))
+
 (defn call-user-method
   "A qualified call `x.f(args)` on a user object, as compiled code makes it.
    The compiler passes LOWERED-NAME (`__method_f$arityN`) ready-made and ARGS
@@ -1469,9 +1560,11 @@
    (the common case: a class's own and inherited routines are all emitted on
    it) this is one cached lookup and the call. Anything else — a nil or
    interpreter receiver, a routine found only on a composition parent, a
-   builtin fallback — takes the general invoke-user-method path."
+   builtin fallback — takes the general invoke-user-method path. USED-AS is
+   the JVM name of the class the receiver is used as, or nil: it decides
+   when the name is ambiguous on the receiver's class (part-routine)."
   [state ^java.util.concurrent.atomic.AtomicReference site ^String lowered-name
-   method-name target ^objects args]
+   method-name target ^objects args used-as]
   (if (nil? target)
     (invoke-user-method state target method-name (vec args))
     (let [cls (.getClass ^Object target)
@@ -1482,17 +1575,19 @@
         (invoke-reflective! (aget hit 1) target (method-args state args))
         (if-let [method (and (not (interp-object? target))
                              (declared-user-method cls lowered-name))]
-          (do
-            (when site (.set site (object-array [cls method])))
-            (invoke-reflective! method target (method-args state args)))
+          (if-let [routine (part-routine cls lowered-name method-name (alength args) used-as)]
+            (call-part-routine state target routine method-name args)
+            (do
+              (when site (.set site (object-array [cls method])))
+              (invoke-reflective! method target (method-args state args))))
           (invoke-user-method state target method-name (vec args)))))))
 
 (defn call-user-method-fallback
   "call-user-method with the target and arguments first: the order a compiled
    call site has them in when the target does not implement the routine's
    dispatch interface (see nex.compiler.jvm.emit/emit-user-method-call!)."
-  [target ^objects args state site lowered-name method-name]
-  (call-user-method state site lowered-name method-name target args))
+  [target ^objects args state site lowered-name method-name used-as]
+  (call-user-method state site lowered-name method-name target args used-as))
 
 (defn dispatch-self-call
   "An unqualified call made by code running on a composition carrier, so on
@@ -1664,8 +1759,22 @@
   [carrier ^objects args state unchecked-name checked-name]
   (dispatch-path-call state carrier unchecked-name checked-name args))
 
+(defn- field-owner
+  "TARGET's part holding the FIELD-NAME it has when used as a USED-AS, the JVM
+   name of a class (or nil), and the field: [part field]."
+  [target field-name used-as]
+  (let [cls (.getClass ^Object target)]
+    (if-let [f (reflected-field cls field-name)]
+      [target f]
+      (if-let [way (and used-as
+                        (ambiguous-names cls)
+                        (reflect/on-class cls [::part-field field-name used-as]
+                                          #(part-way cls field-name 0 used-as)))]
+        (deep-reflected-field (follow target way) field-name)
+        (deep-reflected-field target field-name)))))
+
 (defn- get-user-field
-  [target field-name]
+  [target field-name used-as]
   (if (interp-object? target)
     ;; The target was produced by the interpreter (e.g. a value constructed inside
     ;; a deoptimized closure) and stored in the compiled session. Its fields live in
@@ -1674,7 +1783,7 @@
     (let [fields (:fields target)]
       (or (get fields field-name)
           (get fields (keyword field-name))))
-    (let [[owner ^Field field] (or (deep-reflected-field target field-name)
+    (let [[owner ^Field field] (or (field-owner target field-name used-as)
                                    (throw (ex-info (str "Undefined compiled field: " field-name)
                                                    {:field field-name
                                                     :class (.getName (.getClass ^Object target))})))]
@@ -1683,8 +1792,8 @@
       (rt/reflected-field-value field owner))))
 
 (defn- set-user-field!
-  [target field-name value]
-  (let [[owner ^Field field] (or (deep-reflected-field target field-name)
+  [target field-name value used-as]
+  (let [[owner ^Field field] (or (field-owner target field-name used-as)
                                  (throw (ex-info (str "Undefined compiled field: " field-name)
                                                  {:field field-name
                                                   :class (.getName (.getClass ^Object target))})))]
@@ -2382,7 +2491,7 @@
           (get fields (keyword field-name))))
 
     :else
-    (get-user-field value field-name)))
+    (get-user-field value field-name nil)))
 
 (defn- http-response-status
   [response]
@@ -3033,6 +3142,31 @@
   (or (interp-object? value)
       (compiled-object? state value)))
 
+(defn- field-ways
+  "Every way (way-to-part) from an object of CLS to a part declaring
+   FIELD-NAME, the one deep-reflected-field takes first."
+  [^Class cls field-name]
+  (concat (when (reflected-field cls field-name) [[]])
+          (mapcat (fn [^Field f]
+                    (map #(into [f] %) (field-ways (.getType f) field-name)))
+                  (composition-fields cls))))
+
+(defn- further-fields-equal?
+  "Whether two objects of one compiled class agree on the fields that their
+   names alone do not reach: an object holds more than one field of a name
+   when its class inherits it from two parents, or an ancestor twice."
+  [state a b field-names]
+  (let [cls (.getClass ^Object a)]
+    (or (not (identical? cls (.getClass ^Object b)))
+        (every? (fn [[way field-name]]
+                  (value-equals state
+                                (get-user-field (follow a way) field-name nil)
+                                (get-user-field (follow b way) field-name nil)))
+                (reflect/on-class cls ::further-fields
+                                  #(seq (for [n field-names
+                                              way (rest (field-ways cls n))]
+                                          [way n])))))))
+
 (defn- structural-equals
   "State-aware structural equality spanning both object models. Two objects
    — compiled, interpreter, or one of each — are equal when they share a runtime
@@ -3050,11 +3184,12 @@
       (and (some? na) (= na nb)
            (let [class-def (class-def-by-name state na)
                  field-names (collect-effective-field-names state class-def)]
-             (every? (fn [field-name]
-                       (value-equals state
-                                     (get-user-field a field-name)
-                                     (get-user-field b field-name)))
-                     field-names))))
+             (and (every? (fn [field-name]
+                            (value-equals state
+                                          (get-user-field a field-name nil)
+                                          (get-user-field b field-name nil)))
+                          field-names)
+                  (further-fields-equal? state a b field-names)))))
     (deep-equals a b)))
 
 (defn value-equals
@@ -3107,7 +3242,7 @@
         field-names (if class-def (collect-effective-field-names state class-def) [])]
     (hash (into [class-name]
                 (map (fn [field-name]
-                       [field-name (bi/nex-structural-hash (get-user-field v field-name))])
+                       [field-name (bi/nex-structural-hash (get-user-field v field-name nil))])
                      (sort field-names))))))
 
 (defn object-equals
@@ -3584,7 +3719,7 @@
    "call-user-method"
    (fn [state args]
      (let [[lowered-name method-name target & call-args] args]
-       (call-user-method state nil lowered-name method-name target (object-array call-args))))
+       (call-user-method state nil lowered-name method-name target (object-array call-args) nil)))
 
    "shallow-copy-collection"
    (fn [_state args] (shallow-copy-collection (first args)))
@@ -3771,6 +3906,8 @@
 
 (declare invoke-user-method get-user-field set-user-field!)
 
+(def ^:private ^Class object-array-class (Class/forName "[Ljava.lang.Object;"))
+
 (defn- member-handler
   "The handler for a member-access helper NAME, or nil if it is not one."
   [^String name]
@@ -3782,11 +3919,16 @@
 
                      (str/starts-with? name "user-field-get:")
                      (let [f (subs name (count "user-field-get:"))]
-                       (fn [_state args] (get-user-field (nth args 0) f)))
+                       (fn [_state args]
+                         ;; compiled code passes an array
+                         (if (instance? object-array-class args)
+                           (let [^objects args args]
+                             (get-user-field (aget args 0) f (when (< 1 (alength args)) (aget args 1))))
+                           (get-user-field (nth args 0) f (nth args 1 nil)))))
 
                      (str/starts-with? name "user-field-set:")
                      (let [f (subs name (count "user-field-set:"))]
-                       (fn [_state args] (set-user-field! (nth args 0) f (nth args 1)))))]
+                       (fn [_state args] (set-user-field! (nth args 0) f (nth args 1) (nth args 2 nil)))))]
         (.put member-handlers name h)
         h)))
 

@@ -232,14 +232,19 @@
 
 (defn class-dispatch-keys
   "[kind name arity] of each routine LOWERED-CLASS emits a callable method
-   for, and [kind name arity code] of each one's typed method (typed-kind)."
+   for, and [kind name arity code] of each one's typed method (typed-kind).
+   Not for an inherited routine whose name is ambiguous on the class, when
+   called qualified (kinds F and T): an object that lacks the interface sends
+   the call to the runtime, which goes by the type the object is used as
+   (nex.compiler.jvm.runtime/part-routine)."
   [lowered-class]
   (into (sorted-set)
         (mapcat (fn [fn-node]
                   (when-not (:deferred? fn-node)
                     (when-let [[kind name arity :as k] (routine-dispatch-key (:emitted-name fn-node))]
-                      (cond-> [k]
-                        (:typed-descriptor fn-node)
+                      (cond-> (if (and (:ambiguous? fn-node) (= "F" kind)) [] [k])
+                        (and (:typed-descriptor fn-node)
+                             (not (and (:ambiguous? fn-node) (= "F" kind))))
                         (conj [(typed-kind kind) name arity
                                (typed-dispatch-code (:typed-descriptor fn-node))]))))))
         (:methods lowered-class)))
@@ -391,7 +396,15 @@
                          :descriptor "Ljava/lang/String;"
                          :flags (+ Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC Opcodes/ACC_FINAL)
                          :jvm-type (ir/object-jvm-type "java/lang/String")
-                         :value (str/join " " names)}])))
+                         :value (str/join " " names)}])
+                     ;; The names that say something only with the type the
+                     ;; object is used as (runtime/part-way).
+                     (when-let [names (seq (:ambiguous-names class-spec))]
+                       [{:name rt/ambiguous-names-field
+                         :descriptor "Ljava/lang/String;"
+                         :flags (+ Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC Opcodes/ACC_FINAL)
+                         :jvm-type (ir/object-jvm-type "java/lang/String")
+                         :value (str/join " " (sort (map (fn [[n arity]] (str n "/" arity)) names)))}])))
     :methods (vec
               (concat
                [{:name "<init>"
@@ -1541,7 +1554,6 @@
    ;; Emitted only for `nex check` (nex.lower/*check-hooks?*).
    "check-entered"                           ["check-entered" [:b0]]
    "check-interrupt"                         ["check-interrupt" []]
-   "call-user-method"                        ["call-user-method" [:state :site-cache :b0 :b1 :b2 :args-drop3]]
    "dispatch-self-call"                      ["dispatch-self-call" [:state :b0 :b1 :b2 :args-drop3]]
    "dispatch-path-call"                      ["dispatch-path-call" [:state :b0 :b1 :b2 :args-drop3]]
    "op:string-concat"                        ["string-concat" [:state :args]]
@@ -1607,6 +1619,13 @@
   (let [slot @*scratch-slot*]
     (swap! *scratch-slot* + (if (#{:long :double} jvm-type) 2 1))
     slot))
+
+(defn- emit-used-as!
+  "Push the class a user-method call's target is used as (:used-as), or null."
+  [^MethodVisitor mv expr]
+  (if-let [used-as (:used-as expr)]
+    (.visitLdcInsn mv ^String used-as)
+    (.visitInsn mv Opcodes/ACONST_NULL)))
 
 (defn- emit-typed-user-method-call!
   "emit-user-method-call! when the target's static type gives the routine a
@@ -1688,8 +1707,9 @@
     (emit-call-site-cache! mv)
     (emit-boxed-expr! mv lowered-ir state-slot)
     (emit-boxed-expr! mv name-ir state-slot)
+    (emit-used-as! mv expr)
     (.visitMethodInsn mv Opcodes/INVOKEVIRTUAL var-internal-name "invoke"
-                      (runtime-invoke-descriptor 6) false)
+                      (runtime-invoke-descriptor 7) false)
     (.visitLabel mv done)
     (if void?
       (.visitInsn mv Opcodes/POP)
@@ -1746,8 +1766,9 @@
     (emit-call-site-cache! mv)
     (emit-boxed-expr! mv lowered-ir state-slot)
     (emit-boxed-expr! mv name-ir state-slot)
+    (emit-used-as! mv expr)
     (.visitMethodInsn mv Opcodes/INVOKEVIRTUAL var-internal-name "invoke"
-                      (runtime-invoke-descriptor 6) false)
+                      (runtime-invoke-descriptor 7) false)
     (.visitLabel mv done)
     (if (= :void (:jvm-type expr))
       (do (.visitInsn mv Opcodes/POP) :void)

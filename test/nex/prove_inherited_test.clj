@@ -405,15 +405,8 @@ function use(b: B, n: Integer): Integer
   end
 ")
 
-(deftest a-routine-of-another-parent-promises-nothing
-  (with-z3 [path]
-    (testing "C's f is A's, which Nex does not check against B's postcondition"
-      (is (= :unknown (get-in (proved (format stand-in "A, B") path) ["use" "less"]))))
-    (testing "C's f is B's"
-      (is (= :proved (get-in (proved (format stand-in "B, A") path) ["use" "less"]))))
-    (testing "through a class between, a first parent's inherited routine comes before a second's own"
-      (let [source (fn [parents]
-                     (str "class A
+(def ^:private stand-in-diamond
+  "class A
   feature
     f(): Integer
       do
@@ -434,7 +427,7 @@ class B inherit A
       end
 end
 
-class C inherit " parents "
+class C inherit %s
 end
 
 function use(b: B): Integer
@@ -443,9 +436,60 @@ function use(b: B): Integer
   ensure
     big: result > 5
   end
-"))]
-        (is (= :unknown (get-in (proved (source "X, B") path) ["use" "big"])))
-        (is (= :proved (get-in (proved (source "B, X") path) ["use" "big"])))))))
+")
+
+(deftest a-routine-of-another-parent-promises-nothing
+  (with-z3 [path]
+    (testing "C's f is ambiguous: used as a B, it is B's, whichever parent comes first"
+      (is (= :proved (get-in (proved (format stand-in "A, B") path) ["use" "less"])))
+      (is (= :proved (get-in (proved (format stand-in "B, A") path) ["use" "less"]))))
+    (testing "unless B's is deferred, when A's stands in for it"
+      (let [source (fn [parents]
+                     (str (str/replace (format stand-in parents)
+                                       #"(?s)class B.*?end\nend"
+                                       "deferred class B
+  feature
+    f(n: Integer): Integer
+      require
+        pos: n > 0
+      deferred
+      ensure
+        less: result < n
+      end
+end")))]
+        (is (not= :proved (get-in (proved (source "A, B") path) ["use" "less"])))))
+    (testing "also where B makes one it inherits deferred"
+      (is (= :unknown (get-in (proved "class A
+  feature f(n: Integer): Integer do result := n end
+end
+
+class B0
+  feature
+    f(n: Integer): Integer
+      do
+        result := n - 1
+      ensure
+        less: result < n
+      end
+end
+
+deferred class B inherit B0
+  feature f(n: Integer): Integer deferred
+end
+
+class C inherit A, B
+end
+
+function use(b: B): Integer
+  do
+    result := b.f(5)
+  ensure
+    less: result < 5
+  end
+" path) ["use" "less"]))))
+    (testing "through a class between, a first parent's inherited routine comes before a second's own"
+      (is (= :unknown (get-in (proved (format stand-in-diamond "X, B") path) ["use" "big"])))
+      (is (= :proved (get-in (proved (format stand-in-diamond "B, X") path) ["use" "big"]))))))
 
 (deftest the-report-says-where-a-clause-is-from
   (with-z3 [path]
@@ -461,7 +505,7 @@ end
                  (filter #(= "Wrong.half" (routine-name %))) first :obligations first)]
       (is (= "smaller: result < m (inherited from Base)" (#'v/obligation-text o)))
       (is (= 15 (:line o)) "at the redefinition, not where the clause is written"))
-    (let [o (->> (proofs (format stand-in "A, B") path)
+    (let [o (->> (proofs (format stand-in-diamond "X, B") path)
                  (filter #(= "use" (routine-name %))) first :obligations first)]
       (is (str/includes? (str (:because o) (#'v/obligation-reason o)) "from another parent")))))
 

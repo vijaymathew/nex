@@ -63,6 +63,28 @@ function g(a, b: Integer): Integer
       (is (= [true] (breaks prep "g" :division {"a" -9223372036854775808 "b" -1})))
       (is (= [false] (breaks prep "g" :division {"a" 5 "b" 2}))))))
 
+(deftest a-run-is-placed-in-a-program-with-ambiguous-names
+  (testing "the interpreter's nodes note what each receiver is used as (nex.clashes),
+            and are still the ones an obligation is about"
+    (let [prep (prepared "class A
+  feature f(): Integer do result := 1 end
+end
+
+class B
+  feature f(): Integer do result := 2 end
+end
+
+class C inherit A, B
+end
+
+function minutes(seconds: Real): Integer
+  do
+    result := (seconds / 60.0).round
+  end
+")]
+      (is (= [true] (breaks prep "minutes" :conversion {"seconds" ##Inf})))
+      (is (= [false] (breaks prep "minutes" :conversion {"seconds" 120.0}))))))
+
 (deftest a-run-breaks-a-clause
   (let [prep (prepared "function f(n: Integer): Integer
   require

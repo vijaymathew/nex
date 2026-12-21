@@ -1043,6 +1043,12 @@ A client can't write `c.x` either. It can use the object as an `A` or a `B`
 feature of its own (`a_x(): Integer do result := A.x end`). Declaring `x` in
 `C` itself also settles it.
 
+So for an ambiguous name, the type an object is used as says which member is
+meant, whatever the order of the parents: with `let b: B := c`, `b.x` is
+`B`'s `x`. The same goes for a call. If `A` and `B` each declare an `f`,
+`b.f` runs `B`'s, or that of an heir of `B` that `C` inherits it through. If
+`C` declares its own `f`, that one runs, as for any redefinition.
+
 The name is not ambiguous when both come from one shared ancestor (`B` and `C`
 both inherit `A`, and `D` inherits `B, C`), when both are `deferred` routines
 (they join into one), or for `private` members, which an heir never sees.
