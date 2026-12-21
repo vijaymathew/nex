@@ -86,14 +86,14 @@ end
 print(pick([1, 2], 0))
 "))))
   (testing "a parameter of a type ranges do not follow"
-    (is (= ["x is a Real, which nex verify does not follow yet"]
-           (reasons "function root(x: Real): Real
+    (is (= ["x is an Any, which nex verify does not follow yet"]
+           (reasons "function pick(x: Any): Integer
 require
-  positive: x > 0.0
+  given: x /= nil
 do
-  result := x
+  result := 1
 end
-print(root(2.0))
+print(pick(1))
 ")))))
 
 (deftest only-the-clauses-not-proved-are-unknown
@@ -1061,3 +1061,21 @@ function f(n: Name) do print(greet(n)) end
          (reasons (str abbreviate "function f(t: String) do print(abbreviate(t)) end"))))
   (is (= ["s is t, which is a String of 1 or more characters here"]
          (reasons (str abbreviate "function f(t: String) do if t /= \"\" then print(abbreviate(t)) end end")))))
+
+(deftest real-calls
+  (let [root "function root(x: Real): Real
+require
+  non_negative: x >= 0.0
+do
+  result := x.sqrt
+end
+"]
+    (testing "a comparison that holds proves the call"
+      (is (= [:proved] (results (str root "function f(x: Real): Real do result := 0.0 if x > 1.0 then result := root(x - 1.0) end end")))))
+    (testing "one that fails does not: x may be NaN"
+      (is (= [:unknown] (results (str root "function f(x: Real): Real do result := 0.0 if not (x < 0.0) then result := root(x) end end"))))
+      (is (= ["x is 0.0 or more or NaN here"]
+             (reasons (str root "function f(x: Real): Real do result := 0.0 if not (x < 0.0) then result := root(x) end end")))))
+    (testing "a let's value"
+      (is (= [:proved] (results (str root "function f(): Real do let y := 2.0 * 3.0 result := root(y) end"))))
+      (is (= [:failed] (results (str root "function f(): Real do let y := 0.0 / 0.0 result := root(y) end")))))))

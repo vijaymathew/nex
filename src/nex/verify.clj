@@ -522,7 +522,7 @@
                                                (:routine p) model runner)
                               :else (assoc o :result :unknown :reason {:why :undecided}))))))))))
 
-(def ^:private value-kinds #{:int :bool :str :char})
+(def ^:private value-kinds #{:int :bool :str :char :real})
 
 (defn- value-array?
   "Whether KIND is an array of values."
@@ -956,6 +956,8 @@
                       " smaller, and not below 0")
       :overflow (str "`" text "` fits in an Integer" (phase-text phase))
       :power (str "`" text "` has an exponent that is not negative" (phase-text phase))
+      :conversion (str "`" text "` has an Integer value: not NaN, not infinite, and in range"
+                       (phase-text phase))
       :division (str "`" text "` divides by a number other than 0"
                      (when (= "/" (:operator node)) ", and is not MIN / -1")
                      (phase-text phase))

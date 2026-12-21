@@ -24,7 +24,8 @@ generic functions, a class's own routines and objects of a generic type
 outside them, and whose second, function values, is done but for following
 a known `fn` into its body; `match`, values that may be `nil` (`?T`,
 `?String`, `?Integer`) and `T -> Comparable` are followed too. `Real` is
-designed as step 14.
+designed as step 14, whose three parts, ranges of `Real`, `Real` in
+proofs, and measuring them, are done.
 
 ## Summary
 
@@ -1381,8 +1382,10 @@ A `Real` is an IEEE 754 double, on both backends:
   `truncate` raise on `NaN`, on the infinities, and on a value outside the
   `Integer` range: `(1.0e20).round` raises "1.0E20 has no Integer value".
   `round` rounds half up: `(2.5).round` is 3, and `(-2.5).round` is -2.
-- **`min` and `max`** follow Java: `NaN` if either is `NaN`, and `-0.0`
-  less than `0.0`.
+- **`min`, `max` and `abs`** are not Java's. `x.min(y)` is `x` when `x` is
+  `NaN`, else `x` when `x < y`, else `y`: so it is `NaN` when either is,
+  but `0.0.min(-0.0)` is `-0.0` and `(-0.0).min(0.0)` is `0.0`. `max` is
+  the same with `>`. `abs` gives `-0.0` for `-0.0`, and `NaN` for `NaN`.
 
 So a `Real` cannot be treated as a real number. If it were, `nex verify`
 would prove `(a + b) - b = a`, and `x = x`, both false for doubles. Every
@@ -1395,19 +1398,26 @@ whose operations are IEEE 754's, rounding to nearest, ties to even, as
 Java's do:
 
 - `+ - * /` are `fp.add`, `fp.sub`, `fp.mul` and `fp.div`; negation is
-  `fp.neg`; `abs` is `fp.abs`; `sqrt` is `fp.sqrt`, which Java's
-  `Math.sqrt` matches, both being correctly rounded.
+  `fp.neg`; `sqrt` is `fp.sqrt`, which Java's `Math.sqrt` matches, both
+  being correctly rounded. An `Integer` with a `Real` is that `Integer`'s
+  double.
 - `<`, `<=`, `>`, `>=` are `fp.lt` and the others, false when either side
   is `NaN`, as in Nex. `=` is `fp.eq`, not Z3's `=`, which would make
   `NaN` equal to itself and `-0.0` different from `0.0`; `/=` is its
   negation.
-- `min` and `max` are written out as Java defines them, since Z3 leaves
-  `fp.min` of `-0.0` and `0.0` unspecified.
-- `round`, `floor`, `ceiling` and `truncate` are `fp.roundToIntegral`,
-  with the mode each needs and a correction for `round`'s half up, then
-  `fp.to_sbv`. Each is an obligation where it is: the value is not `NaN`,
-  not infinite, and within the `Integer` range. These are the only
-  obligations `Real` adds, since no other operation raises.
+- `min`, `max` and `abs` are written out as the runtime computes them,
+  not as `fp.min`, `fp.max` and `fp.abs`, which differ on `-0.0` and
+  `NaN`.
+- `round`, `floor`, `ceiling` and `truncate` are `fp.to_sbv` with the mode
+  each needs, and for `round` one more when what is left after the floor
+  is a half or more. Each is an obligation where it is: the value is at
+  least -2^63 and less than 2^63, which rules out `NaN` and the
+  infinities. For `round` the runtime checks the value itself, and for the
+  others what they round it to, but the doubles near 2^63 being 1024
+  apart, that holds just when it holds of the value. These are the only
+  obligations `Real` adds, since no other operation raises. Said through
+  Z3's reals (`fp.to_real`), the same obligations were beyond it; in
+  floating point it decides them at once.
 - `to_real` of an `Integer` is `to_fp` of it, rounded as Java rounds it.
 - A literal is the double Nex reads from it, given to Z3 exactly.
 - `sin`, `cos`, `exp`, `log`, `power`, `cbrt` and the other functions Z3's
@@ -1417,6 +1427,13 @@ Java's do:
 Each translation of a feature is checked against running it, value by
 value: the special values (`NaN`, both infinities, both zeros, the least
 and greatest doubles, the subnormals) and random doubles.
+
+A query about `Real`s is asked with a tactic of Z3's that turns floating
+point into bit-vectors, and those into propositions, before its usual
+solver starts. Left to that solver, which turns floating point into
+circuits only as it needs them, proving that a field grows when a
+positive amount is added to it took four times the work limit; with the
+tactic, a tenth of it.
 
 Fields, arrays and the values of maps follow as they do for other kinds.
 Two arrays of `Real` are equal when their elements are, by `=`, so `NaN`
@@ -1429,10 +1446,10 @@ same (see [Bugs found while writing this](#bugs-found-while-writing-this)).
 Z3 reasons about floating point by turning it into circuits, which is slow,
 above all for `*` and `/` of two variables. So a cheaper prover comes first,
 as ranges came before Z3 for integers: a `Real`'s range is an interval,
-with whether it may be `NaN` and whether it may be either infinity. Each
-operation rounds its bounds outward, to the next double down and up, so a
-range always holds every value the operation can give. That is sound, if
-less precise than Z3.
+with whether it may be `NaN`, its ends being doubles, the infinities
+among them. No outward rounding is needed: rounding never reverses an
+order, so an operation's extremes are those of the doubles at the ends,
+computed in doubles. That is sound, if less precise than Z3.
 
 Ranges decide comparisons with constants, such as `metres > 0.0`, which is
 most of what preconditions on `Real`s say. They serve the compile-time
@@ -2612,11 +2629,98 @@ B](#what-is-still-unknown-after-stage-b).)
        rounded outward, in the compile-time check, the type checker's facts
        and `nex verify` for calls. Tested as integer ranges were, against
        running every operation on the special values and random doubles.
+
+       Done. A `Real` range is the doubles from one end to the other, as
+       `<=` orders them, so that `0.0` and `-0.0` are both in it or
+       neither, and whether it may be `NaN`; its ends may be the
+       infinities. No outward rounding was needed: rounding never reverses
+       an order, so an operation's extremes are those of the doubles at
+       the ends, computed in doubles, and exact. `NaN` comes from `NaN`, an
+       infinity minus itself, an infinity times a zero, even one inside the
+       other range (the tests found that one at once), an infinity over an
+       infinity, and a zero over a zero. A divisor that may be zero gives
+       any number, but a zero over it gives a zero or `NaN`. A comparison
+       that holds rules out `NaN` on both sides; one that fails does not,
+       so `not (x < 0.0)` says nothing of `x`, which may be `NaN`, and `x
+       = x` is unknown. The type checker keeps facts of `Real` locals and
+       parameters, and the compile-time check and `nex verify` read
+       preconditions on them; proofs of routines do not follow `Real` yet.
+
+       Measured over `examples/` and `lib/`, 48 more calls with
+       preconditions are proved (622 against 574), and 48 fewer are unknown
+       (967 against 1,015). No example is newly rejected, and nothing else
+       changes.
     2. **`Real` in proofs**: Z3's floating point, the features, the
        obligations of conversions to `Integer`, fields, arrays and the
        values of maps, and running what Z3 finds with `Real` values.
+
+       Done. A `Real` is Z3's `Float64`, each operation rounding to
+       nearest, as Java's does: `+ - * /`, negation, the comparisons and
+       `=` as IEEE's, `sqrt`, an `Integer` with a `Real`, and `to_real`.
+       `abs`, `min` and `max` are written as the runtime computes them,
+       not as Z3's `fp.abs`, `fp.min` and `fp.max`, which differ on `-0.0`
+       and `NaN`: `(-0.0).abs` is `-0.0` in Nex. `round`, `floor`,
+       `ceiling` and `truncate` are followed, `round` as Java's
+       `Math.round`, and each is an obligation that its value has an
+       `Integer`, written in floating point, which Z3 decides at once,
+       where through Z3's reals it gave up. The other features give a
+       double nothing is known of. Each operation is tested against the
+       runtime on the special doubles (`NaN`, the infinities, both zeros,
+       the least and largest, subnormals), about 2,000 cases; 45 proofs of
+       random routines were checked by running them.
+
+       Two things keep Z3's work in bounds. A query that does something
+       with a `Real` is asked with a tactic that turns floating point into
+       bits, which decides in a fraction of a second what Z3's default
+       gives up on. And a query whose goal does nothing with a `Real`,
+       itself or through a value defined by one, is told only the facts
+       that do nothing with one: a `Real` comparison or conversion is a
+       value named by a fact of its own, so a path condition keeps its
+       shape without it. Telling Z3 less can only leave more unproved;
+       without this, an `Integer` field's invariant after drawing on a
+       `Real` canvas went from proved to unknown. Queries are also sent
+       in runs of 40, each with its own time limit, so a slow one loses
+       only its own run: one file's queries had all been lost together.
+
+       Measured over `examples/` and `lib/`, 166 more routines are
+       attempted (1,557 against 1,391) and 61 more proved in full (544
+       against 483). Among obligations: 59 more overflow checks proved,
+       47 more divisions, 43 more indexes, 15 more postconditions and 173
+       more invariants before calls. Of 52 conversions, 24 are proved and
+       17 confirmed failed, as `(seconds / 60.0).round` in the digital
+       map's `duration_text`, given an infinity. New confirmed failures
+       are real: `softmax([∞])` gives `NaN`, which breaks `sums_to_one`,
+       and the digital map's `turn_angle` breaks its range. No proof is
+       lost, and calls are unchanged. The run takes 17 minutes against 7,
+       most of it in the digital map's files, which are full of `Real`
+       arithmetic.
     3. **Measure**: how many of the 276 routines are brought in, and how
        many obligations Z3 gives up on, to set the work limit.
+
+       Done. When step 13 was measured, 341 routines were left out for a
+       `Real` in what they take or return, some for something else too;
+       11 now are, all for a matrix, `Array[Array[Real]]`, and an array of
+       arrays is not followed whatever its elements.
+
+       Of the 871 questions about `Real`s asked over `examples/` and
+       `lib/`, Z3 proved 302, found values that break 430, and gave up on
+       139. Asked again with ten times the work, it proved 19 more and
+       found values for 68. Of the 321 it can prove, half need under
+       360,000 units of work, nine in ten under 1.9 million, and all but
+       one under 5 million, the limit every other question has. So the
+       limit stays: 2 million would lose 22 proofs, and more than 5 would
+       gain one.
+
+       What was wrong was which limit a question got. One that also used
+       a feature of a `String`, a map or a conversion got the smaller
+       limit of that feature, 1 or 2 million, and turning floating point
+       into circuits spent it: 205 questions did, and Z3 gave up on 81 of
+       them. With the full limit it proves 18 more, finds values for 33
+       more, and gives up on 30. A question about `Real`s now has the full
+       limit, unless it has a quantifier, which can make Z3 run for
+       minutes past any limit; no question in the examples has both. 18
+       more invariants before calls are proved (499 against 481), all in
+       the digital map's `navigate.nex`, and no proof is lost.
 
 Expect step 2 to find few errors by itself, since code that *always* fails is
 rare. Its main value is the base it gives step 3.

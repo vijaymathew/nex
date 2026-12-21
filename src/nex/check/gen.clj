@@ -35,10 +35,12 @@
       :else (str "#" code))))
 
 (defn- real-literal [d]
-  (let [s (str (double d))]
-    (if (str/starts-with? s "-")
-      (str "-" (subs s 1))
-      s)))
+  (let [d (double d)]
+    (cond
+      (Double/isNaN d) "(0.0 / 0.0)"
+      (= Double/POSITIVE_INFINITY d) "(1.0 / 0.0)"
+      (= Double/NEGATIVE_INFINITY d) "(-1.0 / 0.0)"
+      :else (str d))))
 
 (defn render
   "Value V as a Nex expression."

@@ -84,13 +84,40 @@
 
 (def any-boolean (boolean-values [true false]))
 
+;; A Real range is every double from :lo to :hi, as `<=` orders them, so
+;; that 0.0 and -0.0 are both in it or neither, and NaN when :nan? is true.
+;; Its ends may be the infinities. One that holds no number, only NaN, has
+;; no :lo and :hi. Each operation on doubles rounds, and rounding never
+;; reverses an order, so an operation's extremes are those of the doubles
+;; at the ends: computed in doubles, they are exact.
+
+(defn real-range
+  "The doubles from LO to HI (nil: none), and NaN when NAN?, or nil when
+   that is no value."
+  [lo hi nan?]
+  (let [num? (and (some? lo) (some? hi) (not (Double/isNaN lo)) (not (Double/isNaN hi))
+                  (<= (double lo) (double hi)))]
+    (when (or num? nan?)
+      (cond-> {:kind :real :nan? (boolean nan?)}
+        num? (assoc :lo (double lo) :hi (double hi))))))
+
+(def any-real (real-range Double/NEGATIVE_INFINITY Double/POSITIVE_INFINITY true))
+
+(defn real-in?
+  "Whether the double V is one of the values of Real range R."
+  [r v]
+  (if (Double/isNaN v)
+    (:nan? r)
+    (boolean (and (:lo r) (<= (:lo r) v (:hi r))))))
+
 (defn any-of
-  "Every value of KIND (:int, :bool or :str)."
+  "Every value of KIND (:int, :bool, :str or :real)."
   [kind]
   (case kind
     :int any-integer
     :bool any-boolean
-    :str {:kind :str :length (int-range 0 MAX)}))
+    :str {:kind :str :length (int-range 0 MAX)}
+    :real any-real))
 
 (def any-string (any-of :str))
 
@@ -172,6 +199,9 @@
     ;; Not `(filter (:values b) ...)`: the set returns false for false.
     :bool (boolean-values (filter #(contains? (:values b) %) (:values a)))
     :char (when (= a b) a)
+    :real (if (and (:lo a) (:lo b))
+            (real-range (max (:lo a) (:lo b)) (min (:hi a) (:hi b)) (and (:nan? a) (:nan? b)))
+            (real-range nil nil (and (:nan? a) (:nan? b))))
     :str (cond
            (:values a) (string-values (filter #(string-admits? b %) (:values a)))
            (:values b) (string-values (filter #(string-admits? a %) (:values b)))
@@ -193,6 +223,10 @@
                            (concat (:excluded a) (:excluded b))))
             :bool (boolean-values (into (:values a) (:values b)))
             :char (if (= a b) a :unknown)
+            :real (let [nums (filter :lo [a b])]
+                    (real-range (when (seq nums) (apply min (map :lo nums)))
+                                (when (seq nums) (apply max (map :hi nums)))
+                                (or (:nan? a) (:nan? b))))
             :str (if (and (:values a) (:values b))
                    (string-values (into (:values a) (:values b)))
                    (string-range (join (:length a) (:length b))
@@ -292,6 +326,76 @@
     "/" (divide a b)
     "%" (remainder a b)))
 
+(defn- real-arithmetic
+  "A OP B, for Real ranges A and B. Nothing raises: an operation that has
+   no number gives NaN, and one too large an infinity."
+  [op a b]
+  (let [inf? (fn [r] (or (Double/isInfinite (:lo r)) (Double/isInfinite (:hi r))))
+        nan? (or (:nan? a) (:nan? b)
+                 ;; an infinity times a zero within the other range
+                 (and (= "*" op) (:lo a) (:lo b)
+                      (or (and (inf? a) (real-in? b 0.0)) (and (inf? b) (real-in? a 0.0)))))
+        ;; Java's double division: Clojure's `/` raises for a zero divisor
+        f (case op "+" + "-" - "*" * "/" (fn [x y] (/ (double x) (double y))))]
+    (cond
+      ;; NaN with anything is NaN
+      (not (and (:lo a) (:lo b))) (real-range nil nil true)
+      ;; a divisor that may be zero: any number, of either sign; NaN for
+      ;; 0 / 0, and for NaN and the infinities as ever
+      (and (= "/" op) (<= (:lo b) 0.0 (:hi b)))
+      (let [zero? (fn [r] (and (== 0.0 (:lo r)) (== 0.0 (:hi r))))
+            ;; a zero over a zero is NaN, and over any other number a zero
+            [lo hi] (cond
+                      (and (zero? a) (zero? b)) [nil nil]
+                      (zero? a) [0.0 0.0]
+                      :else [Double/NEGATIVE_INFINITY Double/POSITIVE_INFINITY])]
+      (real-range lo hi
+                  (or nan? (real-in? a 0.0)
+                      (and (some #(Double/isInfinite %) [(:lo a) (:hi a)])
+                           (some #(Double/isInfinite %) [(:lo b) (:hi b)])))))
+      :else
+      ;; `+` and `-` only grow or only shrink with each operand; `*`, and
+      ;; `/` by one sign, only do so where each keeps its sign: either way
+      ;; the extremes are at the ends
+      (let [ends (for [x [(:lo a) (:hi a)] y [(:lo b) (:hi b)]] (double (f x y)))]
+        (if (some #(Double/isNaN %) ends)
+          ;; infinity minus infinity, zero times infinity, infinity over
+          ;; infinity: NaN, and any number
+          (real-range Double/NEGATIVE_INFINITY Double/POSITIVE_INFINITY true)
+          (real-range (apply min ends) (apply max ends) nan?))))))
+
+(defn- order-reals
+  "Whether the numbers of X can be less than (or, with OR-EQUAL?, at most)
+   those of Y: [true], [false] or both."
+  [x y or-equal?]
+  (let [xlo (double (:lo x)) xhi (double (:hi x)) ylo (double (:lo y)) yhi (double (:hi y))]
+    (if or-equal?
+      (cond (<= xhi ylo) [true] (> xlo yhi) [false] :else [true false])
+      (cond (< xhi ylo) [true] (>= xlo yhi) [false] :else [true false]))))
+
+(defn- equal-reals
+  "Whether the numbers of A and B can be equal: [true], [false] or both."
+  [a b]
+  (let [alo (double (:lo a)) ahi (double (:hi a)) blo (double (:lo b)) bhi (double (:hi b))]
+    (cond
+      (or (< ahi blo) (< bhi alo)) [false]
+      (and (== alo ahi) (== blo bhi) (== alo blo)) [true]
+      :else [true false])))
+
+(defn- compare-reals
+  "The values A OP B may have, for Real ranges A and B. NaN is ordered
+   with nothing, and equal to nothing, itself included; -0.0 = 0.0."
+  [op a b]
+  (let [nums? (and (:lo a) (:lo b))
+        nan (when (or (:nan? a) (:nan? b)) [false])]
+    (cond
+      (= "/=" op) (set (map not (compare-reals "=" a b)))
+      (= "=" op) (set (concat nan (when nums? (equal-reals a b))))
+      (= "<" op) (set (concat nan (when nums? (order-reals a b false))))
+      (= "<=" op) (set (concat nan (when nums? (order-reals a b true))))
+      (= ">" op) (set (concat nan (when nums? (order-reals b a false))))
+      (= ">=" op) (set (concat nan (when nums? (order-reals b a true)))))))
+
 (defn- compare-ints
   "The values A OP B may have, for Integer ranges A and B."
   [op a b]
@@ -319,6 +423,7 @@
                     "=" (set (for [x (:values a) y (:values b)] (= x y)))
                     "/=" (set (for [x (:values a) y (:values b)] (not= x y)))
                     nil)
+    [:real :real] (compare-reals op a b)
     [:char :char] (case op
                     "=" #{(= a b)}
                     "/=" #{(not= a b)}
@@ -492,6 +597,8 @@
               (if (integer? v) (result (char-value v) false) unknown))
       :string (let [v (:value node)]
                 (if (string? v) (result (string-values [v]) false) unknown))
+      :real (let [v (:value node)]
+              (if (and (double? v) (not (Double/isNaN v))) (result (real-range v v false) false) unknown))
       (:identifier :call) (if-let [t (length-target node)]
                             (let [r (evaluate env t)
                                   v (:value r)]
@@ -508,6 +615,8 @@
                  (= :none v) r
                  (and (= "-" (:operator node)) (= :int (:kind v)))
                  (exact-range (- (bigint (:hi v))) (- (bigint (:lo v))) (:raises? r))
+                 (and (= "-" (:operator node)) (= :real (:kind v)))
+                 (result (real-range (some-> (:hi v) -) (some-> (:lo v) -) (:nan? v)) (:raises? r))
                  (= "not" (:operator node))
                  (let [b (as-boolean r)]
                    (if (= :none (:value b))
@@ -532,6 +641,8 @@
                       (and (#{"+" "-" "*" "/" "%"} op) (= :int (:kind lv) (:kind rv)))
                       (let [a (arithmetic op lv rv)]
                         (update a :raises? #(or % raises?)))
+                      (and (#{"+" "-" "*" "/"} op) (= :real (:kind lv) (:kind rv)))
+                      (result (real-arithmetic op lv rv) raises?)
                       (and (= "+" op) (or (= :str (:kind lv)) (= :str (:kind rv))))
                       ;; nil only for lengths past the limit, which no
                       ;; string has
@@ -597,7 +708,54 @@
         (assoc env name narrowed))
       env)))
 
+(declare narrow-comparison*)
+
+(defn- real-constraint
+  "The doubles x for which `x OP y` can hold for some number y of Real
+   range B, for OP one of < <= > >= =; nil when B holds no number."
+  [op b]
+  (when (:lo b)
+    (let [inf Double/POSITIVE_INFINITY]
+      (case op
+        "<" (real-range (- inf) (Math/nextDown (double (:hi b))) false)
+        "<=" (real-range (- inf) (:hi b) false)
+        ">" (real-range (Math/nextUp (double (:lo b))) inf false)
+        ">=" (real-range (:lo b) inf false)
+        "=" (real-range (:lo b) (:hi b) false)))))
+
+(defn- narrow-real
+  "ENV knowing that `NODE OP other` gives POLARITY, for an `other` whose
+   values are in Real range B, when NODE is a name ENV holds a Real range
+   of. A comparison that holds has no NaN on either side; one that does not
+   may, so it says nothing of NODE when B may be NaN, and leaves NODE's
+   NaN. nil when no value of NODE can give POLARITY."
+  [env node op b polarity]
+  (let [name (bound-name node)
+        x (get env name)
+        [op polarity] (if (= "/=" op) ["=" (not polarity)] [op polarity])]
+    (if (and (= :real (:kind x)) (= :real (:kind b)))
+      (let [allowed (if polarity
+                      (real-constraint op b)
+                      (cond
+                        (:nan? b) x
+                        (= "=" op) x
+                        :else (some-> (real-constraint (negated op) b)
+                                      (assoc :nan? true))))]
+        (when-let [narrowed (some->> allowed (meet x))]
+          (assoc env name narrowed)))
+      env)))
+
 (defn- narrow-comparison
+  [env op left right polarity]
+  (let [rv0 (:value (evaluate env right))]
+    (if (= :real (:kind rv0))
+      ;; on Reals, not `x < y` is not `x >= y`: either may be NaN
+      (when-let [env (narrow-real env left op rv0 polarity)]
+        (let [lv (:value (evaluate env left))]
+          (narrow-real env right (mirrored op) lv polarity)))
+      (narrow-comparison* env op left right polarity))))
+
+(defn- narrow-comparison*
   [env op left right polarity]
   (let [op (if polarity op (negated op))
         rv (:value (evaluate env right))
@@ -674,7 +832,7 @@
   (if-not (map? node)
     node
     (case (:type node)
-      (:integer :boolean :char :string) nil
+      (:integer :boolean :char :string :real) nil
       (:identifier :call) (if-let [t (length-target node)]
                             ;; the whole `items.length` says more than `items`
                             (when (unsupported-part names t) node)

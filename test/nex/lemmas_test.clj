@@ -592,7 +592,7 @@ ensure
   absurd: false
 end
 
-lemma about_real(x: Real)
+lemma about_nested(xs: Array[Array[Integer]])
 do
   raise \"never\"
 ensure
@@ -601,15 +601,15 @@ end
 
 lemma unfollowed(n: Integer)
 require
-  half: n.to_real > 0.5
+  odd: n.bitwise_and(1) = 1
 do
 ensure
   absurd: false
 end
 
-function via_real(n: Integer): Integer
+function via_nested(n: Integer): Integer
 do
-  about_real(1.5)
+  about_nested([[1]])
   result := n
 ensure
   absurd: false
@@ -647,8 +647,8 @@ end
         (is (some #{[:recursion :unknown]} (results (get found "stuck"))) (results (get found "stuck")))
         (is (some? (why "stuck"))))
       (testing "a lemma whose arguments are not followed gives nothing, and its body is not followed"
-        (is (not= :proved (:result (last (:obligations (get found "via_real")))))
-            (results (get found "via_real"))))
+        (is (not= :proved (:result (last (:obligations (get found "via_nested")))))
+            (results (get found "via_nested"))))
       (testing "nor does one whose precondition is not followed"
         (is (not= :proved (:result (last (:obligations (get found "via_unfollowed")))))
             (results (get found "via_unfollowed"))))

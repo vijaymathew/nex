@@ -2894,7 +2894,7 @@
       (let [msg (static-contracts/refinement-message type-name refinement value)]
         (throw (ex-info msg {:error (type-error msg)}))))))
 
-(declare range-env type-kind)
+(declare range-env type-kind range-kind)
 
 (defn- call-arguments
   "{parameter name -> {:range r :node argument :known? k}} for each of
@@ -2906,7 +2906,7 @@
   (when-let [known (range-env env (mapcat static-contracts/names-read args) proof?)]
     (into {}
           (keep (fn [[{:keys [name type]} arg]]
-                  (when-let [kind (type-kind env type)]
+                  (when-let [kind (range-kind env type)]
                     (let [v (:value (ranges/evaluate known arg))
                           known? (and (map? v) (= kind (:kind v)))]
                       [name {:range (cond known? v
@@ -3733,6 +3733,14 @@
       "String" :str
       nil)))
 
+(defn- range-kind
+  "The kind of range the type checker keeps facts of for a value of type
+   T: type-kind's, or :real for a Real."
+  [env t]
+  (or (type-kind env t)
+      (when (or (string? t) (map? t))
+        (when (= "Real" (expand-type-aliases env t)) :real))))
+
 (declare prove-kind)
 
 (defn opt-kind
@@ -3814,6 +3822,7 @@
               names (:names (some-> *prove-classes* deref))]
           (cond
             (= "Char" e) :char
+            (= "Real" e) :real
             ;; a function, [:fn arity result-kind], the kind nil when it
             ;; returns nothing or what is not followed
             (and (map? e) (= "Function" (:base-type e)) (not (:detachable e))
@@ -3848,7 +3857,7 @@
                 "Set" (when (and (= 1 (count ks)) (scalar? (first ks))) [:set (first ks)])
                 "Map" (let [[k v] ks]
                         (when (and (= 2 (count ks)) (scalar? k)
-                                   (or (scalar? v)
+                                   (or (scalar? v) (= :real v)
                                        (and (vector? v) (= :array (first v)))
                                        (and (vector? v) (= :ref (first v)) (= 2 (count v)))))
                           [:map k v])))))))))
@@ -3856,12 +3865,12 @@
 (defn- fact-kind
   "The kind of range NAME can have facts of, as ENV sees it: :int for an
    Integer local or parameter, :bool for a Boolean one, :str for a String
-   one, else nil."
+   one, :real for a Real one, else nil."
   [env name]
   (when (and (string? name)
              (not (field-var? env name))
              (not (closure-assigned? env name)))
-    (type-kind env (env-lookup-var env name))))
+    (range-kind env (env-lookup-var env name))))
 
 (defn- refinement-range
   "The values of refinement type TYPE-NAME (`Quantity`), of kind KIND: those
@@ -5684,11 +5693,16 @@
       (describe-call! expr (try (target-call-effect env expr call-info)
                                 (catch Exception _ unknown-effect))))
     (reject-undefined-target! env expr call-info)
-    (when (and *int-ops* (#{"abs" "char_at" "substring"} method))
+    (when (and *int-ops* (#{"abs" "char_at" "substring" "round" "floor" "ceiling" "truncate"} method))
       (let [t (try (expand-type-aliases env (:target-type call-info)) (catch Exception _ nil))]
-        (when (or (and (= "abs" method) (= "Integer" t))
-                  (and (not= "abs" method) (= "String" t)))
-          (.put ^java.util.IdentityHashMap *int-ops* expr (if (= "abs" method) :int :str)))))
+        (cond
+          (and (= "abs" method) (= "Integer" t))
+          (.put ^java.util.IdentityHashMap *int-ops* expr :int)
+          (and (#{"char_at" "substring"} method) (= "String" t))
+          (.put ^java.util.IdentityHashMap *int-ops* expr :str)
+          ;; a Real's conversion to an Integer, which may raise
+          (and (#{"round" "floor" "ceiling" "truncate"} method) (= "Real" t))
+          (.put ^java.util.IdentityHashMap *int-ops* expr :real))))
     (reject-unguarded-detachable-target! env expr call-info)
     (reject-ambiguous-target-member! env expr call-info)
     (cond

@@ -100,6 +100,25 @@
 (defn int-literal [v]
   (if (neg? v) (str "(- " (- (biginteger v)) ")") (str v)))
 
+(defn- bits-text
+  "V's lowest N bits, as binary digits."
+  [v n]
+  (let [s (Long/toBinaryString v)]
+    (str (apply str (repeat (- n (count s)) \0)) (subs s (max 0 (- (count s) n))))))
+
+(defn real-literal
+  "Double D as an SMT-LIB 64-bit floating-point literal, exactly: its sign,
+   exponent and significand bits; NaN as Z3's one NaN, since Nex never
+   tells one NaN from another."
+  [d]
+  (let [d (double d)]
+    (if (Double/isNaN d)
+      "(_ NaN 11 53)"
+      (let [bits (Double/doubleToRawLongBits d)]
+        (str "(fp #b" (bits-text (unsigned-bit-shift-right bits 63) 1)
+             " #b" (bits-text (bit-and (unsigned-bit-shift-right bits 52) 0x7FF) 11)
+             " #b" (bits-text (bit-and bits 0xFFFFFFFFFFFFF) 52) ")")))))
+
 (def ^:private max-z3-char 0x2FFFF)
 
 (defn string-literal

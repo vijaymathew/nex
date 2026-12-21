@@ -221,6 +221,30 @@
              (str (if any-length? " except " ", except ")
                   (str/join " and " (map pr-str (sort excluded)))))))))
 
+(defn- describe-real-range
+  "Real range R in words: `0.0 or more`, `more than 0.0`, `from 1.5 to
+   2.5`, `any number`, each `or NaN` when it may be."
+  [{:keys [lo hi nan?]}]
+  (let [inf Double/POSITIVE_INFINITY
+        ;; an end next to a shorter double, as after `x > 0.0`, is said by it
+        past (fn [x step] (let [d (step (double x))] (when (< (count (str d)) (count (str x))) d)))
+        low (when (and lo (not= lo (- inf)))
+              (if-let [d (past lo #(Math/nextDown %))] (str "more than " d) (str lo " or more")))
+        high (when (and hi (not= hi inf))
+               (if-let [u (past hi #(Math/nextUp %))] (str "less than " u) (str hi " or less")))
+        nums (cond
+               (nil? lo) nil
+               (== lo hi) (str lo)
+               (and (str/ends-with? (str low) " or more") (str/ends-with? (str high) " or less"))
+               (str "from " lo " to " hi)
+               (and low high) (str low " and " high)
+               :else (or low high (if nan? "any Real" "any number")))]
+    (cond
+      (nil? nums) "NaN"
+      (= nums "any Real") nums
+      nan? (str nums " or NaN")
+      :else nums)))
+
 (defn describe-range
   "Range R in words: `0 or less`, `from 1 to 9`, `any Integer except 0`,
    `true`, `\"\"`, `a String of 1 or more characters`."
@@ -235,7 +259,8 @@
               (when (seq excluded)
                 (str " except " (str/join " and " (sort excluded)))))
     :bool (if (= 1 (count values)) (str (first values)) "true or false")
-    :str (describe-string-range r)))
+    :str (describe-string-range r)
+    :real (describe-real-range r)))
 
 (defn- describe-argument
   "`whole is count, which is 0 or less here`, for parameter NAME given

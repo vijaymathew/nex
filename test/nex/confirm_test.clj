@@ -241,9 +241,9 @@ function share(a, b: Integer): Integer
     result := n + 1
   end
 
-function by_name(r: Real): Real
+function by_name(r: Any): Integer
   do
-    result := r
+    result := 1
   end
 
 function loops(n: Integer): Integer

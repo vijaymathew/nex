@@ -36,8 +36,29 @@
     (contains? values v)
     (and (r/in-range? length (characters v)) (not (contains? excluded v)))))
 
+(def ^:private special-doubles
+  "The doubles tried in a Real range, besides its ends and those next to
+   them: the infinities, both zeros, the least and greatest, subnormals,
+   and some ordinary ones."
+  [Double/NEGATIVE_INFINITY (- Double/MAX_VALUE) -1.0e308 -3.0 -2.0 -1.0 -0.5 (- Double/MIN_VALUE)
+   -0.0 0.0 Double/MIN_VALUE 1.0e-310 0.1 0.5 1.0 1.5 2.0 3.0 1.0e308 Double/MAX_VALUE
+   Double/POSITIVE_INFINITY])
+
+(defn- real-values
+  "Doubles of Real range R: each special one in it, its ends, the doubles
+   next to them, one in the middle, and NaN when it may be."
+  [{:keys [lo hi nan?] :as r}]
+  (distinct
+   (concat (when nan? [Double/NaN])
+           (when lo
+             (filter #(r/real-in? r %)
+                     (concat special-doubles
+                             [lo hi (Math/nextUp (double lo)) (Math/nextDown (double hi))
+                              (+ (/ lo 2.0) (/ hi 2.0))]))))))
+
 (defn- values-of [{:keys [kind lo hi values excluded] :as r}]
   (case kind
+    :real (real-values r)
     ;; `-'`: boxed `-` negates its right side, and -MIN overflows.
     :int (remove #(contains? excluded %) (map #(+ lo %) (range (inc (-' hi lo)))))
     :bool (sort values)
@@ -56,7 +77,7 @@
    `implies` run their right side only when needed."
   [state node]
   (case (:type node)
-    (:integer :boolean :string) (:value node)
+    (:integer :boolean :string :real) (:value node)
     :identifier (get state (:name node))
     ;; `s.length`
     :call (let [target (:target node)]
@@ -86,7 +107,8 @@
   (case (:kind range)
     :int (and (integer? v) (r/in-range? range v))
     :bool (contains? (:values range) v)
-    :str (and (string? v) (holds-string? range v))))
+    :str (and (string? v) (holds-string? range v))
+    :real (and (double? v) (r/real-in? range v))))
 
 (defn- evaluation-problem
   "nil when what r/evaluate says of NODE in ENV is true of every state, or
@@ -520,3 +542,103 @@
     (let [{:keys [value]} (r/evaluate {"s" (r/string-values [""])} (expr src))]
       (is (= :str (:kind value)) src)
       (is (r/in-range? (:length value) 0) src))))
+
+;; ---------------------------------------------------------------------------
+;; Reals: every operator on pairs of ranges, each answer checked against
+;; running it on the special doubles, the ends and the doubles next to them
+
+(def ^:private real-ends
+  [Double/NEGATIVE_INFINITY -1.0e308 -1.0 0.0 Double/MIN_VALUE 1.0 2.0 1.0e308 Double/POSITIVE_INFINITY])
+
+(def ^:private real-ranges
+  (vec (concat [(r/real-range nil nil true)]
+               (for [[i lo] (map-indexed vector real-ends)
+                     hi (drop i real-ends)
+                     nan? [false true]
+                     ;; not every one: enough to cross each end
+                     :when (or nan? (even? (+ i (count (str hi)))))]
+                 (r/real-range lo hi nan?)))))
+
+(defn- real-lit [v] {:type :real :value v})
+
+(deftest every-real-operator-on-pairs
+  (doseq [op ["+" "-" "*" "/"]
+          a real-ranges
+          b real-ranges
+          :let [env {"x" a "y" b}
+                node (binary op x y)]]
+    (is (nil? (evaluation-problem env node)) (pr-str op a b (evaluation-problem env node)))))
+
+(deftest real-negation
+  (doseq [a real-ranges
+          :let [env {"x" a} node (unary "-" x)]]
+    (is (nil? (evaluation-problem env node)) (pr-str a))))
+
+(deftest every-real-comparison-on-pairs
+  (doseq [op ["=" "/=" "<" "<=" ">" ">="]
+          a real-ranges
+          b real-ranges
+          :let [env {"x" a "y" b}
+                node (binary op x y)]]
+    (is (nil? (evaluation-problem env node)) (pr-str op a b))
+    (is (nil? (answer-problem env node)) (pr-str op a b))
+    (doseq [polarity [true false]]
+      (is (nil? (assume-problem env node polarity)) (pr-str op a b polarity)))))
+
+(deftest every-real-comparison-with-a-constant
+  (doseq [op ["=" "/=" "<" "<=" ">" ">="]
+          a real-ranges
+          c [-1.0 -0.0 0.0 0.5 1.0 1.0e308]
+          node [(binary op x (real-lit c)) (binary op (real-lit c) x)
+                (unary "not" (binary op x (real-lit c)))]
+          :let [env {"x" a}]]
+    (is (nil? (evaluation-problem env node)) (pr-str node a))
+    (is (nil? (answer-problem env node)) (pr-str node a))
+    (doseq [polarity [true false]]
+      (is (nil? (assume-problem env node polarity)) (pr-str node a polarity)))))
+
+(defn- real-term [depth]
+  (if (zero? depth)
+    (gen/one-of [(gen/elements [x y]) (gen/fmap real-lit (gen/elements [-2.0 -0.0 0.0 0.5 1.0 3.0 1.0e308]))])
+    (gen/one-of [(real-term 0)
+                 (gen/let [op (gen/elements ["+" "-" "*" "/"]) l (real-term (dec depth)) rt (real-term (dec depth))]
+                   (binary op l rt))
+                 (gen/fmap #(unary "-" %) (real-term (dec depth)))])))
+
+(defn- real-condition [depth]
+  (let [cmp (gen/let [op (gen/elements ["=" "/=" "<" "<=" ">" ">="]) l (real-term 1) rt (real-term 1)]
+              (binary op l rt))]
+    (if (zero? depth)
+      cmp
+      (gen/one-of [cmp
+                   (gen/let [op (gen/elements ["and" "or" "implies"])
+                             l (real-condition (dec depth)) rt (real-condition (dec depth))]
+                     (binary op l rt))
+                   (gen/fmap #(unary "not" %) (real-condition (dec depth)))]))))
+
+(deftest generated-real-conditions
+  (check (prop/for-all [a (gen/elements real-ranges) b (gen/elements real-ranges) node (real-condition 2)]
+                       (let [env {"x" a "y" b}]
+                         (and (nil? (evaluation-problem env node))
+                              (nil? (answer-problem env node))
+                              (nil? (assume-problem env node true))
+                              (nil? (assume-problem env node false)))))))
+
+(deftest what-reals-learn
+  (let [any {"x" r/any-real}]
+    (testing "a comparison that holds rules out NaN"
+      (is (= :true (r/answer (r/assume any (expr "x > 0.0") true) (expr "x /= 0.0"))))
+      (is (= :true (r/answer (r/assume any (expr "x >= 1.0") true) (expr "x - 1.0 >= 0.0")))))
+    (testing "one that does not, does not: x may be NaN"
+      (is (= :unknown (r/answer (r/assume any (expr "x < 0.0") false) (expr "x >= 0.0"))))
+      (is (= :unknown (r/answer (r/assume any (expr "not (x < 0.0)") true) (expr "x >= 0.0")))))
+    (testing "x = x is not known: x may be NaN"
+      (is (= :unknown (r/answer any (expr "x = x")))))
+    (testing "-0.0 is 0.0"
+      (is (= :true (r/answer {} (expr "-0.0 = 0.0"))))
+      (is (= :false (r/answer {} (expr "-0.0 < 0.0")))))
+    (testing "each operation rounds"
+      (is (= :false (r/answer {} (expr "0.1 + 0.2 = 0.3"))))
+      (is (= :true (r/answer {} (expr "1.0e308 * 10.0 > 1.0e308")))))
+    (testing "nothing raises: a zero divisor gives an infinity or NaN"
+      (is (false? (:raises? (r/evaluate any (expr "1.0 / x"))))))))

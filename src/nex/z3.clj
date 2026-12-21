@@ -48,17 +48,41 @@
    cannot decide, while those it decides have needed well under this."
   1000000)
 
+(defn- reals?
+  "Whether SCRIPT does something with a Real."
+  [script]
+  (boolean (re-find #"\(fp[ .]" script)))
+
 (defn- query-rlimit
-  "The work limit for the query with SCRIPT."
+  "The work limit for the query with SCRIPT. One about Reals has the full
+   limit whatever else it uses, but a quantifier: turning floating point
+   into circuits takes much of it before the rest is looked at. Of those in
+   the examples that Z3 proves, one in ten needs over 1.9 million, and all
+   but one under 5 million."
   [script]
   (cond
     (re-find #"\((forall|exists) " script) quantifier-rlimit
+    (reals? script) rlimit
     (re-find #"\(str\.(indexof|substr|at|contains|prefixof|suffixof) " script) string-rlimit
     (re-find #"\|#(keys|vals|size):" script) collection-rlimit
     ;; the conversions are defined in the preamble, and named in the script
     (re-find #"\((str\.(from_int|to_int|in_re)|nex-(int-string|to-integer|plain-integer|digit-count)) " script)
     conversion-rlimit
     :else rlimit))
+
+(def ^:private real-check
+  "How Z3 is asked a query about Reals: floating point turned into
+   bit-vectors, and those into propositions, before its usual solver
+   starts. Left to that solver, floating point is turned into circuits only
+   as it is needed, which can take it four times the work limit to prove
+   that a field's value grows when a positive amount is added; so, a tenth
+   of it. What it proves is the same: each step keeps what holds."
+  "(check-sat-using (then simplify fpa2bv simplify bit-blast smt))")
+
+(defn check-command
+  "The command that asks Z3 about SCRIPT."
+  [script]
+  (if (reals? script) real-check "(check-sat)"))
 
 (def ^:private batch-seconds
   "How long a whole batch may run before Z3 is stopped."
@@ -167,10 +191,39 @@
       (str/replace #"\\u\{([0-9a-fA-F]{1,5})\}"
                    (fn [[_ hex]] (String. (Character/toChars (Integer/parseInt hex 16)))))))
 
+(defn- bits-value
+  "The number SMT-LIB bit literal LIT (#b... or #x...) is, or nil."
+  [lit]
+  (when (string? lit)
+    (cond
+      (str/starts-with? lit "#b") (BigInteger. (subs lit 2) 2)
+      (str/starts-with? lit "#x") (BigInteger. (subs lit 2) 16))))
+
+(defn- real-value
+  "The double Z3 value V is, a 64-bit floating-point one, or nil: (fp s e
+   m) or (_ NaN 11 53), (_ +zero 11 53) and the like."
+  [v]
+  (when (vector? v)
+    (cond
+      (and (= "fp" (first v)) (= 4 (count v)))
+      (let [[s e m] (map bits-value (rest v))]
+        (when (and s e m)
+          (Double/longBitsToDouble
+           (.longValue (.or (.or (.shiftLeft ^BigInteger s 63) (.shiftLeft ^BigInteger e 52)) ^BigInteger m)))))
+      (and (= "_" (first v)) (= ["11" "53"] (subvec v 2)))
+      (case (second v)
+        "NaN" Double/NaN
+        "+zero" 0.0
+        "-zero" -0.0
+        "+oo" Double/POSITIVE_INFINITY
+        "-oo" Double/NEGATIVE_INFINITY
+        nil))))
+
 (defn- value-of
   "The Nex value of Z3 value V (read-sexprs), or nil when it is not one."
   [v]
   (cond
+    (real-value v) (real-value v)
     (and (string? v) (re-matches #"\d+" v)) (bigint v)
     (and (vector? v) (= "-" (first v)) (= 2 (count v)) (re-matches #"\d+" (str (second v))))
     (- (bigint (second v)))
@@ -217,7 +270,7 @@
          (str "(set-option :rlimit " (query-rlimit script) ")")
          (smt/preamble-for script)
          script
-         "(check-sat)"]
+         (check-command script)]
         (when (seq names)
           [(str "(get-value (" (str/join " " (map smt/symbol-for names)) "))")]))))
     ["(exit)"])))
@@ -249,12 +302,22 @@
                "sat" {:status :sat :model (model-of (first rest))}
                {:status :unknown}))))))
 
+(def ^:private batch-size
+  "How many queries one run of Z3 is asked: each run has its own time
+   limit, so a run stopped for taking too long loses only its own."
+  40)
+
 (defn check
   "Ask Z3 at PATH each of QUERIES (nex.smt/query): a vector of its answers
-   (read-answers), or nil when Z3 could not be run."
+   (read-answers), or nil when Z3 could not be run. The queries of a run
+   stopped for taking too long are each :unknown."
   [path queries]
   (if (empty? queries)
     []
-    (when-let [[_ output] (run path [(str "rlimit=" rlimit) "-in" "-smt2"]
-                               (batch-script queries) batch-seconds)]
-      (read-answers output (count queries)))))
+    (let [answers (for [batch (partition-all batch-size queries)]
+                    (when-let [[_ output] (run path [(str "rlimit=" rlimit) "-in" "-smt2"]
+                                               (batch-script batch) batch-seconds)]
+                      (read-answers output (count batch))))
+          sizes (map count (partition-all batch-size queries))]
+      (when (some some? answers)
+        (vec (mapcat (fn [a n] (or a (repeat n {:status :unknown}))) answers sizes))))))

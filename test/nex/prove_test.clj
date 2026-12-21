@@ -112,7 +112,7 @@
   (testing "a routine with a rescue is not proved"
     (is (not (prove/in-scope? (first (routines "function f(a: Integer): Integer do result := a rescue retry end"))))))
   (testing "nor one with a parameter of a type not followed"
-    (is (not (prove/in-scope? (first (routines "function f(r: Real): Real do result := r end"))))))
+    (is (not (prove/in-scope? (first (routines "function f(r: Any): Any do result := r end"))))))
   (testing "a routine of an interned file is not proved here"
     (is (every? :entry? (routines "function f(a: Integer) do end")))))
 
