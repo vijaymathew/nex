@@ -962,7 +962,7 @@
   ([msg] (type-error msg nil nil))
   ([msg line] (type-error msg line nil))
   ([msg line column]
-   (->TypeError msg line column)))
+   (->TypeError (refs/written-names msg) line column)))
 
 (defn format-type-error
   "Format a type error for display. :source-file (see with-source-file) is

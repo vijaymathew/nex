@@ -112,6 +112,15 @@
   The Definition (Section 6.1) now says what a task's failure is, and that
   it is never lost.
 
+- **The name in a refinement's `where` no longer clashes with others.**
+  With `declare type Quantity = Integer where n: n > 0`, a class with a field
+  or a routine called `n` could not use `Quantity`: "Local variable 'n' has
+  the same name as the field 'n'". The name also hid mistakes in a routine
+  with a `Quantity` parameter: `n := -4` was not checked for a field `n:
+  Quantity`, and a constructor could read a field `n` before it was
+  assigned, or a function a global `n` before its `let` ran. Now `n` means
+  the value only inside the `where`.
+
 - **`Map.get`'s error names the right method.** A `get` of a key the map
   does not hold said "check with has_key first"; there is no `has_key`, and
   it now says `contains_key`.

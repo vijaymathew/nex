@@ -1344,3 +1344,155 @@ function f(): ?Box2[Integer] do end
 function g(): ?Ints do end
 print(f())
 print(g())")))))
+
+;; ─── The name in `where` belongs to the check alone ────────────────────────
+;;
+;; A check runs inside the routine it was generated for, so the name in
+;; `where n: ...` once met that routine's own names. The checks now bind a
+;; name no program can write (nex.walker/private-binder).
+
+(def ^:private same-name-prelude
+  "declare type Quantity = Integer where n: n > 0
+class Tally
+  create
+    make(k: Integer) do
+      n := k
+    end
+  feature
+    n: Quantity
+    m: Integer
+    add(k: Quantity): Quantity do
+      m := n
+      let z: Quantity := n + k
+      n := z
+      this.n := n + 1
+      result := n
+    end
+    lose(k: Quantity) do
+      if k > 1 then
+        n := 0 - k
+      end
+    end
+    adder(k: Quantity): Function(): Integer do
+      let g := fn (): Integer => n + k
+      n := n + 1
+      result := g
+    end
+end
+")
+
+(deftest a-field-may-have-the-name-in-where
+  (testing "the class is accepted, and its routines see their field"
+    (is (= ["8" "8" "3" "10"]
+           (both (str same-name-prelude "let t := create Tally.make(3)
+print(t.add(4))
+print(t.n)
+print(t.m)
+let f: Function(): Integer := t.adder(1)
+print(f())")))))
+  (testing "each check still runs, also of a bare assignment after a parameter's check"
+    (doseq [[rname body] [["n" "let z := 0\nlet t := create Tally.make(z)"]
+                          ["n" "let t := create Tally.make(3)\nt.lose(4)"]
+                          ["Quantity" "let t := create Tally.make(3)\nlet z := 0\nprint(t.add(z))"]]]
+      (is (violates-on-both? rname (str same-name-prelude body)) body)))
+  (testing "a `let` written with a field's name is refused as before"
+    (is (str/includes? (reported-error "declare type Quantity = Integer where n: n > 0
+class A
+  create
+    make() do
+      let n: Quantity := 3
+    end
+  feature
+    n: Quantity
+end
+print(1)")
+                       "Local variable 'n' has the same name as the field 'n'"))))
+
+(deftest a-routine-or-global-may-have-the-name-in-where
+  (is (= ["8"]
+         (both "declare type Quantity = Integer where n: n > 0
+class A
+  create
+    make() do
+    end
+  feature
+    n(): Integer do
+      result := 7
+    end
+    f(k: Quantity): Integer do
+      result := k + n()
+    end
+end
+print(create A.make().f(1))")))
+  (is (= ["11"]
+         (both "declare type Quantity = Integer where n: n > 0
+function f(k: Quantity): Integer do
+  result := k + n
+end
+let n := 10
+print(f(1))"))))
+
+(deftest the-name-in-where-does-not-hide-a-read-too-early
+  (testing "of a field its constructor has not assigned yet"
+    (doseq [binder ["n" "q"]]
+      (is (str/includes? (reported-error (str "declare type Quantity = Integer where " binder ": " binder " > 0
+class B
+  create
+    make() do
+    end
+  feature
+    hello(): String do
+      result := \"hi\"
+    end
+end
+class A
+  create
+    make(k: Quantity) do
+      print(n.hello())
+      n := create B.make()
+    end
+  feature
+    n: B
+end
+let a := create A.make(1)"))
+                         "Constructor 'make' reads `n` before it is assigned")
+          binder)))
+  (testing "of a global initialized further down"
+    (doseq [binder ["n" "q"]]
+      (is (str/includes? (reported-error (str "declare type Quantity = Integer where " binder ": " binder " > 0
+function f(k: Quantity): Integer do
+  result := k + n
+end
+print(f(1))
+let n := 10"))
+                         "Global 'n' is read")
+          binder))))
+
+(deftest every-use-of-the-name-in-where-is-the-value
+  (let [prelude "declare type Name = String where n: n.length > 0 and [1].all(fn (i: Integer): Boolean => n.length > i) and across 0 |..| 1 as i all n.char_at(i) /= #x end
+declare type Test = Function(i: Integer): Boolean where f: f(0)
+declare type Pos = Array[Integer] where a: a.all(fn (a: Integer): Boolean => a > 0) and across a as a all a < 9 end and a.length > 1
+function name_of(s: Name): String do result := s end
+function try_it(t: Test): Boolean do result := t(1) end
+function second(xs: Pos): Integer do result := xs.get(1) end
+"]
+    (testing "a receiver, a name read in a closure or a quantifier, a call, a name bound again"
+      (is (= ["\"abc\"" "false" "2"]
+             (both (str prelude "print(name_of(\"abc\"))
+print(try_it(fn (i: Integer): Boolean => i < 1))
+print(second([1, 2]))")))))
+    (doseq [[rname body] [["Name" "print(name_of(\"axc\"))"]
+                          ["Name" "print(name_of(\"a\"))"]
+                          ["Test" "print(try_it(fn (i: Integer): Boolean => i > 1))"]
+                          ["Pos" "print(second([1, 0]))"]
+                          ["Pos" "print(second([1, 9]))"]
+                          ["Pos" "print(second([1]))"]]]
+      (is (violates-on-both? rname (str prelude body)) body))))
+
+(deftest an-error-in-a-predicate-gives-the-name-written
+  (let [error (reported-error "function n(i: Integer): Integer do result := i end
+declare type Q = Integer where n: n(n) > 0
+function f(k: Q): Integer do result := k end
+print(f(1))")]
+    (is (str/includes? error "`n` is a Integer, which is not callable") error)
+    (is (not (str/includes? error "$")) error)))

@@ -38,7 +38,7 @@ Compiles `require`, `ensure`, class `invariant` and loop `invariant` and
 trusted release build where speed matters. It is risky wherever input is
 untrusted or bugs may remain.
 
-A call whose constant arguments can never meet a precondition is normally a
+A call that can clearly never meet a precondition is normally a
 type error. It is accepted with this option, since the precondition is not
 checked. Refinement types are still checked, both by the type checker and
 when the program runs.

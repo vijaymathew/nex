@@ -60,3 +60,17 @@
   "Whether NAME is one of the functions `checker-name` names."
   [name]
   (and (string? name) (str/starts-with? name "__refine_check_")))
+
+(def ^:private private-suffix "$where")
+
+(defn private-name
+  "The name a refinement's binder NAME (`n` in `where n: n > 0`) has in the
+   checks generated for it (nex.walker/private-binder): one no program can
+   write, since a Nex name has no `$`."
+  [name]
+  (str name private-suffix))
+
+(defn written-names
+  "TEXT, a message, with each private-name in it as the program wrote it."
+  [text]
+  (some-> text (str/replace private-suffix "")))

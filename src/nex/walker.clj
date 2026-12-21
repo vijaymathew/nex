@@ -948,8 +948,38 @@
                                         (:binder-type pr)
                                         (:base r)))]))))))
 
+(defn- private-binder
+  "REFINEMENT ({:binder :predicate ...}) with its binder renamed, `n` to
+  `n$where`, for a check generated into someone else's routine. No program can
+  write that name, so the check can't hide a field, a routine or a global called
+  `n` there. When it did, `declare type Quantity = Integer where n: n > 0`
+  made a class with a field `n: Quantity` a compile error, and the passes that
+  go by the names a routine's body binds took its `n` for the local: `n := -4`
+  went unchecked in a method with a Quantity parameter, and a constructor
+  with one could read a void field `n`.
+
+   The name keeps the one written in it so that a message can give that back
+   (nex.refinements/written-names). A name bound again inside the predicate
+   (`a.all(fn (a: Integer): Boolean => a > 0)`) is renamed along with its
+   uses, which changes nothing."
+  [{:keys [binder predicate] :as refinement}]
+  (let [new-name (refs/private-name binder)
+        rename (fn [m k] (if (= binder (get m k)) (assoc m k new-name) m))]
+    (assoc refinement
+           :binder new-name
+           :predicate
+           (walk/postwalk
+            (fn [n]
+              (if (map? n)
+                (cond-> (reduce rename n [:name :var-name :target :alias])
+                  ;; `f(0)`, calling a binder that is a function
+                  (and (= :call (:type n)) (nil? (:target n))) (rename :method))
+                n))
+            predicate))))
+
 (defn- make-refinement-check
   "AST for `do let <binder>: <base> := <value-expr>  if not(<pred>) then raise ... end end`.
+  The binder is given a name of its own (private-binder).
   Binding the predicate binder at the base type keeps its methods/operators
   resolvable on every backend (a refinement is otherwise opaque to lowering).
   VALUE-EXPR is a full expression node (not just a name), so a caller checking
@@ -961,8 +991,9 @@
    refinement-for) nil passes: the check is guarded by `if <value> /= nil`,
    which narrows VALUE-EXPR — a name, at every site that builds one — for
    the binder."
-  [rname {:keys [binder predicate base binder-type parent detachable]} value-expr]
-  (let [own {:type :scoped-block
+  [rname {:keys [base binder-type parent detachable] :as refinement} value-expr]
+  (let [{:keys [binder predicate]} (private-binder refinement)
+        own {:type :scoped-block
              :rescue nil
              :body [{:type :let :name binder :var-type (or binder-type base)
                      :value value-expr}
@@ -1101,18 +1132,16 @@
        result := <binder>
      end
    end` -- the value when it is a Base satisfying R's predicate, else nil. The
-  predicate runs exactly as written, with its own binder, as at every other
-  narrowing site; the `and` narrows the binder to Base for it."
+  predicate runs as at every other narrowing site; the `and` narrows the binder to Base for it."
   [aliases target]
   (let [{:keys [refinement] :as alias} (get aliases (alias-target-name target))
         type-expr (alias-body alias target)
-        {:keys [binder predicate]} refinement
+        ;; Named as in make-refinement-check, which may be given the same
+        ;; predicate: a closure in it is one class, whoever makes it.
+        {:keys [binder predicate]} (private-binder refinement)
         fn-name (refs/convert-checker-name target)
         class-name (str fn-name "_Function")
-        ;; The parameter must not be the predicate's own binder.
-        param (if (= binder refinement-checker-param)
-                (str refinement-checker-param "_")
-                refinement-checker-param)
+        param refinement-checker-param
         params [{:name param :type "Any"}]
         return-type (detach type-expr)
         body [{:type :if

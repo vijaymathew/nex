@@ -3,7 +3,8 @@
   (:require [clojure.string :as str]
             [clojure.java.io :as io]
             [nex.parser :as p]
-            [nex.interpreter :as interp]))
+            [nex.interpreter :as interp]
+            [nex.refinements :as refs]))
 
 (defonce ^:dynamic ^:private *debug-enabled* (atom false))
 (defonce ^:dynamic ^:private *debug-state*
@@ -511,7 +512,7 @@
     (when (seq locals)
       (println "locals:")
       (doseq [[k v] locals]
-        (println (str "  " k " = " (interp/nex-format-value v)))))
+        (println (str "  " (refs/written-names k) " = " (interp/nex-format-value v)))))
     (when (seq special)
       (println "special:")
       (doseq [[k v] special]
