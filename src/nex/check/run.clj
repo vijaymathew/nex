@@ -83,6 +83,7 @@
   [source-id decls]
   (let [ctx (assoc (interp/make-context)
                    :debug-source source-id
+                   :receiver-types (:receiver-types decls)
                    :interruptible? true)]
     (binding [*out* (java.io.StringWriter.)]
       (interp/eval-node ctx decls))

@@ -5102,6 +5102,24 @@
                           {})
     (:return-type target-type)))
 
+(def ^:dynamic *receiver-types*
+  "While type-check runs, an IdentityHashMap from each call `e.m(...)`, field
+   read `e.x` and assignment `e.x := v` whose receiver is an object of a
+   user's class to the class it is used as, which says what an ambiguous
+   name means on it (nex.clashes). nil otherwise."
+  nil)
+
+(defn- record-receiver-type!
+  "Note that NODE's receiver is used as a CLASS-NAME, or, for a generic
+   parameter, as its constraint."
+  [env node class-name]
+  (when (and *receiver-types* (string? class-name))
+    (when-let [n (let [class-def (env-lookup-class env class-name)]
+                   (if (or (nil? class-def) (:generic-param? class-def))
+                     (generic-param-constraint env class-name)
+                     class-name))]
+      (.put ^java.util.IdentityHashMap *receiver-types* node n))))
+
 (def ^:dynamic *extension-calls*
   "While type-check runs, an IdentityHashMap from each call node that reaches
    a feature of a built-in type's extension to the generated function that
@@ -5705,6 +5723,8 @@
           (.put ^java.util.IdentityHashMap *int-ops* expr :real))))
     (reject-unguarded-detachable-target! env expr call-info)
     (reject-ambiguous-target-member! env expr call-info)
+    (when-not (:class-target call-info)
+      (record-receiver-type! env expr (:base-type call-info)))
     (cond
       (and (map? target) (= :super (:type target)))
       (check-super-call env expr call-info)
@@ -8778,6 +8798,8 @@
                                (:base-type base-target-type)
                                base-target-type)))
         caller-class (if super-target? super-parent-name current-class)
+        _ (when-not (or super-target? class-target? (= :this (:type target-expr)))
+            (record-receiver-type! env stmt class-name))
         _ (when-not class-name
             (throw (ex-info "Field assignment target must be an object"
                             {:error (type-error "Field assignment target must be an object")})))
@@ -12851,8 +12873,9 @@
    node} :routines #{name} :deferred? b :invariant [clause]}}: whether its
    objects are followed (in NAMES), its own fields with the kind each is
    followed as (nil: not followed), its constants with their values, the
-   names of the routines it declares or redefines, and its own invariant's
-   clauses ({:label :condition})."
+   names of the routines it declares or redefines, the [name arity] of each
+   member it inherits ambiguously (:ambiguous, see member-table), and its
+   own invariant's clauses ({:label :condition})."
   [env {:keys [names all]}]
   (let [parent-names (fn [cd bindings]
                        ;; a generic parent's instance, given type arguments
@@ -12897,6 +12920,10 @@
               :routines (set (for [m (feature-members cd)
                                    :when (= :method (:type m))]
                                (:name m)))
+              :ambiguous (set (when (seq (:parents cd))
+                                (for [[[kind m arity] e] (member-table env n (or *member-origins-cache* (atom {})))
+                                      :when (and (:clash e) (= :feature kind))]
+                                  [m arity])))
               :deferred? (boolean (:deferred? cd))
               :invariant (vec (filter :condition (:invariant cd)))}]))]
     (if-not *instances*
@@ -12927,6 +12954,7 @@
                                             [f (substitute-kind bindings k)]))
                          :constants {}
                          :routines #{}
+                         :ambiguous (:ambiguous info)
                          :deferred? (:deferred? info)
                          :invariant (:invariant info)}]))
              (into done (map key todo)))))))))
@@ -13076,6 +13104,7 @@
    (let [variants? (seq (routines-with-variants ast))]
    (binding [*inferred-lambda-types* (atom {})
              *extension-calls* (java.util.IdentityHashMap.)
+             *receiver-types* (java.util.IdentityHashMap.)
              *refinement-sites* (when (some #(refs/element-refinement-checker? (:name %))
                                             (:functions ast))
                                   (java.util.HashMap.))
@@ -13101,6 +13130,7 @@
                (cond-> (assoc checked
                               :lambda-types @*inferred-lambda-types*
                               :extension-calls *extension-calls*
+                              :receiver-types *receiver-types*
                               :refinement-sites *refinement-sites*
                               :cycles cycles)
                  (seq cycle-errors) (-> (assoc :success false)

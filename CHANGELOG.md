@@ -6,10 +6,31 @@
   another is now proved against every postcondition it inherits, not only
   its own. Before, one that broke its parent's `ensure` was reported as
   proved. A call of such a method, or through `super`, can rely on them too.
+- **An object used as one of its parents has that parent's members.** In
+  `class C inherit A, B`, where `A` and `B` each declare an `f` or a field
+  `x`, `c.f` is an error, since the name is ambiguous. But through a
+  `let b: B := c`, `b.f` ran `A`'s `f` and `b.x` read `A`'s `x`, even when
+  they had another type. They are now `B`'s, on both backends. An `f` that
+  `C` declares itself still runs, and so does the first parent's when both
+  come from one shared ancestor.
+- **Two parents may each have a constructor `make`.** A class inheriting
+  both, with a constructor of its own, failed to load when compiled
+  (`Duplicate method name`).
+- **`nex check` tests a class with an ambiguous name.** It leaves out the
+  routines no program can call on it, instead of stopping with a type
+  error.
+- **`=` compares both fields of one name.** A compiled program ignored a
+  difference in the second parent's `x`, and in the second copy of a
+  shared ancestor's.
+- **Fixes to `--interpret`.** A constructor of the second parent can assign
+  its `x` when the first parent has an `x` too, and a parent interned under
+  another name (`intern B as Bee`) keeps its own fields. In the REPL, a
+  class redefined with other fields is seen by its heirs.
 - **`nex verify` no longer trusts a postcondition nothing checks.** With
-  `class C inherit A, B`, where `A` and `B` each have an `f`, a `C` runs
-  `A`'s. A call of `f` through a `B` was still assumed to keep `B`'s
-  postcondition, so a false claim could be proved. It is now unknown.
+  `class C inherit X, B`, where `X` and `B` inherit an `f` from one class
+  and only `B` redefines it, a `C` runs `X`'s. A call of `f` through a `B`
+  was still assumed to keep what `B`'s `f` promises, so a false claim could
+  be proved. It is now unknown.
 
 ## 0.8.4 - 2026-12-21
 

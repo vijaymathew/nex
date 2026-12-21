@@ -1756,11 +1756,14 @@ redefinition's parameter names. Since every redefinition is held to them, a
 caller can rely on the postconditions of the declared class, whichever
 class the object is of.
 
-There is one exception. In `class C inherit A, B`, where `A` and `B` both
-have an `f` and neither inherits from the other, `C`'s `f` is `A`'s, the
-first parent's. It was never written to keep `B`'s contract, and Nex does
-not check it against that. So where a `B` may be a `C`, nothing is known of
-what `f` returns, and `A`'s `f` may need more than `B`'s `require` says.
+There is one exception. Take `class C inherit X, B`, where `X` and `B` both
+inherit an `f` from `A` and only `B` redefines it. `C`'s `f` is `A`'s, the
+one its first parent has. It was never written to keep what `B`'s promises,
+and Nex does not check it against that. So where a `B` may be a `C`,
+nothing is known of what `f` returns, and `A`'s `f` may need more than
+`B`'s `require` says. When the two are unrelated, each parent having
+declared its own `f`, a call through a `B` runs `B`'s, and its contract
+holds.
 
 ## What is not verified
 

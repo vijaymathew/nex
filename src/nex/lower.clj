@@ -14,6 +14,7 @@
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
             [nex.ast-walk :as aw]
+            [nex.clashes :as clashes]
             [nex.compiler.jvm.descriptor :as desc]
             [nex.types.builtins :as bi]
             [nex.types.bootstrap :as bootstrap]
@@ -5159,10 +5160,10 @@
    routine's JVM name is worked out here, once, rather than on every call.
    METHOD-DEF, the routine as the target's static type declares it, gives
    the typed method's descriptor (typed-method-descriptor), which the call
-   tries first so its arguments and result need no boxing."
-  ([method target-ir arg-irs nex-type jvm-type]
-   (user-method-call-ir method target-ir arg-irs nex-type jvm-type nil))
-  ([method target-ir arg-irs nex-type jvm-type method-def]
+   tries first so its arguments and result need no boxing. USED-AS, the
+   target's static type (receiver-class-name), says which routine the call
+   runs on an object that inherits several of that name (nex.clashes)."
+  ([method target-ir arg-irs nex-type jvm-type used-as method-def]
    (let [string-const (fn [s] (ir/const-node s "String" (ir/object-jvm-type "java/lang/String")))]
      (cond-> (ir/call-runtime-node "call-user-method"
                                    (into [(string-const (str "__method_" method "$arity" (count arg-irs)))
@@ -5171,7 +5172,30 @@
                                          arg-irs)
                                    nex-type
                                    jvm-type)
+       used-as (assoc :used-as used-as)
        method-def (assoc :typed-descriptor (typed-method-descriptor method-def))))))
+
+(defn- receiver-class-name
+  "The generated class of the class CLASS-NAME, a receiver's static type, by
+   the name the JVM gives it, or nil for a class that is not compiled."
+  [env class-name]
+  (some-> (get (:compiled-classes env) class-name)
+          :internal-name
+          (str/replace "/" ".")))
+
+(defn- user-field-ir
+  "IR for `target.FIELD`, or with VALUE-IR for `target.FIELD := value`, on an
+   object used as a USED-AS (receiver-class-name)."
+  ([env field target-ir class-name nex-type jvm-type]
+   (user-field-ir env "user-field-get:" field [target-ir] class-name nex-type jvm-type))
+  ([env helper field irs class-name nex-type jvm-type]
+   (let [used-as (receiver-class-name env class-name)]
+     (ir/call-runtime-node (str helper field)
+                           (cond-> irs
+                             used-as (conj (ir/const-node used-as "String"
+                                                          (ir/object-jvm-type "java/lang/String"))))
+                           nex-type
+                           jvm-type))))
 
 (defn- lower-instance-user-field-get
   [env target-expr method base-type target-ir field-def type-map]
@@ -5183,13 +5207,10 @@
                          target-ir
                          nex-type
                          jvm-type)
-      (ir/call-runtime-node (str "user-field-get:" method)
-                            [target-ir]
-                            nex-type
-                            jvm-type))))
+      (user-field-ir env method target-ir base-type nex-type jvm-type))))
 
 (defn- lower-instance-user-method-call
-  [env target-expr method args target-ir method-def type-map]
+  [env target-expr method args target-ir base-type method-def type-map]
   (let [nex-type (tc/resolve-generic-type (function-return-type method-def) type-map)
         jvm-type (resolve-jvm-type env nex-type)]
     (cond
@@ -5209,7 +5230,7 @@
 
       :else
       (user-method-call-ir method target-ir (mapv #(lower-expression env %) args)
-                           nex-type jvm-type method-def))))
+                           nex-type jvm-type (receiver-class-name env base-type) method-def))))
 
 (defn- lower-instance-inherited-parent-call
   "`this.m(...)` where M is not declared/inherited on the class itself but is a
@@ -5269,7 +5290,7 @@
       (lower-instance-user-field-get env target-expr method base-type target-ir field-def type-map)
 
       method-def
-      (lower-instance-user-method-call env target-expr method args target-ir method-def type-map)
+      (lower-instance-user-method-call env target-expr method args target-ir base-type method-def type-map)
 
       (and (= (:type target-expr) :this)
            (get (direct-parent-method-map env (current-class-def env))
@@ -7399,9 +7420,8 @@
 
 (defn- lower-generic-user-constrained-call
   [env expr target-expr target-type arg-irs]
-  (let [constraint-def (->> (get (:generic-param-constraints env)
-                                 (base-type-name target-type))
-                            (get (visible-class-map env)))
+  (let [constraint (get (:generic-param-constraints env) (base-type-name target-type))
+        constraint-def (get (visible-class-map env) constraint)
         method-def (accessible-method-def env constraint-def (:method expr)
                                           (count (:args expr)))
         field-def (when-not method-def
@@ -7417,11 +7437,9 @@
     ;; without parentheses (Nex allows `x.describe` for a no-arg call), so
     ;; resolution — not punctuation — decides method vs field.
     (if method-def
-      (user-method-call-ir (:method expr) target-ir arg-irs nex-type jvm-type method-def)
-      (ir/call-runtime-node (str "user-field-get:" (:method expr))
-                            [target-ir]
-                            nex-type
-                            jvm-type))))
+      (user-method-call-ir (:method expr) target-ir arg-irs nex-type jvm-type
+                           (receiver-class-name env constraint) method-def)
+      (user-field-ir env (:method expr) target-ir constraint nex-type jvm-type))))
 
 (defn- lower-general-receiver-call
   [env expr target-expr arg-irs]
@@ -8028,10 +8046,9 @@
               ;; captured `this` (`count := v` is rewritten to
               ;; `__closure_this__.count := v`).
               (enclosing-class-of-closure? env (:declaring-class field-def)))
-        [env (ir/call-runtime-node (str "user-field-set:" field-name)
-                                   [(lower-expression env target-expr) value-ir]
-                                   "Void"
-                                   :void)]
+        [env (user-field-ir env "user-field-set:" field-name
+                            [(lower-expression env target-expr) value-ir]
+                            owner "Void" :void)]
         (throw (ex-info (field-write-error-message field-name (:declaring-class field-def))
                         {:field field-name
                          :declaring-class (:declaring-class field-def)
@@ -9522,7 +9539,10 @@
    copy tagged with `:shim-parent` so lower-constructor forwards it to that
    parent. A parent has the constructors it declares and, in turn, the ones it
    inherits (compiled as its own shims), so `C inherit B`, `B inherit A` gives
-   C the constructors of A that neither declares."
+   C the constructors of A that neither declares. Of two with one name and
+   number of parameters only the first is there: one constructor reached
+   twice, or an ambiguous name, which no program can use (nex.typechecker/
+   check-ambiguous-member!)."
   [class-def visible-classes compiled-classes own-ctor-names]
   ;; :compiled-classes lets a qualified parent (`finance.Account`) that lost a
   ;; bare-name collision still resolve.
@@ -9556,7 +9576,14 @@
                                    (update :params (fn [params]
                                                      (mapv #(update % :type tc/resolve-generic-type subst)
                                                            params))))))))))]
-      (vec (shims class-def own-ctor-names #{(:name class-def)})))))
+      (->> (shims class-def own-ctor-names #{(:name class-def)})
+           (reduce (fn [[kept seen] ctor-def]
+                     (let [k [(:name ctor-def) (count (:params ctor-def))]]
+                       (if (seen k)
+                         [kept seen]
+                         [(conj kept ctor-def) (conj seen k)])))
+                   [[] #{}])
+           first))))
 
 (defn- with-member-source-file
   "FN-NODE, lowered from METHOD-DEF, carrying METHOD-DEF's :source-file: set
@@ -9606,8 +9633,10 @@
 (defn- lower-delegation-methods
   "Forwarding stubs for parent methods a composed class exposes but does not
    itself override — with their unchecked twins, in a class whose hierarchy
-   declares an invariant."
-  [env class-def class-name class-meta compiled-classes own-method-names]
+   declares an invariant. A call of one of AMBIGUOUS, the names the class
+   inherits ambiguously, goes by the type the object is used as
+   (runtime/part-routine), not straight to the stub."
+  [env class-def class-name class-meta compiled-classes own-method-names ambiguous]
   (let [twins? (class-declares-invariant-in-hierarchy? (visible-class-map env) class-name)]
     (->> (direct-parent-method-map env class-def)
          vals
@@ -9619,7 +9648,8 @@
                      twins? (conj (unchecked-delegation-method-node env class-meta class-name compiled-classes entry)))))
          ;; Emitted synthetic: the class does not declare these itself (see
          ;; runtime/dispatch-path-call).
-         (mapv #(assoc % :inherited-stub? true)))))
+         (mapv #(cond-> (assoc % :inherited-stub? true)
+                  (contains? ambiguous [(:name %) (count (:params %))]) (assoc :ambiguous? true))))))
 
 (defn lower-class-def
   [class-def opts]
@@ -9686,8 +9716,10 @@
         own-methods (lower-own-methods env class-def class-name class-meta
                                        visible-functions visible-imports (:classes opts) compiled-classes)
         own-method-names (set (map (fn [m] [(:name m) (count (:params m))]) (class-methods class-def)))
+        class-map (visible-class-map env)
+        ambiguous (clashes/ambiguous-keys #(if (= % class-name) class-def (get class-map %)) class-name)
         delegation-methods (lower-delegation-methods env class-def class-name class-meta
-                                                     compiled-classes own-method-names)
+                                                     compiled-classes own-method-names ambiguous)
         invariant-methods (when (class-declares-invariant-in-hierarchy? (visible-class-map env) class-name)
                             [(lower-invariant-method (:jvm-name class-meta)
                                                      visible-functions
@@ -9732,6 +9764,7 @@
      :constants constants
      :constructors constructors
      :java-super-ctor-forwards java-super-ctor-forwards
+     :ambiguous-names ambiguous
      :methods methods}))
 
 (defn- compute-top-level-globals

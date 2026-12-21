@@ -15,6 +15,7 @@
             [nex.types.typeinfo :as typeinfo]
             [nex.types.bootstrap :as bootstrap]
             [nex.types.reflect :as reflect]
+            [nex.clashes :as clashes]
             [nex.redeclare :as redeclare]
             [nex.contracts :as contracts]
             [nex.extend :as extend]
@@ -476,6 +477,8 @@
           ;; zero value can see through one (alias-resolved-type).
           ctx (assoc ctx
                      :type-aliases (atom {})
+                     ;; see of-classes
+                     :class-facts (atom nil)
                      ;; `extend` blocks whose target class is not registered
                      ;; yet: an interned module may extend a class the file
                      ;; that interns it declares (see apply-extensions!).
@@ -1064,24 +1067,34 @@
                   (get-parent-classes ctx class-def))
           (map (fn [field] [[] field]) (own-fields class-def))))
 
-(def ^:private field-layout-cache (java.util.concurrent.ConcurrentHashMap.))
+(defn- of-classes
+  "The value of (F) for K, something the program's classes alone decide:
+   remembered in CTX until a class is defined, redefined or extended. (A
+   class's own definition does not say what its ancestors are now.)"
+  [ctx k f]
+  (let [cache (:class-facts ctx)
+        classes @(:classes ctx)
+        known (let [c @cache] (when (identical? classes (:classes c)) (get (:facts c) k)))]
+    (if known
+      (first known)
+      (let [v (f)]
+        (swap! cache #(assoc-in (if (identical? classes (:classes %)) % {:classes classes})
+                                [:facts k] [v]))
+        v))))
 
 (defn- initial-field-map
   "Every field copy of a new CLASS-DEF object, at its zero value."
   [ctx class-def]
-  (let [layout (or (.get ^java.util.concurrent.ConcurrentHashMap field-layout-cache class-def)
-                   (let [layout (mapv (fn [[path field]]
-                                        [(field-storage-key ctx class-def path (:name field))
-                                         (:field-type field)])
-                                      (field-slots ctx class-def))]
-                     (.put ^java.util.concurrent.ConcurrentHashMap field-layout-cache class-def layout)
-                     layout))]
+  (let [layout (of-classes ctx [::layout class-def]
+                           (fn []
+                             (mapv (fn [[path field]]
+                                     [(field-storage-key ctx class-def path (:name field))
+                                      (:field-type field)])
+                                   (field-slots ctx class-def))))]
     (reduce (fn [m [k field-type]]
               (assoc m k (get-default-field-value (alias-resolved-type ctx field-type))))
             {}
             layout)))
-
-(def ^:private frame-view-cache (java.util.concurrent.ConcurrentHashMap.))
 
 (defn- frame-view
   "How the text of the class PATH leads to, running on an object of class
@@ -1091,18 +1104,16 @@
   [ctx obj-class path]
   (if (empty? path)
     {}
-    (let [cache-key [obj-class path]]
-      (or (.get ^java.util.concurrent.ConcurrentHashMap frame-view-cache cache-key)
-          (let [class-def (class-at-path ctx obj-class path)
-                view (into {}
-                           (keep (fn [f]
-                                   (let [k (field-storage-key ctx obj-class
-                                                              (into path (field-home ctx class-def f))
-                                                              f)]
-                                     (when (not= k (keyword f)) [f k]))))
-                           (distinct (map :name (get-all-fields ctx class-def))))]
-            (.put ^java.util.concurrent.ConcurrentHashMap frame-view-cache cache-key view)
-            view)))))
+    (of-classes ctx [::view obj-class path]
+                (fn []
+                  (let [class-def (class-at-path ctx obj-class path)]
+                    (into {}
+                          (keep (fn [f]
+                                  (let [k (field-storage-key ctx obj-class
+                                                             (into path (field-home ctx class-def f))
+                                                             f)]
+                                    (when (not= k (keyword f)) [f k]))))
+                          (distinct (map :name (get-all-fields ctx class-def)))))))))
 
 (defn- env-name-for-key
   "The name a frame with VIEW binds the field copy stored at K under: the name
@@ -1161,6 +1172,24 @@
                   (map (fn [[path cd]] [(into [parent] path) cd])
                        (class-paths ctx parent-def)))
                 (get-parent-classes ctx class-def))))
+
+(defn- object-view
+  "Where METHOD/ARITY (a field: arity 0) is looked up on an object of class
+   CLASS-DEF used as a RECEIVER-CLASS, the class the type checker found for
+   the receiver (nex.clashes/annotate): the path to one part of the object,
+   when the name is ambiguous on its class, else nil, for the whole object."
+  [ctx class-def method arity receiver-class]
+  (when (and receiver-class (:parents class-def))
+    (of-classes ctx [::part (:name class-def) method arity receiver-class]
+                (fn []
+                  (let [lookup #(lookup-class-if-exists ctx %)
+                        identity-of (fn [n]
+                                      (let [n (first (str/split (str n) #"\[" 2)) ; `Box[Integer]`
+                                            cd (lookup n)]
+                                        (or (:qualified-name cd) (:name cd) n)))
+                        target (identity-of receiver-class)]
+                    (clashes/view-path lookup #(= (identity-of %1) (identity-of %2))
+                                       (:name class-def) target [method arity]))))))
 
 (def ^:dynamic *validating-invariant*
   "True while an invariant is being checked. Calls an invariant clause makes
@@ -1926,6 +1955,7 @@
                           (let [[before _] (swap-vals! done conj canonical)]
                             (not (contains? before canonical)))
                           true)
+        file-ast (clashes/annotate file-ast (:receiver-types ctx) canonical)
         file-ast (cond-> file-ast
                    (not run-statements?) (assoc :statements [] :calls []))
         _ (eval-node (assoc ctx :debug-source file-path) file-ast)
@@ -2300,7 +2330,8 @@
          path (vec (or (:current-path ctx) []))]
      (dispatch-parent-call ctx current-obj parent-class-name method arg-values
                            (into path (ancestor-path ctx (class-at-path ctx obj-class path)
-                                                    parent-class-name)))))
+                                                     ;; its own name, not an alias
+                                                     (:name (lookup-class ctx parent-class-name)))))))
   ([ctx current-obj parent-class-name method arg-values base-path]
   (let [parent-class-def (lookup-class ctx parent-class-name)
         ;; Try method first. Pass the calling class so a class's own private
@@ -2689,19 +2720,31 @@
             (write-back-target! ctx target source-obj source-obj)
             (throw e)))))))
 
+(defn- viewed-field-key
+  "The key of the FIELD that VIEW (object-view), a path into an object of
+   CLASS-DEF, leads to."
+  [ctx class-def view field]
+  (if (seq view)
+    (field-storage-key ctx class-def
+                       (into view (field-home ctx (class-at-path ctx class-def view) field))
+                       field)
+    (keyword field)))
+
 (defn- resolve-nex-object-field-or-any-protocol
   "The method named didn't resolve on the object's class chain (no
    `method-lookup`): it may still be a field, a Function-valued field
    invoked with parens (`obj.on_click(...)`, dispatched as `call<N>` on the
    field's value), or one of the Any protocol's universal names."
-  [ctx target target-name class-def method obj has-parens arg-values]
-  (let [field (lookup-field-with-inheritance ctx class-def method (:current-class-name ctx))]
+  [ctx target target-name class-def method obj has-parens arg-values receiver-class]
+  (let [view (object-view ctx class-def method 0 receiver-class)
+        field (lookup-field-with-inheritance ctx (class-at-path ctx class-def view) method
+                                             (:current-class-name ctx))]
     (if field
       (let [field-val (if (and (map? target) (= :this (:type target)) (:current-object ctx))
                         ;; `this.f`: the copy of f the running code's path sees.
                         (get (:fields (live-current-object ctx))
                              (get (or (:current-view ctx) {}) method (keyword method)))
-                        (get (:fields obj) (keyword method)))]
+                        (get (:fields obj) (viewed-field-key ctx class-def view method)))]
         (if (and has-parens (nex-object? field-val))
           ;; Function field with parens: invoke callN on it
           (let [call-method (str "call" (count arg-values))
@@ -2728,7 +2771,7 @@
                         {:object obj :method method}))))))
 
 (defn- invoke-nex-object-call
-  [ctx target target-name method obj has-parens arg-values]
+  [ctx target target-name method obj has-parens arg-values & [receiver-class]]
   (let [class-def (lookup-class ctx (:class-name obj))
         ;; A call on the current object — unqualified (re-dispatched here by
         ;; eval-call-without-target) or `this.m` (invoke-on-this!) — may
@@ -2740,19 +2783,25 @@
         ;; A routine still deferred all along that path is the object's own.
         client-lookup #(lookup-method-with-inheritance ctx class-def method (count arg-values)
                                                        (when self? (:current-class-name ctx)))
+        ;; the routine at PATH into the object, unless it is deferred there
+        at-path (fn [path class-def]
+                  (let [found (some-> (lookup-method-with-inheritance ctx class-def method (count arg-values)
+                                                                      (:current-class-name ctx))
+                                      (update :path #(into path %)))]
+                    (when (and found (not (:declaration-only? (:method found))))
+                      found)))
         method-lookup (if (and self? (seq (:current-path ctx)))
-                        (let [[base-class base-path] (self-call-base ctx class-def method (count arg-values))
-                              on-path (some-> (lookup-method-with-inheritance ctx (lookup-class ctx base-class)
-                                                                              method (count arg-values)
-                                                                              (:current-class-name ctx))
-                                              (update :path #(into base-path %)))]
-                          (if (and on-path (not (:declaration-only? (:method on-path))))
-                            on-path
-                            (client-lookup)))
-                        (client-lookup))]
+                        (let [[base-class base-path] (self-call-base ctx class-def method (count arg-values))]
+                          (or (at-path base-path (lookup-class ctx base-class))
+                              (client-lookup)))
+                        (or (when-let [view (object-view ctx class-def method (count arg-values)
+                                                         receiver-class)]
+                              (at-path view (class-at-path ctx class-def view)))
+                            (client-lookup)))]
     (if method-lookup
       (invoke-found-nex-method ctx target target-name class-def method method-lookup obj has-parens arg-values)
-      (resolve-nex-object-field-or-any-protocol ctx target target-name class-def method obj has-parens arg-values))))
+      (resolve-nex-object-field-or-any-protocol ctx target target-name class-def method obj has-parens arg-values
+                                                receiver-class))))
 
 (defn- invoke-compiled-object-call
   [ctx obj method has-parens arg-values]
@@ -2786,7 +2835,7 @@
         (java-call-method ctx obj method arg-values)))))
 
 (defn- eval-call-with-target
-  [ctx {:keys [target method has-parens]} arg-values]
+  [ctx {:keys [target method has-parens] :as node} arg-values]
   (let [{:keys [target-name super-parent-name class-target parent-class java-class? obj]}
         (resolve-interp-call-target ctx target)
         ;; `this.ctor(...)`: delegate to another of *this same class's* own
@@ -2907,7 +2956,8 @@
                              arg-values)
 
       (nex-object? obj)
-      (invoke-nex-object-call ctx target target-name method obj has-parens arg-values)
+      (invoke-nex-object-call ctx target target-name method obj has-parens arg-values
+                              (clashes/receiver-class node))
 
       (get-type-name obj)
       ;; `get-type-name` classifies by JVM class alone (`nex-array?` etc. are
@@ -3166,8 +3216,15 @@
                      (or (:class-name target-obj) (:current-class-name ctx)))
         caller-class-name (if super-target? super-parent-name (:current-class-name ctx))
         class-def (when class-name (lookup-class-if-exists ctx class-name))
+        ;; which part of the object holds the field, when its class has several
+        view (when (and class-def (nex-object? target-obj))
+               (if (= :this (:type target-expr))
+                 ;; the part whose text this is
+                 (:current-path ctx)
+                 (object-view ctx class-def field 0 (clashes/receiver-class node))))
         field-def (when class-def
-                    (lookup-field-with-inheritance ctx class-def field caller-class-name))
+                    (lookup-field-with-inheritance ctx (class-at-path ctx class-def view) field
+                                                   caller-class-name))
         ;; `target-obj` is a *compiled*-backend object (a real reflected Java
         ;; instance, not this interpreter's own tagged map) when this method
         ;; body is itself running interpreted but was captured from — or is
@@ -3222,7 +3279,7 @@
               (env-set! (:current-env ctx) field val)
               val)
             (let [updated-obj (make-object (:class-name target-obj)
-                                           (assoc (:fields target-obj) (keyword field) val)
+                                           (assoc (:fields target-obj) (viewed-field-key ctx class-def view field) val)
                                            (:closure-env target-obj))
                   write-back-target (if (= :identifier (:type target-expr))
                                       (:name target-expr)

@@ -897,6 +897,11 @@
     (= Byte/TYPE type) (aget byte-box-cache (bit-and (long (.byteValue ^Byte v)) 0xFF))
     :else v))
 
+(def ambiguous-names-field
+  "The static String field of a compiled class listing the names it inherits
+   ambiguously (nex.clashes/ambiguous-keys), each with its arity, `f/0`."
+  "__ambiguous_names__")
+
 (def char-fields-field
   "The static String field a compiled class lists its Char fields in,
    separated by spaces (nex.compiler.jvm.emit/user-class-spec)."

@@ -5,6 +5,7 @@
             [nex.predeclared :as predeclared]
             [nex.interpreter :as interp]
             [nex.ast-walk :as aw]
+            [nex.clashes :as clashes]
             [nex.extend :as extend]
             [nex.refinements :as refs]
             [nex.intern :as intern]
@@ -1846,7 +1847,9 @@
                                  ;; nodes the checker could read them from.
                                  :builtin-extension-functions
                                  (session-builtin-extension-functions ctx)})]
-      result)))
+      ;; For the interpreter: what each receiver is used as (nex.clashes). A
+      ;; class defined later may inherit a name twice, so always.
+      (update result :receiver-types #(clashes/receiver-table augmented-ast %)))))
 
 (defn- repl-log-path
   []
@@ -2184,7 +2187,9 @@
                          ;; slot go through its check.
                          (extend/rewrite-checked-sites (:extension-calls checked)
                                                        (:refinement-sites checked))
-                         (tc/apply-inferred-lambda-types (:lambda-types checked)))]
+                         (tc/apply-inferred-lambda-types (:lambda-types checked))
+                         (clashes/annotate (:receiver-types checked) nil))
+                 exec-ctx (assoc exec-ctx :receiver-types (:receiver-types checked))]
            (let [r (cond
              ;; Experimental compiled path for narrow expression-shaped program inputs.
              (and (= (:type ast) :program)

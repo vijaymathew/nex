@@ -9,7 +9,8 @@
    Types are kept as the AST writes them: a name (\"Integer\", \"G\") or a map
    ({:base-type \"Array\" :type-args [\"G\"]}, {:base-type \"Dog\"
    :detachable true})."
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [nex.clashes :as clashes]))
 
 ;;
 ;; Types
@@ -127,8 +128,8 @@
 
 (defn routines
   "The routines an object of CLASS-NAME has, under SUBST (its generic
-   parameters' types), keyed [name arity]: inherited ones, replaced by the
-   class's own of the same name and arity."
+   parameters' types), keyed [name arity]: inherited ones, the first
+   parent's of two, replaced by the class's own of the same name and arity."
   ([class-map class-name subst] (routines class-map class-name subst #{}))
   ([class-map class-name subst seen]
    (let [class-def (get class-map class-name)]
@@ -137,9 +138,10 @@
        (let [seen (conj seen class-name)
              inherited (reduce (fn [acc {:keys [parent generic-args]}]
                                  (if-let [parent-def (get class-map parent)]
-                                   (merge acc (routines class-map parent
-                                                        (parent-subst parent-def generic-args subst)
-                                                        seen))
+                                   (merge (routines class-map parent
+                                                    (parent-subst parent-def generic-args subst)
+                                                    seen)
+                                          acc)
                                    acc))
                                {}
                                (:parents class-def))
@@ -156,7 +158,9 @@
 
 (defn constructors
   "The creation procedures CLASS-NAME has under SUBST: its own, and those of
-   its ancestors whose names it does not declare itself."
+   its ancestors whose names it does not declare itself. Not two of one
+   name from unrelated parents, which no program can use: the name is
+   ambiguous."
   ([class-map class-name subst] (constructors class-map class-name subst #{}))
   ([class-map class-name subst seen]
    (let [class-def (get class-map class-name)]
@@ -171,8 +175,10 @@
                                              (parent-subst parent-def generic-args subst)
                                              (conj seen class-name))
                              :when (not (own-names (:name c)))]
-                         c)]
-         (vec (concat own (distinct inherited))))))))
+                         c)
+             by-key (group-by routine-key inherited)
+             ambiguous? #(next (distinct (map :declared-in (by-key (routine-key %)))))]
+         (vec (concat own (remove ambiguous? (distinct inherited)))))))))
 
 (defn ancestors-of
   "Every class CLASS-NAME inherits from, at any distance."
@@ -343,7 +349,9 @@
                                                (cons (:name c) (ancestors-of class-map (:name c)))))
                     :constructors (mapv #(with-effects (:declared-in %) %)
                                         (constructors class-map (:name c) subst))
-                    :routines (->> (vals (routines class-map (:name c) subst))
+                    :routines (->> (vals (apply dissoc (routines class-map (:name c) subst)
+                                                      ;; no program can call these on it
+                                                      (clashes/ambiguous-keys class-map (:name c))))
                                    (remove :private?)
                                    (remove :deferred?)
                                    (map #(with-effects (:declared-in %) %))

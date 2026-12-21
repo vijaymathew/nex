@@ -2,6 +2,7 @@
   "Evaluate Nex code snippets from the command line"
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [nex.clashes :as clashes]
             [nex.contracts :as contracts]
             [nex.parser :as parser]
             [nex.predeclared :as predeclared]
@@ -51,6 +52,10 @@
                      (tc/apply-recursion-cycles (:cycles result)))
      :lambda-types (:lambda-types result)
      :cycles (:cycles result)
+     ;; what each receiver is used as, for the interpreter, when a class
+     ;; may inherit a name twice (nex.clashes)
+     :receiver-types (when (some #(next (:parents %)) (:classes module-ast))
+                       (clashes/receiver-table module-ast (:receiver-types result)))
      :refinement-sites (:refinement-sites result)
      :call-sites (:call-sites result)
      :routines (:routines result)
@@ -69,6 +74,7 @@
         eval-node (requiring-resolve 'nex.interpreter/eval-node)
         ctx (assoc (make-context)
                    :debug-source source-id
+                   :receiver-types (:receiver-types ast)
                    :skip-contracts? skip-contracts?)]
     ;; The program writes its own output as it runs, interleaved with `Console`
     ;; in the order the program produced it; nothing is echoed afterwards.
@@ -307,7 +313,7 @@
         ;; `console` and `program` (see nex.predeclared), declared before
         ;; the program's first statement.
         ast (predeclared/add (parser/ast source))
-        {:keys [module-ast lambda-types refinement-sites call-sites routines purity effects cycles]} (type-check-ast! source-id ast opts)]
+        {:keys [module-ast lambda-types refinement-sites call-sites routines purity effects cycles receiver-types]} (type-check-ast! source-id ast opts)]
     ;; The interpreter loads interned files itself, so it gets the program's
     ;; own AST (with its lambdas' inferred types and refinement-site checks,
     ;; the latter found by value in the merged program the checker saw),
@@ -318,7 +324,10 @@
               (with-generated-checks module-ast)
               (extend/rewrite-checked-sites nil refinement-sites)
               (tc/apply-inferred-lambda-types lambda-types)
-              (tc/apply-recursion-cycles cycles))
+              (tc/apply-recursion-cycles cycles)
+              (clashes/annotate receiver-types nil)
+              ;; for the files the interpreter interns itself
+              (cond-> receiver-types (assoc :receiver-types receiver-types)))
      :module-ast module-ast
      :call-sites call-sites
      ;; each with a variant, with the cycle of calls it is in

@@ -2905,11 +2905,15 @@ None of these come from the contract check.
    the redefinition's, and not renamed, since what the type checker notes of
    its operations is found by the node itself.
 8. **A routine from another parent was trusted to keep a contract it does
-   not have.** Fixed. In `class C inherit A, B`, `C`'s `f` is `A`'s. A call
-   of `f` through a `B` assumed `B`'s postcondition, which nothing checks
-   when `A`'s runs, so something false could be proved. Now such a call
-   gives a value nothing is known of. Whether Nex should reject such a class,
-   or check `A`'s `f` against both contracts, is still to be decided.
+   not have.** Fixed. In `class C inherit A, B`, where `A` and `B` each
+   declare an `f`, a call of `f` through a `B` ran `A`'s, on both backends.
+   It assumed `B`'s postcondition, which nothing checked, so something false
+   could be proved. The error was in the lookup: the name is ambiguous on
+   `C`, and the type the object is used as says which `f` is meant. The call
+   now runs `B`'s, and its postcondition is assumed again. When the two are
+   versions of one routine (`X` and `B` inherit `f` from `A`, only `B`
+   redefines it, and `C` inherits `X, B`), the first parent's runs, as the
+   Definition says, and the call gives a value nothing is known of.
 9. **The backends differ on a private routine's contract.** Not fixed. When
    a class redefines a routine its parent declares in a `private feature`
    section, a compiled program checks the parent's `ensure` too, and
