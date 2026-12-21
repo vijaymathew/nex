@@ -69,6 +69,7 @@
    otherwise the expression is not translated. This only ever weakens what
    is known, so a proof stays sound."
   (:require [clojure.string :as str]
+            [nex.contracts :as contracts]
             [nex.ghost :as ghost]
             [nex.ranges :as ranges]
             [nex.types.runtime :as rt]
@@ -429,19 +430,29 @@
   (when-not (= "true" (implies guard term))
     (swap! (:assumes ctx) conj (implies guard term))))
 
+(defn- inherited-info
+  "INFO, of an obligation of a clause a routine inherits (as-inherited),
+   with :from, the class the clause is written in, and what it names in the
+   routine's own parameters, as Nex names them when it runs."
+  [{:keys [from from-params params]} info]
+  (let [own #(when % (:condition (first (contracts/rename-params [{:condition %}] from-params params))))]
+    (cond-> (assoc info :from from :node (own (:node info)))
+      (:clause info) (update :clause own))))
+
 (defn- oblige!
   "Record an obligation that GOAL holds where GUARD does, with what is
    known so far, and from then on assume it: code after it runs only where
    it held. INFO says what it is (:kind, :node, ...)."
   [ctx guard goal info]
   (swap! (:obligations ctx) conj
-         (cond-> (assoc info :guard guard :goal goal :assumes @(:assumes ctx)
+         (cond-> (assoc (if-let [i (:inherited ctx)] (inherited-info i info) info)
+                        :guard guard :goal goal :assumes @(:assumes ctx)
                         ;; ghost code's, which a run never checks (nex.ghost)
                         :ghost? (boolean (or (:ghost? info) (:ghost ctx)))
                         :origins (origins-in ctx goal)
                         :loop-values (loop-values ctx (str guard " " goal))
                         ;; a part of an expression may have no line of its own
-                        :line (or (:dbg/line (:node info)) @(:line ctx)))
+                        :line (or (when-not (:inherited ctx) (:dbg/line (:node info))) @(:line ctx)))
            @(:phase ctx) (assoc :phase @(:phase ctx))))
   (assume! ctx guard goal))
 
@@ -864,11 +875,32 @@
               (not (some #(and (not= % b) (= b (base-of ctx %))) chain)))))))
 
 (defn- class-routine
-  "The routine named M that an object of class C has, from the nearest
-   class that declares it: from the routines of KIND (:method or
+  "The routine named M that an object of class C has, as Nex looks it up:
+   C's own, or that of the first parent that has one, each parent's whole
+   ancestry before the next parent. From the routines of KIND (:method or
    :constructor) of the program, (:routines ctx)."
   [ctx kind c m]
-  (some #(get-in (:routines ctx) [kind % m]) (class-chain ctx c)))
+  (letfn [(find-in [seen c]
+            (when-not (contains? seen c)
+              (or (get-in (:routines ctx) [kind c m])
+                  (some #(find-in (conj seen c) %) (get-in (:classes ctx) [c :parents])))))]
+    (find-in #{} c)))
+
+(defn- replaced?
+  "Whether an object of class C may have, in place of ROUTINE, the one named
+   M that C has, one that does not inherit its contract: where a class below
+   C has it from another parent, that is not below ROUTINE's class. Nex does
+   not check ROUTINE's contract there."
+  [ctx c m routine]
+  (let [bases (fn [d] (set (map #(base-of ctx %) (class-chain ctx d))))
+        rc (base-of ctx (:class routine))]
+    (boolean
+     (some (fn [[d info]]
+             (when (and (not (:deferred? info)) (below? ctx c d))
+               (let [r (class-routine ctx :method d m)]
+                 (or (and r (not (contains? (bases (:class r)) rc)))
+                     (some #(contains? (get-in (:classes ctx) [% :fields]) m) (class-chain ctx d))))))
+           (:classes ctx)))))
 
 (defn- redeclared-as-field?
   "Whether a class of the program that inherits from C redeclares its
@@ -1680,6 +1712,31 @@
                  {:kind :recursion :node node :called (:name routine)
                   :opaque (or (:opaque v) (:opaque v0))})))))
 
+(defn- as-inherited
+  "[ctx st] to read CLAUSE in, of a postcondition of the routine whose
+   PARAMS and state ST these are. A clause it inherits (:from, see
+   nex.typechecker/record-routine!) names the parameters of the declaration
+   it is written on: each is what the routine's own at its place is, and no
+   other variable of the routine is one the clause can mean."
+  [ctx st params clause]
+  (if-not (:from clause)
+    [ctx st]
+    (let [own (mapv :name params)
+          names (zipmap (:params clause) own)
+          rebind (fn [m] (into (into {} (filter (fn [[n _]] (or (#{"this" "result"} n) (heap-name? n)))) m)
+                               (keep (fn [[theirs ours]] (when (contains? m ours) [theirs (get m ours)])))
+                               names))
+          captured (or (:captured ctx) #{})
+          mine (into (set own) (keys (:locals ctx)))]
+      [(assoc ctx
+              :locals {}
+              :captured (into (set (remove #(and (mine %) (not= "result" %)) captured))
+                              (keep (fn [[theirs ours]] (when (captured ours) theirs))) names)
+              :inherited {:from (:from clause)
+                          :from-params (mapv #(hash-map :name %) (:params clause))
+                          :params params})
+       (-> st (update :store rebind) (update :sorts rebind) (update :old rebind))])))
+
 (defn- call-contract
   "Assume, where GUARD holds and the call NODE of ROUTINE with argument
    terms ARGS runs, its precondition and postcondition, its result being
@@ -1705,9 +1762,10 @@
         sub-ctx (assoc ctx :contracts {} :class (:class on) :locals {})
         assume-all! (fn [clauses]
                       (when-not (writes? ctx (map :condition clauses) false)
-                        (doseq [{:keys [condition]} clauses
+                        (doseq [{:keys [condition] :as clause} clauses
                                 :when condition]
-                          (let [e (expression sub-ctx st condition guard :assume)]
+                          (let [[sub-ctx st] (as-inherited sub-ctx st (:params routine) clause)
+                                e (expression sub-ctx st condition guard :assume)]
                             ;; A clause with a part nothing is known of says nothing.
                             (when (and (= :bool (:sort e)) (not (:opaque e)))
                               (assume! ctx guard (:term e)))))))]
@@ -1840,7 +1898,7 @@
                                       :because (str "nex verify cannot tell that `" (:name routine)
                                                     "` returns: it is not used as a definition")}))
     (if (fits? routine args)
-      (let [result (when-let [k (:result routine)] (fresh! ctx k {:call (:name routine)}))]
+      (let [result (when-let [k (:result routine)] (fresh! ctx k {:call (:name routine) :replaced? (:replaced? routine)}))]
         (when result (known-object! ctx (:sort result) (:term result)))
         (call-contract ctx node routine args result guard forget on)
         (or result {:sort :void :term "true"}))
@@ -1857,6 +1915,7 @@
    precondition is assumed only when no class redefines the routine, and
    the routine itself is no redefinition. A query a subclass redeclares as
    a field is judged by nothing: a field's read checks no postcondition.
+   Nor is a routine another parent's may stand in for (replaced?).
 
    A QUALIFIED call (`a.m`, `this.m`) checks the object's invariant when it
    starts, where it is an obligation in MODE :check, and when it ends, where
@@ -1867,10 +1926,12 @@
   ([ctx node c this m args guard] (method-call ctx node c this m args guard :check false))
   ([ctx node c this m args guard mode qualified?]
   (let [[rc routine] (as-instance ctx c (when-not (redeclared-as-field? ctx c m) (class-routine ctx :method c m)))
+        replaced (and routine (replaced? ctx c m routine))
+        routine (if replaced (assoc routine :require nil :ensure nil :replaced? true) routine)
         ;; the class that declares it, whose code it is: of an instance of
         ;; a generic class, that instance
         on {:this this :class (or rc c)
-            :require? (and (:require-holds? routine) (not (redefined? ctx c m)))
+            :require? (and (:require-holds? routine) (not replaced) (not (redefined? ctx c m)))
             ;; what may run in its place
             :versions (versions ctx c m)}
         checked? (and qualified? (not (:validating ctx)) (some? routine))]
@@ -3910,9 +3971,12 @@
                                       :returns (:path end) :origins @(:origins ctx)
                                       ;; what the arrays hold where it ends
                                       :heap (heap-of end)}))]
-      (doseq [{:keys [condition label]} (:ensure routine)
-              :when condition]
-        (at ctx condition nil
+      ;; Its own postcondition, and each it inherits: that one is shown at
+      ;; the routine, since it may be written in another file.
+      (doseq [{:keys [condition label from] :as clause} (:ensure routine)
+              :when condition
+              :let [[ctx end] (as-inherited ctx end params clause)]]
+        (at ctx (when-not from condition) nil
           (let [e (in-state ctx end #(bool-or-fresh (dissoc ctx :total) end condition (:path end) :check))]
             (oblige! ctx (:path end) (:term e)
                      {:kind :ensure :node condition :label label :opaque (:opaque e)}))))

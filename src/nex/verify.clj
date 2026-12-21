@@ -944,8 +944,15 @@
     :invariant-kept ", after each pass"
     ""))
 
+(declare obligation-text*)
+
 (defn- obligation-text
-  "What obligation O of a routine asks, in words."
+  "What obligation O of a routine asks, in words, and the class whose
+   postcondition it is of when the routine inherits that."
+  [o]
+  (str (obligation-text* o) (when (:from o) (str " (inherited from " (:from o) ")"))))
+
+(defn- obligation-text*
   [{:keys [kind node label phase] :as o}]
   (let [text (or (source node) "...")]
     (case kind
@@ -992,6 +999,8 @@
    words."
   [{:keys [opaque unfollowed call element changed captured] :as origin}]
   (cond
+    (:replaced? origin) (str "what " call " returns, where a class takes its " call
+                             " from another parent, which need not keep this one's postcondition")
     call (str "what " call " returns, beyond what its postcondition says")
     captured (str "`" captured "`, which a `fn` written here assigns, and so may change whenever it is called")
     (and changed (prove/field-name (:name origin)) (:one? origin))

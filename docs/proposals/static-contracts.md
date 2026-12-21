@@ -2896,6 +2896,24 @@ None of these come from the contract check.
    the marker comes first, and a query with an error before its answer is
    unknown. Found by a planted bug in step 12.3 that left out a definition
    another uses. No proof in `examples/` or `lib/` rested on an error.
+7. **An inherited postcondition was not an obligation.** Fixed. A
+   redefinition was proved against the `ensure` written on it alone, so one
+   that broke its parent's was reported as proved in full, while callers
+   assumed the parent's. Now every postcondition it inherits is an
+   obligation of its own, and is assumed after a call of it, `super.m`
+   included. The clause is read with the parent's parameters standing for
+   the redefinition's, and not renamed, since what the type checker notes of
+   its operations is found by the node itself.
+8. **A routine from another parent was trusted to keep a contract it does
+   not have.** Fixed. In `class C inherit A, B`, `C`'s `f` is `A`'s. A call
+   of `f` through a `B` assumed `B`'s postcondition, which nothing checks
+   when `A`'s runs, so something false could be proved. Now such a call
+   gives a value nothing is known of. Whether Nex should reject such a class,
+   or check `A`'s `f` against both contracts, is still to be decided.
+9. **The backends differ on a private routine's contract.** Not fixed. When
+   a class redefines a routine its parent declares in a `private feature`
+   section, a compiled program checks the parent's `ensure` too, and
+   `--interpret` does not. `nex verify` goes by the compiled program.
 
 ## Appendix: the obligations for `quotient`
 
