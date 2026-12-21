@@ -167,7 +167,7 @@
     (is (str/starts-with? script (str "(reset)\n(echo \"nex-query-0\")\n(set-option :rlimit " z3/rlimit ")\n" smt/preamble "\n(assert true)")) "no conversions where the query uses none")
     (is (= 2 (count (re-seq #"\(reset\)" script))))
     (is (not (str/includes? script "(push")) "each query starts afresh, not inside a push")
-    (is (str/includes? script "(assert false)\n(check-sat)\n(exit)")
+    (is (str/includes? script "(assert false)\n(check-sat)\n(echo \"nex-end\")\n(exit)")
         "no values are asked for when there are no names")
     (is (str/includes? (z3/batch-script [{:script "(assert (str.contains |s| \"a\"))" :names []}])
                        (str "(set-option :rlimit " z3/string-rlimit ")"))
@@ -201,7 +201,7 @@
                       "if [ \"$1\" = --version ]; then echo 'Z3 version 0.0.0 - 64 bit'; exit 0; fi\n"
                       "grep -o 'nex-query-[0-9]*' | while read m; do echo \"$m\"; echo " answer "; "
                       (if model (str "echo '" model "'; ") "")
-                      "done\n"))
+                      "done\necho nex-end\n"))
       (.setExecutable file true)
       (f (.getPath file))
       (finally (.delete file)))))
@@ -268,7 +268,7 @@ function f(a, b: Integer)
           (spit file (str "#!/bin/sh\n"
                           "input=$(cat)\n"
                           "case \"$input\" in *slow-query*) exec sleep 20;; esac\n"
-                          "echo \"$input\" | grep -o 'nex-query-[0-9]*' | while read m; do echo \"$m\"; echo unsat; done\n"))
+                          "echo \"$input\" | grep -o 'nex-query-[0-9]*' | while read m; do echo \"$m\"; echo unsat; done\necho nex-end\n"))
           (.setExecutable file true)
           (with-redefs [nex.z3/batch-seconds 3]
             (let [answers (z3/check (.getPath file)
@@ -284,6 +284,164 @@ function f(a, b: Integer)
       (stand-in "sat" "((|a| 5))"
                 (fn [path]
                   (is (= [:proved] (map :result (verified (str span "print(span(1, 2))") path)))))))))
+
+;; ---------------------------------------------------------------------------
+;; A Z3 that crashes
+
+(def ^:private windows?
+  (str/starts-with? (str/lower-case (System/getProperty "os.name")) "windows"))
+
+(defn- with-program
+  "F given the path of an executable shell script BODY, in a folder of its
+   own, $dir in the script; a line is added to $dir/runs for each run that
+   is asked something. The folder is removed after."
+  [body f]
+  (let [dir (.toFile (java.nio.file.Files/createTempDirectory
+                      "z3-crash" (make-array java.nio.file.attribute.FileAttribute 0)))
+        file (java.io.File. dir "z3")]
+    (try
+      (spit file (str "#!/bin/sh\ndir=$(dirname \"$0\")\n"
+                      "if [ \"$1\" = --version ]; then echo 'Z3 version 0.0.0 - 64 bit'; exit 0; fi\n"
+                      "echo run >> \"$dir/runs\"\n"
+                      body))
+      (.setExecutable file true)
+      (f (.getPath file))
+      (finally
+        (doseq [x (.listFiles dir)] (.delete ^java.io.File x))
+        (.delete dir)))))
+
+(defn- runs-of [path]
+  (count (str/split-lines (slurp (java.io.File. (.getParentFile (java.io.File. ^String path)) "runs")))))
+
+(def ^:private obeys
+  "A stand-in that does what comments in its input say: `; say TEXT` prints
+   it, `; crash` ends the program at once, and `; crash-once NAME` does the
+   first time it is read."
+  (str "while IFS= read -r line; do\n"
+       "  case \"$line\" in\n"
+       "    '(echo \"'*) m=${line#*\\\"}; echo \"${m%%\\\"*}\";;\n"
+       "    '; say '*) echo \"${line#; say }\";;\n"
+       "    '; crash') kill -9 $$;;\n"
+       "    '; crash-once '*) f=\"$dir/once-${line#; crash-once }\"; if [ ! -e \"$f\" ]; then : > \"$f\"; kill -9 $$; fi;;\n"
+       "  esac\n"
+       "done\n"))
+
+(defn- numbered
+  "A query answered with its own number N, so that an answer given to
+   another query is seen; BEFORE and AFTER are what else its script says."
+  ([n] (numbered n "" ""))
+  ([n before after] {:script (str before "; say sat\n; say ((|n| " n "))\n" after) :names []}))
+
+(defn- number [n] {:status :sat :model {"n" n}})
+
+(def ^:private crashed {:status :unknown :crashed? true})
+
+(deftest what-a-crash-left-is-asked-again
+  (when-not windows?
+    (testing "a crash before, and after, the answer is printed"
+      (doseq [[before after] [["; crash-once a\n" ""] ["" "; crash-once a\n"]]
+              at [0 4 9]]
+        (with-program obeys
+          (fn [path]
+            (is (= (map number (range 10))
+                   (z3/check path (for [i (range 10)]
+                                    (if (= i at) (numbered i before after) (numbered i))))))
+            (is (= (if (= at 9) 2 3) (runs-of path))
+                "the one it was at, and those after it, if any")))))
+    (testing "a query it always crashes on is unknown, and the others are answered"
+      (with-program obeys
+        (fn [path]
+          (is (= (for [i (range 90)] (if (#{0 1 50 89} i) crashed (number i)))
+                 (z3/check path (for [i (range 90)]
+                                  (if (#{0 1 50 89} i) (numbered i "; crash\n" "") (numbered i)))))))))
+    (testing "an answer printed before each crash is not relied on"
+      (with-program obeys
+        (fn [path] (is (= [crashed (number 1)] (z3/check path [(numbered 0 "" "; crash\n") (numbered 1)]))))))
+    (testing "a crash while it is still being told the rest, more than a pipe holds"
+      (with-program obeys
+        (fn [path]
+          (let [filler (apply str (repeat 3000 "; nothing to do\n"))]
+            (is (= (map number (range 12))
+                   (z3/check path (for [i (range 12)]
+                                    (numbered i (if (= i 1) "; crash-once a\n" "") filler)))))))))
+    (testing "a run without a crash is not repeated, whatever the answers"
+      (with-program obeys
+        (fn [path]
+          (is (= [:unknown :unknown (:status (number 2))]
+                 (map :status (z3/check path [{:script "; say unknown" :names []}
+                                              {:script "; say (error \"no\")\n; say unsat" :names []}
+                                              (numbered 2)]))))
+          (is (= 1 (runs-of path))))))
+    (testing "one that ends before the first query, twice, is not asked for each"
+      (with-program "exit 3\n"
+        (fn [path]
+          (is (nil? (z3/check path (map numbered (range 30)))))
+          (is (= 2 (runs-of path))))))))
+
+(deftest random-crashes-change-no-answer
+  (when-not windows?
+    (doseq [seed (range 25)]
+      (let [rnd (java.util.Random. seed)
+            kinds (vec (for [_ (range (inc (.nextInt rnd 60)))]
+                         (case (.nextInt rnd 12) 0 :always 1 :once-before 2 :once-after :fine)))]
+        (with-program obeys
+          (fn [path]
+            (is (= (map-indexed (fn [i kind] (if (= :always kind) crashed (number i))) kinds)
+                   (z3/check path (map-indexed (fn [i kind]
+                                                 (let [once (str "; crash-once " i "\n")]
+                                                   (case kind
+                                                     :always (numbered i "; crash\n" "")
+                                                     :once-before (numbered i once "")
+                                                     :once-after (numbered i "" once)
+                                                     (numbered i))))
+                                               kinds)))
+                (str "seed " seed ": " kinds))))))))
+
+(defn- cut-short
+  "A stand-in that runs PROGRAM and passes on what it prints, but the first
+   time only the first N bytes."
+  [program n]
+  (str "if [ -e \"$dir/cut\" ]; then exec " program " \"$@\"; fi\n"
+       ": > \"$dir/cut\"\n"
+       program " \"$@\" | head -c " n "\n"))
+
+(deftest an-answer-cut-short-anywhere-is-asked-again
+  (when-not windows?
+    (let [answer "nex-query-0\nunsat\nnex-query-1\nsat\n((|a| 1234) (|b| (- 56)))\nnex-query-2\nunknown\nnex-end\n"
+          queries [{:script "; say unsat" :names []}
+                   {:script "; say sat\n; say ((|a| 1234) (|b| (- 56)))" :names []}
+                   {:script "; say unknown" :names []}]
+          expected [{:status :unsat} {:status :sat :model {"a" 1234 "b" -56}} {:status :unknown}]]
+      (with-program obeys
+        (fn [obeying]
+          (is (= expected (z3/check obeying queries)))
+          (doseq [n (range (inc (count answer)))]
+            (with-program (cut-short obeying n)
+              (fn [path] (is (= expected (z3/check path queries)) (str "after " n " bytes"))))))))))
+
+(deftest a-crash-is-said-in-the-report
+  (when-not windows?
+    (let [file (java.io.File/createTempFile "crash" ".nex")]
+      (try
+        (spit file "function twice(n: Integer): Integer
+  require
+    small: n < 10 and n > 0
+  do
+    result := n + n
+  ensure
+    more: result > n
+  end
+")
+        (with-program (str "while IFS= read -r line; do\n"
+                           "  case \"$line\" in\n"
+                           "    *nex-query-*) echo \"$line\" | grep -o 'nex-query-[0-9]*';;\n"
+                           "    '(check-sat'*) kill -9 $$;;\n"
+                           "  esac\ndone\n")
+          (fn [path]
+            (with-redefs [z3/find-z3 (constantly {:path path :from :env})]
+              (let [report (with-out-str (v/verify-file (.getPath file) {}))]
+                (is (str/includes? report "Z3 crashed on it, twice, and gave no answer") report)))))
+        (finally (.delete file))))))
 
 (deftest finding-z3
   (let [file (java.io.File/createTempFile "z3-test" "")]
@@ -307,6 +465,18 @@ function f(a, b: Integer)
   `(if-let [~path-sym @real-z3]
      (do ~@body)
      (println "Z3 was not found: skipping a test that needs it")))
+
+(deftest z3-cut-short-answers-the-same
+  (when-let [path (and (not windows?) @real-z3)]
+    (let [queries (for [i (range 12)]
+                    {:script (str "(declare-const |n| Int)\n(assert (= (* 7 |n|) " (* i 7) "))\n"
+                                  (when (zero? (mod i 3)) "(assert (< |n| 0))"))
+                     :names ["n"]})
+          expected (z3/check path queries)]
+      (is (= (for [i (range 12)] (if (zero? (mod i 3)) {:status :unsat} (number i))) expected))
+      (doseq [n (range 0 700 23)]
+        (with-program (cut-short path n)
+          (fn [cut] (is (= expected (z3/check cut queries)) (str "after " n " bytes"))))))))
 
 (deftest z3-proves-what-ranges-cannot
   (with-z3 [path]

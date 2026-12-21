@@ -11,7 +11,10 @@
 
    Each query has a limit on Z3's count of its own work (rlimit), not on
    time, so a slow machine gives the same answers as a fast one. A limit on
-   time for the whole batch only guards against a Z3 that hangs."
+   time for the whole batch only guards against a Z3 that hangs.
+
+   Z3 itself crashes now and then. What it had not answered by then is asked
+   again (ask-batch), so that a crash does not change what is proved."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [nex.smt :as smt])
@@ -115,7 +118,7 @@
        (when-let [p (on-path)] {:path p :from :path}))))
 
 (defn- run
-  "Run PATH with ARGS, INPUT on its standard input: [exit output], or nil
+  "Run PATH with ARGS, INPUT on its standard input: what it wrote, or nil
    when it could not start or did not finish within SECONDS."
   [path args input seconds]
   (try
@@ -125,8 +128,11 @@
                            (.write w ^String input)))
           output (future (slurp (.getInputStream p) :encoding "UTF-8"))]
       (if (.waitFor p seconds TimeUnit/SECONDS)
-        ;; A program that ends before reading its input fails the writer.
-        (do @writer [(.exitValue p) @output])
+        (do
+          ;; A program that ends before reading its input, as a crash can,
+          ;; fails the writer. What it wrote before still counts.
+          (try @writer (catch java.util.concurrent.ExecutionException _ nil))
+          @output)
         (do (.destroyForcibly p)
             (future-cancel writer)
             nil)))
@@ -136,7 +142,7 @@
 (defn version
   "The version Z3 at PATH says it is, as `4.13.0`, or nil."
   [path]
-  (when-let [[_ out] (run path ["--version"] "" 30)]
+  (when-let [out (run path ["--version"] "" 30)]
     (second (re-find #"version\s+(\S+)" out))))
 
 ;; ---------------------------------------------------------------------------
@@ -248,6 +254,12 @@
 
 (defn- marker [i] (str "nex-query-" i))
 
+(def ^:private end-marker
+  "What Z3 is told to write last: without it, Z3 did not get that far. Its
+   exit code does not say so, since it is 1 after any error, as asking for
+   values after unsat."
+  "nex-end")
+
 (defn batch-script
   "The SMT-LIB for QUERIES (nex.smt/query), each asked on its own after a
    marker, with the values of the names it reads asked for after it.
@@ -256,7 +268,8 @@
    Z3 uses its incremental solver, which can give up after many seconds on
    a String query that it answers at once from a reset. Each sets its own
    work limit (query-rlimit). The marker comes first, so that what Z3 says
-   of a query's script, as an error, is read with its answer."
+   of a query's script, as an error, is read with its answer. After the
+   last query comes end-marker."
   [queries]
   (str/join
    "\n"
@@ -273,7 +286,8 @@
          (check-command script)]
         (when (seq names)
           [(str "(get-value (" (str/join " " (map smt/symbol-for names)) "))")]))))
-    ["(exit)"])))
+    [(str "(echo \"" end-marker "\")")
+     "(exit)"])))
 
 (defn read-answers
   "Z3's answer to each of N queries in OUTPUT, Z3's output for batch-script:
@@ -307,17 +321,66 @@
    limit, so a run stopped for taking too long loses only its own."
   40)
 
+(defn- run-batch
+  "Ask Z3 at PATH each of QUERIES in one run: {:answers (read-answers)}, with
+   :crashed-at too when Z3 ended before it had got through them all: the
+   index of the query it was at, or :start when it had not got to the first.
+   Nil when Z3 could not start, or was stopped for taking too long."
+  [path queries]
+  (when-let [output (run path [(str "rlimit=" rlimit) "-in" "-smt2"]
+                         (batch-script queries) batch-seconds)]
+    (let [reached (map (comp parse-long second) (re-seq #"(?m)^nex-query-(\d+)$" output))]
+      (cond-> {:answers (read-answers output (count queries))}
+        (not (re-find (re-pattern (str "(?m)^" end-marker "$")) output))
+        (assoc :crashed-at (if (seq reached) (apply max reached) :start))))))
+
+(defn- ask-batch
+  "Z3's answers to QUERIES, asked in one run, and after a crash in more: the
+   query Z3 was at is asked again on its own, and those after it in a new
+   run. The one it was at is asked again even when an answer was read, since
+   that may be cut short. When Z3 crashes on it again, it is :unknown, with
+   :crashed? true, and the others are still asked.
+
+   Nil when Z3 answered none since it could not be run, was stopped for
+   taking too long, or twice ended before the first query. The same after a
+   crash leaves the rest :unknown."
+  [path queries]
+  (loop [queries (vec queries) answers []]
+    (let [stop (fn [answer]
+                 (when (seq answers)
+                   (into answers (repeat (count queries) answer))))
+          {:keys [crashed-at] :as ran} (run-batch path queries)
+          k (if (= :start crashed-at) 0 crashed-at)]
+      (cond
+        (nil? ran) (stop {:status :unknown})
+        (nil? crashed-at) (into answers (:answers ran))
+        :else
+        (let [again (run-batch path [(nth queries k)])
+              done (into answers (take k (:answers ran)))
+              rest-of (subvec queries (inc k))]
+          (cond
+            (and (= :start crashed-at) (= :start (:crashed-at again)))
+            (stop {:status :unknown :crashed? true})
+
+            ;; Too long for one query: the rest are not tried either.
+            (nil? again) (into done (repeat (inc (count rest-of)) {:status :unknown}))
+
+            :else
+            (let [done (conj done (if (:crashed-at again)
+                                    {:status :unknown :crashed? true}
+                                    (first (:answers again))))]
+              (if (seq rest-of) (recur rest-of done) done))))))))
+
 (defn check
   "Ask Z3 at PATH each of QUERIES (nex.smt/query): a vector of its answers
    (read-answers), or nil when Z3 could not be run. The queries of a run
-   stopped for taking too long are each :unknown."
+   stopped for taking too long are each :unknown, and so is one Z3 crashes
+   on twice, with :crashed? true (ask-batch)."
   [path queries]
   (if (empty? queries)
     []
     (let [answers (for [batch (partition-all batch-size queries)]
-                    (when-let [[_ output] (run path [(str "rlimit=" rlimit) "-in" "-smt2"]
-                                               (batch-script batch) batch-seconds)]
-                      (read-answers output (count batch))))
+                    (ask-batch path batch))
           sizes (map count (partition-all batch-size queries))]
       (when (some some? answers)
         (vec (mapcat (fn [a n] (or a (repeat n {:status :unknown}))) answers sizes))))))
