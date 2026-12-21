@@ -1,4 +1,4 @@
-# Verifying Calls
+# Verifying Contracts
 
 ```text
 nex verify FILE [options]
@@ -72,6 +72,368 @@ report.nex: 2 routines, 3 obligations
 The first part is about [calls](#what-it-proves), and the second about the
 [routines](#proving-routines) themselves, which needs [Z3](#z3). `pick`
 fails because its precondition allows a negative `i`.
+
+To see it at work, start with [Try it](#try-it). The rest of this page says
+in detail what `nex verify` can prove.
+
+## Try it
+
+Each program below is complete. Save it under the name given, and run `nex
+verify` on it. The first run downloads Z3, once (see [Where Z3 comes
+from](#where-z3-comes-from)).
+
+### An overflow nobody spots
+
+`middle.nex` finds the point halfway between two positions, as a binary
+search does:
+
+```nex
+function middle(low, high: Integer): Integer
+require
+  ordered: 0 <= low and low <= high
+do
+  result := (low + high) / 2
+ensure
+  between: low <= result and result <= high
+end
+```
+
+```text
+$ nex verify middle.nex
+middle.nex: 0 calls with preconditions
+  proved   0
+
+middle.nex: 1 routine, 3 obligations
+  proved   2
+  failed   1
+
+  middle, line 1
+    line 5    FAILED  `low + high` fits in an Integer
+              middle(9223372036854775807, 9223372036854775807) breaks it
+```
+
+An *obligation* is something that must be true for the routine to work.
+This one has three: that `low + high` fits in an `Integer`, and the two
+halves of the work after it, the division and the postcondition. The last
+two are proved. The first fails, and the report gives a call that shows it.
+Few tests would try numbers that large.
+
+Add half the distance instead, and everything is proved:
+
+```nex
+  result := low + (high - low) / 2
+```
+
+```text
+middle.nex: 1 routine, 4 obligations
+  proved   4
+```
+
+### A precondition nobody wrote
+
+`clamp.nex` keeps a number within bounds:
+
+```nex
+function clamp(x, low, high: Integer): Integer
+do
+  if x < low then
+    result := low
+  elseif x > high then
+    result := high
+  else
+    result := x
+  end
+ensure
+  in_range: low <= result and result <= high
+end
+```
+
+The code is what most people would write, and the report still finds a call
+that breaks the promise:
+
+```text
+  clamp, line 1
+    line 11   FAILED  in_range: low <= result and result <= high
+              clamp(-1, 0, -1) breaks it
+```
+
+The bounds are the wrong way round: nothing is both at least 0 and at most
+-1. The routine cannot keep its promise for such a call, so it should not
+accept one. Say so, and it is proved:
+
+```nex
+function clamp(x, low, high: Integer): Integer
+require
+  ordered: low <= high
+do
+```
+
+### A call that may break a rule
+
+`scores.nex` runs, and prints `"Ada: 91"`. But is every call of `best` safe?
+
+```nex
+function best(scores: Array[Integer]): Integer
+require
+  not_empty: scores.length > 0
+do
+  result := scores.get(0)
+  across scores as s do
+    result := result.max(s)
+  end
+end
+
+function report(name: String, scores: Array[Integer])
+do
+  let top := best(scores)
+  print(name + ": " + top.to_string)
+end
+
+report("Ada", [72, 91])
+```
+
+```text
+scores.nex: 1 call with preconditions
+  proved   0
+  unknown  1
+
+  line 13   best(scores)  not_empty: scores.length > 0
+            nothing here shows that scores.length > 0 holds; an `if` or a `require` that checks it would prove the call
+```
+
+`report` can be called with no scores, and `best` cannot. The answer is
+*unknown*, not *failed*: `report` prints, so `nex verify` does not run it to
+make sure. The reason says what would settle it. Check first, and the call
+is proved:
+
+```nex
+  if scores.length > 0 then
+    let top := best(scores)
+    print(name + ": " + top.to_string)
+  end
+```
+
+### A key that may be missing
+
+`stock.nex` takes some of an item, or as many as there are:
+
+```nex
+function take(stock: Map[String, Integer], item: String, wanted: Integer): Integer
+require
+  wanted_some: wanted > 0
+do
+  result := wanted.min(stock.get(item))
+ensure
+  no_more: result <= wanted
+end
+```
+
+```text
+  take, line 1
+    line 5    `stock.get(item)` gets a key the map holds
+              Z3 finds it fails when item is "", wanted is 1; take has a parameter of a type nex verify does not run
+```
+
+Nothing says the map holds `item`, and `get` raises when it does not. With
+a check, both obligations are proved:
+
+```nex
+  if stock.contains_key(item) then
+    result := wanted.min(stock.get(item))
+  end
+```
+
+### A class that must stay valid
+
+An `Account` promises, in its invariant, never to be overdrawn:
+
+```nex
+class Account
+  create
+    make(opening: Integer)
+    require
+      not_negative: opening >= 0
+    do
+      balance := opening
+    end
+  feature
+    balance: Integer
+    withdraw(amount: Integer)
+    require
+      positive: amount > 0
+    do
+      balance := balance - amount
+    ensure
+      taken: balance = old balance - amount
+    end
+  invariant
+    never_overdrawn: balance >= 0
+end
+```
+
+```text
+  withdraw (Account), line 11
+    line 20   invariant never_overdrawn: balance >= 0, where it ends
+              Z3 finds it fails when amount is 1, balance is 0
+```
+
+The constructor keeps the invariant, but `withdraw` does not: nothing stops
+it taking 1 from an empty account. The missing rule belongs in its
+precondition, and with it all five obligations are proved:
+
+```nex
+    require
+      positive: amount > 0
+      enough: amount <= balance
+```
+
+### A loop and its invariant
+
+A loop may run any number of times, so a proof needs to know what stays
+true from one pass to the next. That is its invariant. Without one, little
+is known after the loop:
+
+```nex
+function contains(items: Array[Integer], target: Integer): Boolean
+do
+  from
+    let i := 0
+  until
+    i = items.length or result
+  do
+    result := items.get(i) = target
+    i := i + 1
+  end
+ensure
+  found: result implies across items as x some x = target end
+  absent: not result implies across items as x all x /= target end
+end
+```
+
+```text
+  contains, line 1
+    line 8    `items.get(i)` is within the array
+              it depends on `i` after some passes of the loop at line 3, which has no invariant: add one that says what each pass keeps true
+    line 12   found: result implies across items as x some x = target end
+              it depends on `result` after some passes of the loop at line 3, which has no invariant: add one that says what each pass keeps true
+    line 13   absent: not result implies across items as x all x /= target end
+              it depends on `result` after some passes of the loop at line 3, which has no invariant: add one that says what each pass keeps true
+    line 3: this loop has no invariant, so after it nothing is known of result but that `until` holds
+    line 3: this loop has no variant, so nothing shows it ends
+```
+
+Say what each pass keeps true, for the positions already looked at, and
+what gets smaller:
+
+```nex
+function contains(items: Array[Integer], target: Integer): Boolean
+do
+  from
+    let i := 0
+  invariant
+    in_range: 0 <= i and i <= items.length
+    seen: result implies across 0 |..| i - 1 as k some items.get(k) = target end
+    not_seen: not result implies across 0 |..| i - 1 as k all items.get(k) /= target end
+  variant
+    items.length - i
+  until
+    i = items.length or result
+  do
+    result := items.get(i) = target
+    i := i + 1
+  end
+ensure
+  found: result implies across items as x some x = target end
+  absent: not result implies across items as x all x /= target end
+end
+```
+
+All 21 obligations are proved: the search is right for every array and
+every target, and it always ends. For a loop over every element, `across
+... after` is often shorter:
+
+```nex
+function largest(items: Array[Integer]): Integer
+require
+  not_empty: items.length > 0
+do
+  result := items.get(0)
+  across items as item after seen
+  invariant
+    so_far: across seen as x all x <= result end
+  do
+    if item > result then
+      result := item
+    end
+  end
+ensure
+  upper: across items as x all x <= result end
+end
+```
+
+### A recursion that must end
+
+A `variant` says what gets smaller at each recursive call:
+
+```nex
+function gcd(a, b: Integer): Integer
+require
+  positive: a > 0 and b >= 0
+variant
+  b
+do
+  if b = 0 then
+    result := a
+  else
+    result := gcd(b, a % b)
+  end
+ensure
+  positive: result > 0
+end
+```
+
+Everything here is proved, so `gcd` ends for every call its precondition
+allows. Now swap the arguments of the recursive call, a slip that is easy
+to make: `gcd(a % b, b)`. The report shows both things it breaks:
+
+```text
+gcd.nex: 1 call with preconditions
+  proved   0
+  failed   1
+
+  line 10   gcd(a % b, b)  FAILED  positive: a > 0 and b >= 0
+            a is a % b, which is from 0 to 9223372036854775806 here; b is 1 or more here; Z3 finds it fails when a is 1000, b is 1000, and gcd(1000, 1000) breaks it
+
+gcd.nex: 1 routine, 3 obligations
+  proved   2
+  failed   1
+
+  gcd, line 1
+    line 10   FAILED  the recursion ends: `gcd(a % b, b)` makes the variant of gcd smaller, and not below 0
+              gcd(999, 1000) breaks it
+```
+
+### Checking code an assistant wrote
+
+A contract is a good way to say what you want from an AI assistant, and
+`nex verify` a quick way to find out whether you got it:
+
+1. Write the header and the contract yourself, or read them closely if you
+   did not. A proof is only as good as the contract: `clamp` would also be
+   proved if it always returned `low`.
+2. Let the assistant write the body.
+3. Run `nex verify --strict FILE`, and give the assistant the report. It
+   names the line, the clause and, where there is one, a call that breaks
+   it, which is more to go on than "it does not work".
+4. Repeat until the command ends with status 0.
+
+Keep an eye on the contract while this goes on. An assistant can make a
+report clean by weakening the `ensure` or by asking for more in the
+`require`, so a change to either is yours to approve.
+
+`--strict` counts what is unknown as well as what failed, which makes the
+command fit for a build script. For what stays unknown, use [`nex
+check`](check.md) and tests.
 
 ## What it proves
 
@@ -174,9 +536,8 @@ Z3*.
 Z3 is given what is known at the call: the values of the variables and
 the conditions checked there, as above. It must also show that checking
 the precondition raises nothing: that no operation overflows, and no
-divisor is 0. A condition with a part it cannot be given, such as a
-feature call or a `Real`, is not asked; a known condition with one is left
-out of what Z3 is told.
+divisor is 0. A condition with a part it cannot be given is not asked; a
+known condition with one is left out of what Z3 is told.
 
 When Z3 finds values for which the call fails, the reason says so:
 *Z3 finds it fails when a is 5, b is 3*. Such values may be impossible in
@@ -800,7 +1161,7 @@ contract, when it may change an array, or when what it gives depends on
 something worked out as it runs, such as the result of a function with an
 `if`; then what `all` or `any` gives is unknown.
 
-A call of a pure function (see [Known conditions](#known-conditions)) is
+A call of a pure function (see [What it proves](#what-it-proves)) is
 followed into its body, so what it returns is known, and not only what
 its `ensure` says. That is how a postcondition such as
 `none_above(xs, result)` is proved: `nex verify` looks inside
@@ -1326,8 +1687,8 @@ The reason says what to do next:
 - *whole is count, which can be any Integer here*: nothing here says enough
   about the argument. A `require` or an `if` that does would prove the call.
 - *not a condition nex verify understands*: the precondition uses something
-  `nex verify` cannot follow yet, such as a feature call other than a
-  string's `length`. The part it names is what it would need to learn.
+  `nex verify` cannot follow yet. The part it names is what it would need
+  to learn.
 - *x is an Any, which nex verify does not follow yet*: the condition reads a
   parameter whose type is not `Integer`, `Boolean`, `String`, `Char` or
   `Real`.

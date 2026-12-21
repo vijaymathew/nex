@@ -1079,3 +1079,21 @@ end
     (testing "a let's value"
       (is (= [:proved] (results (str root "function f(): Real do let y := 2.0 * 3.0 result := root(y) end"))))
       (is (= [:failed] (results (str root "function f(): Real do let y := 0.0 / 0.0 result := root(y) end")))))))
+
+(deftest a-report-gives-the-name-written-in-where
+  ;; The check of a refinement binds a name of its own (nex.walker/private-binder).
+  (let [calls (verified "function ok(i: Integer): Boolean
+require
+  small: i < 100
+do
+  result := i > 0
+end
+declare type Q = Integer where n: ok(n)
+function f(k: Q): Integer do
+  result := k
+end
+")
+        out (with-out-str (verify/print-report "q.nex" calls true))]
+    (is (str/includes? out "ok(n)") out)
+    (is (str/includes? out "i is n, which can be any Integer here") out)
+    (is (not (str/includes? out "$")) out)))

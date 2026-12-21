@@ -32,6 +32,7 @@
             [nex.fmt :as fmt]
             [nex.prove :as prove]
             [nex.ranges :as ranges]
+            [nex.refinements :as refs]
             [nex.smt :as smt]
             [nex.static-contracts :as sc]
             [nex.z3 :as z3]
@@ -771,7 +772,12 @@
 (defn- source
   [node]
   (when node
-    (try (fmt/format-expression node) (catch Exception _ nil))))
+    (try (refs/written-names (fmt/format-expression node)) (catch Exception _ nil))))
+
+(defn- say
+  "Print TEXT, a line of the report that may name a variable."
+  [text]
+  (println (refs/written-names text)))
 
 (defn- call-text
   [{:keys [node callee]}]
@@ -1155,14 +1161,14 @@
                       nil)
                     ", line " (or (:line routine) 0)))
       (doseq [o shown-os]
-        (println (str "    line " (format "%-4d" (or (:line o) (:dbg/line (:node o)) 0)) " "
-                      (when (= :failed (:result o)) "FAILED  ") (obligation-text o)))
-        (println (str "              " (or (when (not= :proved (:result o)) (:because o))
-                                           (obligation-reason o) "proved by Z3"))))
+        (say (str "    line " (format "%-4d" (or (:line o) (:dbg/line (:node o)) 0)) " "
+                  (when (= :failed (:result o)) "FAILED  ") (obligation-text o)))
+        (say (str "              " (or (when (not= :proved (:result o)) (:because o))
+                                       (obligation-reason o) "proved by Z3"))))
       (doseq [u (:unfollowed p)]
-        (println (str "    " (unfollowed-text u))))
+        (say (str "    " (unfollowed-text u))))
       (doseq [n notes]
-        (println (str "    " n))))))
+        (say (str "    " n))))))
 
 (defn- z3-note
   "A line on Z3 for the report, or nil: Z3-STATUS is :off, :missing or
@@ -1202,9 +1208,9 @@
                                 (pad (call-text first-clause)) "  ")
                            (apply str (repeat (+ 14 width) " ")))
                     why (reason-text c)]]
-        (println (str lead (when (= :failed (:result c)) "FAILED  ") (clause-text c)))
+        (say (str lead (when (= :failed (:result c)) "FAILED  ") (clause-text c)))
         (when (and why (not unreached?))
-          (println (str (apply str (repeat 12 " ")) why))))
+          (say (str (apply str (repeat 12 " ")) why))))
       (when unreached?
         (println (str (apply str (repeat 12 " ")) "this call is never reached"))))
     (when (pos? (get counts :proved 0))
