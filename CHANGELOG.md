@@ -9,7 +9,9 @@
   example `(x / 2.0).round` with no bound on `x` fails, and a run with
   the value Z3 found confirms it. 166 more routines in the examples are
   attempted and 61 more proved in full; the new failures found are real,
-  such as `softmax([∞])` giving `NaN`. Z3 is asked in runs of 40 queries,
+  such as `softmax([∞])` giving `NaN`. A question about `Real`s has Z3's
+  full work limit even when it is about `String`s or maps too, which
+  proves 18 more invariants. Z3 is asked in runs of 40 queries,
   so one slow query no longer loses a whole file's.
 - **`Real` preconditions are checked.** The type checker and `nex verify`
   now know what range a `Real` is in and whether it may be `NaN`: inside

@@ -172,6 +172,16 @@
     (is (str/includes? (z3/batch-script [{:script "(assert (str.contains |s| \"a\"))" :names []}])
                        (str "(set-option :rlimit " z3/string-rlimit ")"))
         "a query over a String's features has a smaller limit")
+    (let [real "(assert (fp.lt |x| |y|))"
+          limit-of (fn [script] (parse-long (second (re-find #":rlimit (\d+)" (z3/batch-script [{:script script :names []}])))))]
+      (is (= z3/rlimit (limit-of real)))
+      (is (= z3/rlimit (limit-of (str real "(assert (str.contains |s| \"a\"))"))
+             (limit-of (str real "(assert (= (nex-int-string |n|) |s|))"))
+             (limit-of (str real "(assert (select |#keys:1| |s|))")))
+          "but one about Reals has the full limit, whatever else it uses")
+      (is (= z3/collection-rlimit (limit-of "(assert (select |#keys:1| |s|))")))
+      (is (= z3/quantifier-rlimit (limit-of (str real "(assert (forall ((i Int)) (> i 0)))")))
+          "except with a quantifier"))
     (let [script (z3/batch-script [{:script "(assert (= (nex-int-string |n|) |s|))" :names []}])]
       (is (str/includes? script (str "(set-option :rlimit " z3/conversion-rlimit ")"))
           "and one that converts, a limit of its own")

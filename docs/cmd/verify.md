@@ -173,7 +173,9 @@ so. Each question has a limit on Z3's count of its own work, not on time,
 so that a slow machine gets the same answers as a fast one. The limit is
 smaller for a question about a `String`'s features beyond its length:
 Z3 can spend a minute on one it cannot answer. It is smaller too, though
-less so, for one that converts between `Integer`s and `String`s.
+less so, for one that converts between `Integer`s and `String`s. A
+question about `Real`s has the full limit, whatever else it is about,
+unless it is also about every element of something (`all`, `any`).
 
 ### Where Z3 comes from
 

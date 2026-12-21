@@ -24,8 +24,8 @@ generic functions, a class's own routines and objects of a generic type
 outside them, and whose second, function values, is done but for following
 a known `fn` into its body; `match`, values that may be `nil` (`?T`,
 `?String`, `?Integer`) and `T -> Comparable` are followed too. `Real` is
-designed as step 14, whose first two parts, ranges of `Real` and `Real`
-in proofs, are done.
+designed as step 14, whose three parts, ranges of `Real`, `Real` in
+proofs, and measuring them, are done.
 
 ## Summary
 
@@ -2696,6 +2696,31 @@ B](#what-is-still-unknown-after-stage-b).)
        arithmetic.
     3. **Measure**: how many of the 276 routines are brought in, and how
        many obligations Z3 gives up on, to set the work limit.
+
+       Done. When step 13 was measured, 341 routines were left out for a
+       `Real` in what they take or return, some for something else too;
+       11 now are, all for a matrix, `Array[Array[Real]]`, and an array of
+       arrays is not followed whatever its elements.
+
+       Of the 871 questions about `Real`s asked over `examples/` and
+       `lib/`, Z3 proved 302, found values that break 430, and gave up on
+       139. Asked again with ten times the work, it proved 19 more and
+       found values for 68. Of the 321 it can prove, half need under
+       360,000 units of work, nine in ten under 1.9 million, and all but
+       one under 5 million, the limit every other question has. So the
+       limit stays: 2 million would lose 22 proofs, and more than 5 would
+       gain one.
+
+       What was wrong was which limit a question got. One that also used
+       a feature of a `String`, a map or a conversion got the smaller
+       limit of that feature, 1 or 2 million, and turning floating point
+       into circuits spent it: 205 questions did, and Z3 gave up on 81 of
+       them. With the full limit it proves 18 more, finds values for 33
+       more, and gives up on 30. A question about `Real`s now has the full
+       limit, unless it has a quantifier, which can make Z3 run for
+       minutes past any limit; no question in the examples has both. 18
+       more invariants before calls are proved (499 against 481), all in
+       the digital map's `navigate.nex`, and no proof is lost.
 
 Expect step 2 to find few errors by itself, since code that *always* fails is
 rare. Its main value is the base it gives step 3.

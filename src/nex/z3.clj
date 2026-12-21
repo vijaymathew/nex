@@ -48,11 +48,21 @@
    cannot decide, while those it decides have needed well under this."
   1000000)
 
+(defn- reals?
+  "Whether SCRIPT does something with a Real."
+  [script]
+  (boolean (re-find #"\(fp[ .]" script)))
+
 (defn- query-rlimit
-  "The work limit for the query with SCRIPT."
+  "The work limit for the query with SCRIPT. One about Reals has the full
+   limit whatever else it uses, but a quantifier: turning floating point
+   into circuits takes much of it before the rest is looked at. Of those in
+   the examples that Z3 proves, one in ten needs over 1.9 million, and all
+   but one under 5 million."
   [script]
   (cond
     (re-find #"\((forall|exists) " script) quantifier-rlimit
+    (reals? script) rlimit
     (re-find #"\(str\.(indexof|substr|at|contains|prefixof|suffixof) " script) string-rlimit
     (re-find #"\|#(keys|vals|size):" script) collection-rlimit
     ;; the conversions are defined in the preamble, and named in the script
@@ -72,7 +82,7 @@
 (defn check-command
   "The command that asks Z3 about SCRIPT."
   [script]
-  (if (re-find #"\(fp[ .]" script) real-check "(check-sat)"))
+  (if (reals? script) real-check "(check-sat)"))
 
 (def ^:private batch-seconds
   "How long a whole batch may run before Z3 is stopped."
