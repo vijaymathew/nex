@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.5 - 2026-12-21
+
 - **`nex verify` checks inherited postconditions.** A method that redefines
   another is now proved against every postcondition it inherits, not only
   its own. Before, one that broke its parent's `ensure` was reported as
