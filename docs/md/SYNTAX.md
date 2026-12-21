@@ -1555,8 +1555,8 @@ name would then mean the parameter.
 ### Contracts checked at compile time
 
 Some broken preconditions are caught before the program runs. When a call
-passes constants that can never satisfy the callee's precondition, the call
-would fail every time, so the type checker rejects it:
+can never satisfy the callee's precondition, whatever its variables hold
+there, it would fail every time, so the type checker rejects it:
 
 ```nex
 function safe_div(a, b: Integer): Integer
@@ -1579,13 +1579,37 @@ this never rejects a call that could succeed. At present it decides:
 - calls of free functions and constructors (`create Stack.make(0)`). A call
   of a feature on an object is left to run time: an override in the object's
   class may accept more calls than the routine of its declared type.
-- arguments that are `Integer`, `Boolean`, `Char` and `Real` constants, or
-  arithmetic on them (`3 - 3`, `1.0 / 0.0`). A variable is not followed, even
-  one set to a constant just before. A `Real` follows the doubles: `NaN` is
-  equal to nothing and ordered with nothing, so `sqrt_of(0.0 / 0.0)` cannot
-  meet `x >= 0.0`.
+- arguments that are `Integer`, `Boolean`, `Char`, `String` and `Real`
+  constants, or arithmetic on them (`3 - 3`, `1.0 / 0.0`). A `Real` follows
+  the doubles: `NaN` is equal to nothing and ordered with nothing, so
+  `sqrt_of(0.0 / 0.0)` cannot meet `x >= 0.0`.
+- local variables and parameters of those types, except `Char`, from what
+  the code around the call guarantees of them (see below).
 - assertions made of those values with `+ - * / %`, comparisons, `and`, `or`,
-  `implies` and `not`. Anything else, such as a feature call, is undecided.
+  `implies` and `not`, and a `String`'s `length`. Most other feature calls
+  are undecided.
+
+What the code guarantees of a variable comes from the routine's `require`,
+the conditions of `if`, `elseif` and `when`, the left side of `and` and
+`implies`, a guard such as `if n > 0 then raise "..." end`, a loop's `until`,
+and the variable's refinement type:
+
+```nex
+function ratio(total, count: Integer): Integer
+do
+  if count = 0 then
+    result := safe_div(total, count)
+  end
+end
+-- This call to safe_div can never meet its precondition `nonzero` (b /= 0),
+-- since b is count, which is 0 here. The call would always fail.
+```
+
+It stops holding where the variable is assigned. A field is not followed,
+and neither is the value a variable was given: `let d := 0` followed by
+`safe_div(10, d)` compiles, and fails when it runs. That is how to show a
+precondition failing on purpose. [`nex verify`](../cmd/verify.md) follows
+those values too.
 
 With `--skip-contracts`, preconditions are not checked at run time, so such a
 call might succeed, and it is not rejected.

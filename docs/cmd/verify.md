@@ -4,14 +4,15 @@
 nex verify FILE [options]
 ```
 
-**Experimental.** This is the first part of the work described in
+**Experimental.** This is part of the work described in
 [Static contracts](../proposals/static-contracts.md). What it can prove will
 grow, and its report may change.
 
-Shows which calls in `FILE` meet their callee's precondition for every
-input, without running the program. Where [`nex check`](check.md) runs the
-code to look for a failing example, `nex verify` reads it and shows that
-there is none.
+Shows, for every input and without running the program, which calls in
+`FILE` meet their callee's precondition, and which routines keep their own
+contracts and raise nothing on the way, such as an overflow. Where
+[`nex check`](check.md) runs the code to look for a failing example,
+`nex verify` reads it and shows that there is none.
 
 ```nex
 function percent(part, whole: Integer): Integer
@@ -42,18 +43,35 @@ end
 $ nex verify report.nex
 report.nex: 3 calls with preconditions
   proved   1
-  unknown  2
+  failed   1
+  unknown  1
 
-  line 17   percent(total, count)  whole_positive: whole > 0
-            whole is count, which can be any Integer here
+  line 17   percent(total, count)  FAILED  whole_positive: whole > 0
+            whole is count, which can be any Integer here; Z3 finds it fails when count is -992, and report([], 0, -992, 0) breaks it
 
   line 21   pick(items, i)         in_range: i < items.length
-            not a condition nex verify understands: `items.length`
+            nothing here shows that i < items.length holds; an `if` or a `require` that checks it would prove the call
 
 A proof assumes that the routine making the call was itself called with
 its precondition met. That is checked when the program runs, but not
 under --skip-contracts.
+
+report.nex: 2 routines, 3 obligations
+  proved   1
+  failed   2
+
+  percent, line 1
+    line 5    FAILED  `part * 100` fits in an Integer
+              percent(92233720368547759, 1) breaks it
+
+  pick, line 8
+    line 12   FAILED  `items.get(i)` is within the array
+              pick([], -1) breaks it
 ```
+
+The first part is about [calls](#what-it-proves), and the second about the
+[routines](#proving-routines) themselves, which needs [Z3](#z3). `pick`
+fails because its precondition allows a negative `i`.
 
 ## What it proves
 
@@ -1342,8 +1360,11 @@ works only if the object's class accepts more.
 
 - Calls in files that `FILE` interns. Verify those files on their own.
 - Calls through `super`, and calls of a function held in a variable.
-- A routine's body against its own postcondition. That is the next part of
-  the work.
+- Routines that take or return something `nex verify` does not follow yet,
+  such as an array of arrays, and routines with a `rescue`. Calls inside
+  them are still checked. A loop without an invariant is checked, but
+  little is known after it.
+- Any routine's body, when there is no Z3.
 
 A call of a free function or a constructor that the compiler can already
 show always fails is a type error, so `FILE` does not type-check and is

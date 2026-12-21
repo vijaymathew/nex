@@ -2,409 +2,71 @@
 
 ## Unreleased
 
-- **`nex verify` proves routines that use `Real`.** A `Real` is followed
-  as the double it is, rounding as the runtime does, so nothing is proved
-  that holds of real numbers but not of doubles. `round`, `floor`,
-  `ceiling` and `truncate` are checked to have an `Integer` value: for
-  example `(x / 2.0).round` with no bound on `x` fails, and a run with
-  the value Z3 found confirms it. 166 more routines in the examples are
-  attempted and 61 more proved in full; the new failures found are real,
-  such as `softmax([∞])` giving `NaN`. A question about `Real`s has Z3's
-  full work limit even when it is about `String`s or maps too, which
-  proves 18 more invariants. Z3 is asked in runs of 40 queries,
-  so one slow query no longer loses a whole file's.
-- **`Real` preconditions are checked.** The type checker and `nex verify`
-  now know what range a `Real` is in and whether it may be `NaN`: inside
-  `if x > 0.0 then`, a call requiring `x >= 0.0` is proved, and
-  `sqrt_of(0.0 / 0.0)` is rejected at compile time, since `NaN` is never
-  `>= 0.0`. A comparison that fails says nothing of a value that may be
-  `NaN`, so `not (x < 0.0)` does not prove `x >= 0.0`. 48 more calls in
-  the examples are proved.
+- **`nex verify` proves contracts (experimental).** It reads a file
+  without running it, and shows for every input, not only those tried, that
+  each call meets its callee's precondition and that each routine keeps its
+  own contract: `ensure`, `assert`, class invariants, and loop invariants
+  and variants. It also checks that no operation overflows or divides by
+  zero, that each position is within its array or `String`, that a map
+  holds each key it is asked for, and that a `Real` rounded to an `Integer`
+  has one. Each check is reported as one of:
+  - **proved**;
+  - **failed**: running the code with values it found breaks it, and the
+    report shows the call that does, such as `min_element([])`;
+  - **unknown**, with the reason: what it does not know, or cannot follow
+    yet.
 
-- **`nex verify` follows values that may be `nil`.** A `?Integer`,
-  `?Boolean`, `?String`, `?Char` or `?T` is `nil` or a value of its type,
-  read as its value only after a check that it is not `nil`, so
-  `x = nil implies result = 0` and `n > 0 implies result = n` can now be
-  proved. A field `value: ?V` of a `Box[Integer]` is a `?Integer`. A type
-  parameter constrained by `Comparable` can be ordered, with nothing known
-  of the order. No result changes in the examples, none of which takes such
-  a value as a parameter.
+  It follows numbers, strings, arrays, maps, sets, objects, generics,
+  function values, `match` and values that may be `nil`. Not followed yet
+  are, among others, arrays of arrays and what other tasks do. It exits
+  with status 1 when something fails, or with `--strict` when something is
+  unknown. See [docs/cmd/verify.md](docs/cmd/verify.md), and
+  `examples/proofs` for programs proved with it.
 
-- **`nex verify` follows `match`.** Each clause is a branch, taken where
-  the object is of the clause's class and its guard holds; each object is
-  of the class it was made of, below the type it is held as. With no
-  `else`, that some clause is taken is an obligation, and a run confirms
-  one that is not. The combinators of `Result` and `Option`, the
-  spreadsheet's evaluator and datalog's helpers are now attempted: 221 more
-  routines in the examples, 189 of them with nothing to prove but a
-  `match` over a sealed class, which the type checker already makes sure
-  of.
+  It uses the Z3 prover, version 5.5.0, which the installers download into
+  `~/.nex/z3`, checked against a checksum; so does `nex verify` the first
+  time it runs. `--no-z3` (`-NoZ3` on Windows) skips it, and `nex verify`
+  then proves less.
 
-- **`nex verify` follows objects of a generic class outside the class.**
-  A parameter `b: Box[Integer]`, a `create Box[Integer].make(5)`, and a
-  subclass `Int_Box inherit Box[Integer]` are followed, with `value` an
-  `Integer`, and a call such as `b.put(7)` is judged by `put`'s contract
-  with `T` an `Integer`. What changes the field in `Box`'s own code is
-  known to change it in every `Box[...]`. Routines left out because of a
-  generic type alone fell from 85 to 4 in the examples.
+- **Some broken contracts are caught at compile time.** A call that can
+  never meet its callee's precondition is now a type error, since it would
+  fail every time it ran: `safe_div(10, 0)` against `require nonzero: b /=
+  0` reports `This call to safe_div can never meet its precondition
+  'nonzero' (b /= 0), since b is 0.` The check uses constants and what the
+  code around the call guarantees, from `require`, `if`, `when`, guards and
+  loop conditions, for `Integer`, `Boolean`, `String` and `Real` values
+  (and `Char` constants). It covers free functions and constructors, not features called on
+  an object, whose overrides may accept more. A call that might succeed is
+  never rejected, and none is under `--skip-contracts`. **A program that
+  breaks a precondition on purpose, to show the run-time error, may no
+  longer compile**: put the value in a variable first.
 
-- **`nex verify` proves routines that take or return functions.** A
-  function value is one nothing is known of, and a call of it may change
-  what any `fn` literal or function of the program of its type may
-  change, rather than anything: a routine that maps an array through the
-  function it is given keeps what it knows of the arrays, unless some
-  `fn` of that type changes one. `route_cost` in `examples/digital_map`,
-  which totals a route with the cost function it is given, is now proved
-  in full, and the searches that take one are now attempted.
+- **Refinement types are checked in more places.** A constant that can never
+  satisfy a refinement type is a type error: `let q: Quantity := 0`.
+  Assigning to a parameter of such a type is now checked like an assignment
+  to a `let`. Before, in a function or a method, `q := q - 5` with `q` at 3
+  went on with -2; it now raises `Refinement Quantity violated`.
 
-- **`nex verify` proves generic functions and the routines of generic
-  classes**, once for every type: a value of a type parameter is one
-  nothing is known of, and an `Array[T]` is followed as an
-  `Array[Integer]` is. `=` and `==` on a type parameter are given no
-  properties, since `T` may be `Real` and a `NaN` is not equal to itself.
-  A call of a generic function is judged by its contract with each type
-  parameter the type its arguments give. The stacks in the book are
-  among the routines now proved in full.
-
-- **Ghost code.** `let ghost x := e`, in a routine's body, declares a
-  variable that exists only for proofs, such as where the largest element
-  so far was found (`examples/proofs/largest_at.nex`). What declares,
-  assigns or reads one is ghost code: a run never runs it, on both
-  backends and in the REPL, and an invariant clause or assertion that
-  reads one is not checked when the program runs. The type checker keeps
-  ghost values out of the program. `nex verify` proves ghost code as it
-  proves a lemma's body, which must end, raise nothing and change nothing,
-  and says so of a routine that relies on ghost code that is not proved.
-  `ghost` is a keyword only between `let` and a name, so a program that
-  uses it as a name is unchanged. `nex format` and the Emacs and VS Code
-  modes know it.
-- **A lemma may have an `across` loop**, and a function with an
-  `across lo |..| hi` loop can be pure: an interval and its cursor change
-  nothing, and the calls an `across` makes of a built-in cursor raise
-  nothing.
-
-- **Lemmas.** `lemma name(params) ... end`, declared at the top level like
-  a function with no result, states a fact (its `ensure`) and proves it
-  (its body), for `nex verify`. A call of a lemma is a statement: its
-  `require` is checked and its `ensure` assumed by the proof that makes
-  it, so a fact Z3 cannot see by unfolding definitions, such as
-  `2 * sum_to(n) = n * (n + 1)` for every `n`, can be proved by induction
-  and used (`examples/proofs/triangle.nex`). A lemma is proved only when
-  it also ends, raises nothing and changes nothing; a proof that assumes
-  one that is not proved says so. A run never runs a lemma: a call
-  evaluates its arguments and nothing else, on both backends and in the
-  REPL. `nex check` tests lemmas, checking their contracts where they are
-  called. `lemma` is a keyword only before a name and `(`, so a program
-  that uses it as a name is unchanged. `nex format` and the Emacs and VS
-  Code modes know it.
-- **`nex verify` uses functions as definitions.** A pure function with no
-  loop, whose recursion is proved to end and whose obligations are all
-  proved, is given to Z3 as what it computes, so a proof that calls it
-  knows its result for any argument, not only what its postcondition
-  says. A loop can now be specified by a recursive function, as in
-  `examples/proofs/sums.nex`. The report says which functions a routine
-  used so, and why any other it calls was judged by its contract only.
-- **`nex verify` uses functions that read arrays as definitions.** A
-  function used as a definition may now take arrays of `Integer`,
-  `Boolean`, `Char` or `String`; each call uses what the arrays hold where
-  it is made, so a definition read before an array changes is not used
-  after. A loop over an array can be specified by a recursive function, as
-  in `examples/proofs/largest.nex`.
-- **An error Z3 reports in a query is never a proof.** Z3 goes on past a
-  command it cannot read, and may then answer unsat, which `nex verify`
-  read as proved. Such a query is now unknown. No proof in `examples/` or
-  `lib/` rested on one.
-- **`nex verify` no longer drops what may raise where it cannot follow a
-  part.** An operation on `Integer`s with an operand it does not
-  translate, as `100 / r.to_real.round`, `abs` of such a value, and
-  `char_at` or `substring` with such a position or `String`, gave no
-  obligation, so a routine could be reported proved in full though the
-  operation was never checked. Each is now an obligation, unknown with
-  that part as the reason, unless a run shows it failing. `^` is checked
-  too: a negative exponent, which raises, and a result too large, which Z3
-  decides only for two numbers written out.
-- **Quantifiers: `across S as x all P end` and `some`.** An expression
-  that is true when `P` holds for each element of `S`, or for one, where
-  `S` is anything `across` goes over. Elements are taken in order, and it
-  stops at the first that decides. After `across`, `lo |..| hi` is the
-  integers from `lo` to `hi`, in loops and quantifiers alike. `all` and
-  `some` are keywords only after `across ... as x`, so programs that use
-  them as names still run. Both backends run them, and `nex format` and
-  the Emacs and VS Code modes lay them out. `nex verify` proves them as
-  Z3's `forall` and `exists`, over arrays, strings, sets and intervals,
-  follows an `across` over an interval pass by pass, and proves a call
-  whose precondition is a quantifier the caller has checked. In an
-  `ensure`, `old` cannot read a quantifier's variable; a heir's parameter
-  named like a quantifier's variable in an inherited contract is a type
-  error, as one that would capture another name already is.
-- **A recursive routine may have a `variant`.** Written after `require`,
-  it is an `Integer` that is never negative and smaller at each call from
-  the routine to itself, or to a routine that may call it back. Each such
-  call is checked when the program runs, on both backends, and raises
-  `Variant_Violation` when the variant does not decrease or goes below 0;
-  `--skip-contracts` turns the check off. If one routine in a cycle of
-  calls has a variant, each must, or it is a type error. `nex verify`
-  proves each such call, and reports one a run shows failing ("`steps(-1)`
-  breaks it"). `nex format` and the Emacs and VS Code modes lay out the
-  new clause.
-- **`Map.get`'s error names the right method.** A `get` of a key the map
-  does not hold said "check with has_key first"; there is no `has_key`, and
-  it now says `contains_key`.
-- **`nex verify` proves routines with maps and sets.** A `Map` with
-  `Integer`, `Boolean`, `String` or `Char` keys, and values of those
-  kinds, arrays of them or objects, and a `Set` of those kinds, are
-  followed as arrays are: what each holds, how many, and that two names
-  may be one map. A map's `get` must be of a key it holds, and is checked:
-  a function whose `get` of a literal map lacks the key is reported
-  failed. An `across` over a set gives each of its elements once, in an
-  order not known, so `seen` is exactly its elements after the loop.
-- **`nex verify` proves constructors and class invariants.** A
-  constructor starts on a new object with each field at its default, and
-  a call of a parent's constructor runs it. A class's invariant is assumed
-  and obliged where Nex checks it: an obligation where a constructor ends,
-  where a method ends unless it is only called unqualified, and before
-  each qualified call `a.m(...)`; assumed after `create` and after each
-  qualified call, where a method starts unless it may run while the
-  invariant is broken, and of each object passed in as a parameter, which
-  the report notes ("assumes the invariants of `a`, as passed in"). An
-  object may be of a class below its declared one, so the invariants of
-  the classes below that may run a routine are obliged too. A clause with
-  a part `nex verify` does not follow is obliged only where a routine
-  ends, and the report notes that it is not checked before calls.
-- **`nex verify` works out what each routine may change.** After a call,
-  only what the routine called, or anything it calls, may change is
-  forgotten: a field of the object it runs on, of an object passed to it,
-  or of any object; what the arrays hold; or anything, for a call of a
-  function value or one `nex verify` cannot see into. A method's call may
-  run any redefinition, or any implementation of a deferred routine, so it
-  may change what any of them may. After `a.reset`, `b.balance` is kept
-  when `a != b` is known, and every other field of `a` is kept. A loop
-  forgets only what its body may change.
-
-- **`nex verify` proves routines with objects.** A method of one of the
-  program's own classes is proved, and so is a routine that takes,
-  returns or makes such objects. Fields are known as they are assigned and
-  read, of `this` and of any other object, and so is `old` of one; `==`,
-  `!=`, `= nil` and a class's constants are followed. A method's call is
-  judged by its contract, its precondition only where no redefinition may
-  run in its place, and a query that changes nothing and is not redefined
-  is followed into its body. A call that may change something forgets
-  every field. In the examples, 779 routines have something to prove
-  instead of 549, and 197 are proved instead of 148.
-- **Fixed: `nex verify` assumed a redefined method's own `require` where
-  its body starts.** Nex checks there the `require` of each declaration,
-  OR-ed, so a redefinition may run where only an ancestor's holds. That is
-  what is assumed now.
-
-- **`nex verify` follows conversions.** In routine bodies and contracts:
-  an `Integer`'s `to_string`, `to_integer`, `abs`, `min` and `max`; a
-  `String`'s `to_string`, `to_integer` and `trim`; a `Char`'s `to_string`
-  and `to_integer`; and a `Boolean`'s `to_string`. `abs` of the least
-  `Integer` overflows, and is an obligation, as an operator's overflow is.
-  `to_integer` of a `String` is known for plain digits, with or without a
-  `-`; a string that is no number raises, which is not an obligation,
-  since nothing can test a string first. In the examples, 231 routines are
-  proved instead of 215, and 399 overflow checks instead of 338; and
-  `grouped` in `examples/coding_agent/context.nex` is found to overflow
-  for the least `Integer`.
-- **Fixed: a run could confirm the wrong one of two calls written alike.**
-  In `n.abs.to_string = n.abs.to_string`, the two `n.abs` were one node to
-  `nex verify`, so a failure of the first could be taken as the second's.
-  They are now told apart by where each is written.
-
-- **`across xs as x after seen` names the elements a loop has finished
-  with**, in order, for its invariant: `so_far: seen.all(fn (y: Integer):
-  Boolean => y <= largest)`. `seen` is an `Array` of what the loop goes
-  over, empty when it starts, and gains `x` each time the body finishes
-  with it. It works with anything `across` does, can be named only in the
-  invariant, and is not built with `--skip-contracts`. `after` is a
-  keyword only there, so a variable called `after` still works.
-- **`nex verify` follows `across` over an array or a `String`.** When the
-  body changes no array, the element is the one at the cursor's position,
-  the loop ends at the collection's end, and `after`'s `seen` is what came
-  before. So the proposal's `largest`, with `so_far: none_above(seen,
-  result)`, is proved, and so is `result = xs.length` for a loop that
-  counts.
-
-- **`nex verify` proves code with `all`, `any` and pure functions.** `all`
-  and `any` of an array or a `String`, given a `fn` written in place, are
-  followed for every element, and what can raise in the `fn` is checked
-  for each. A call of a pure function is followed into its body, so a
-  postcondition such as `at_least_all: none_above(xs, result)` is proved
-  without `none_above` needing a postcondition of its own. An array's
-  `slice` is followed too. In the examples, 37 assertions are proved
-  instead of 11, and 288 positions instead of 244.
-- **Fixed: `nex verify` could prove a postcondition that a `fn` breaks.**
-  A variable that a `fn` written in a routine assigns, such as `n` in
-  `xs.map(fn (x: Integer): Integer do n := n + 1 result := x end)`, may
-  change whenever the `fn` is called; `nex verify` assumed it kept its
-  value. Now nowhere in the routine is its value known.
-- **A run confirms more of what Z3 finds.** A String that Z3 gives as a
-  formula, such as `(str.++ "b" "a")`, is read, and Z3 is first asked for
-  short Strings. A position checked in a call that is another call's
-  target, as in `xs.slice(a, b).length`, is confirmed at that call.
-
-- **`nex verify` proves code over arrays.** A routine with `Array`
-  parameters, locals or result of `Integer`, `Boolean`, `String` or `Char`
-  is proved. Its `length`, `is_empty`, `get`, `set`, `add`, `add_at` and
-  `remove` are followed, as are the new arrays `[a, b]`, `create
-  Array.filled`, `reverse`, `clone`, `take`, `drop`, `concat` and `sort`
-  make. Each position given to `get`, `set`, `add_at` or `remove` is
-  checked to be within the array, and a run with Z3's array confirms one
-  that is not: `min_element([])`. An array is shared, so a change made
-  through one name is seen through every other, and two parameters may be
-  one array: `aliasing(xs, xs) where xs is [0] breaks it`. A call that may
-  change something forgets what every array holds, beyond what its
-  `ensure` says; `print`, and a function that changes nothing, do not.
-- **`nex verify` proves code over strings and characters.** A String's
-  `index_of`, `contains`, `starts_with`, `ends_with`, `substring` and
-  `char_at` are followed in a routine's body and in a call's precondition,
-  counting characters as Nex does. Each `char_at` and `substring` is
-  checked to be within its string, and a run confirms one that is not.
-  Routines with `Char` parameters are proved, and `Char`s compare by code.
-  The parts of a call are proved without relying on each other, since the
-  compiled code and the interpreter run them in a different order. Z3 now
-  answers each question afresh, which proves more overall (240 overflow
-  checks in the examples instead of 160), and a question about a String's
-  features has a smaller limit on Z3's work, since one Z3 cannot answer
-  could take over a minute.
-- **`nex verify` runs what Z3 finds.** When Z3 finds values that break an
-  obligation of a routine, or a call's precondition, the free function it
-  is in is run with them, as `nex check --interpret` runs a call; the
-  obligation is reported as failed only when the run breaks it at that
-  very place, with the call that shows it: `quotient(9223372036854775807,
-  1317624576693539401) breaks it`. Otherwise it stays unknown, and the
-  reason says what the run did, so a run that breaks nothing points at an
-  invariant that says too little. Functions that may reach outside the
-  program, and methods, are not run. `nex verify` exits with status 1 when
-  an obligation of a routine fails, as for a call.
-- **`repeat` and `across` take an invariant**, written before `do` as in
-  `from`, and checked the same way: before each pass and after it.
-- **`nex verify` proves loops.** Each loop's invariant must hold when it
-  starts and after each pass, and its variant must be non-negative and
-  decrease; after the loop, the invariant and `until` are what is known of
-  what it assigns. A loop without an invariant is still checked, and noted.
-  When an invariant says too little, the reason shows the state a pass
-  starts in that it allows.
-
-- **Nex gets Z3 for `nex verify`.** The installers download Z3 5.5.0 into
-  `~/.nex/z3` (`--no-z3` or `-NoZ3` skips it), and `nex verify` does the
-  first time it runs when there is none. The download is checked against a
-  checksum Nex holds. `nex verify --install-z3` only downloads it. On
-  systems with no build of Z3, such as Alpine Linux, `nex verify` says how
-  to get Z3 another way. A Z3 of another version gets a note in the
-  report. A Z3 that stopped before reading its input made `nex verify` fail
-  with "Stream closed"; it is now treated as a Z3 that could not run.
-
-- **`nex verify` proves routines.** With Z3, the body of each routine whose
-  parameters are `Integer`, `Boolean` or `String` is checked against its
-  contract for every input its precondition allows: each `ensure` clause,
-  each `assert`, and each operation that may overflow or divide by 0. A
-  call is judged by its callee's contract. What is not proved says why:
-  the values Z3 found that break it, or the part of the code nex verify
-  does not follow yet, such as a loop or a feature call. `--strict` counts
-  these too.
-
-- **`nex verify` asks Z3 what ranges cannot prove.** When Z3 is found (in
-  `NEX_Z3`, `~/.nex/z3/bin`, or on the `PATH`), each call left unknown is
-  given to it, with what is known at the call. Z3 relates one variable to
-  another, so inside `if a < b then`, a call requiring `low <= high` of
-  `span(a, b)` is proved. When Z3 finds values for which a call fails, the
-  reason shows them. `--no-z3` turns it off. Without Z3, `nex verify` works
-  as before, and says that Z3 was not found.
-
-- **Preconditions on strings are checked.** A `String` local or parameter
-  is followed as an `Integer` is: its value when it is one of a few, or
-  else its length and the values it cannot be. So inside `if name /= ""
-  then`, `nex verify` proves a call requiring `name.length > 0`, and a call
-  `greet("")` whose function requires `name /= ""` is now a compile error,
-  since it can never succeed. To show such a failure at run time, put the
-  value in a variable first. Lengths are counted in characters, as
-  `length` counts them. Across the examples, the calls `nex verify` proves
-  go from 389 to 573.
-
-- **`nex verify` knows the conditions the code has checked on objects.**
-  Inside `if g.has_node(n) then`, a call `g.degree(n)` whose method
-  requires `has_node(n)` is proved; so is one requiring
-  `m.contains_key(k)` inside `if m.contains_key(k) then`. A method's
-  precondition is read on the object it is called on. Such a condition
-  holds until something may change: an assignment to a field or a
-  top-level variable, a call of a routine that may change something (or
-  whose redefinition in an heir may), a command of a built-in collection,
-  or a call of a function value. A change later in a loop counts too. When
-  a condition no longer holds, the reason names the line and what may have
-  changed it. A program that starts tasks keeps no such conditions. Across
-  the examples, the calls proved go from 333 to 389. Compiling is
-  unchanged.
-
-- **`nex verify` knows the conditions the code has checked.** Inside `if
-  is_cell_name(name) then`, after a guard, or in a routine that requires it,
-  a call whose precondition is `is_cell_name(name)` is proved, and so is one
-  requiring `s.length > 3` inside `if 3 < s.length`. This covers conditions
-  that read only numbers, characters, Booleans and strings, through
-  operators, their methods, and functions that are pure: ones that read no
-  top-level variable, call no routine of a class, extension feature or
-  function value, and reach nothing outside the program. When a function is
-  not pure, the reason says what makes it so. A condition known to be false
-  makes a call of a function fail. A condition stops being known where a
-  variable it reads is assigned. Across the examples, the calls proved go
-  from 157 to 333. Compiling is unchanged.
-
-- **`nex verify` and the compile-time check on calls know more.** A value
-  left out of the middle of a range is known: `if b /= 0 then` proves a call
-  that requires `b /= 0`, and a call requiring `n = 0` inside `if n /= 0` is
-  rejected. After a guard such as `if n <= 0 then raise "..." end`, the code
-  knows `n` is positive. A loop's body knows its `until` condition is false,
-  and the code after the loop that it is true. A local or parameter of a
-  refinement type, such as `q: Quantity` for `Integer where n: n > 0`, has
-  the values its predicate allows; so does a parameter of the callee. For
-  `nex verify` only, a `let` or an assignment gives the variable its value,
-  so `let size := 10` proves `create Stack.make(size)`. That is never used
-  to reject a program, which may still put a bad value in a variable to show
-  a precondition failing at run time; `nex verify` reports such a call as
-  failed. No example or library file is newly rejected.
-
-- **`nex verify` shows which calls are proved safe (experimental).** It
-  reads a file without running it and reports, for each call of a routine
-  with a `require`, whether the precondition holds for every value the
-  arguments may have there: proved, unknown, or failed. For each clause not
-  proved it says why: an argument can be any value there (`whole is count,
-  which can be any Integer here`), or the condition uses something it cannot
-  follow yet (`items.length`, a `Real`). It knows what the compile-time check
-  on calls knows, from `require`, `if`, `when`, `and` and `implies`, for
-  `Integer` and `Boolean` arguments. A method call is checked against the
-  contract of the class it is called through; it can be proved but is never
-  reported as failed, since an override may accept more. `--all` lists the
-  proved calls too, and `--strict` makes an unknown call give exit status
-  1. See [docs/cmd/verify.md](docs/cmd/verify.md).
-
-- **Assigning to a parameter of a refinement type is checked.** A parameter
-  typed as a refinement, such as `q: Quantity`, was checked as the routine
-  started but not when the routine assigned it: in a function or a method,
-  `q := q - 5` with `q` at 3 went on with -2. It is now checked like an
-  assignment to a `let` of that type: a constant that can never satisfy the
-  refinement is a type error, and any other value is checked at run time and
-  raises `Refinement Quantity violated`. A constructor's parameter was
-  already checked.
-
-- **More broken calls are caught at compile time.** The check on a call that
-  can never meet its precondition now also uses what the code around it
-  guarantees, not only constants. Inside a routine that requires
-  `count <= 0`, or in the branch of `if count <= 0`, a call `percent(total,
-  count)` against `require whole_positive: whole > 0` reports `This call to
-  percent can never meet its precondition 'whole_positive' (whole > 0),
-  since whole is count, which is 0 or less here.` What is known comes from a
-  routine's `require` and from the conditions of `if`, `elseif` and `when`,
-  and the left side of `and` and `implies`, for `Integer` and `Boolean`
-  parameters and locals. It stops holding where the variable is assigned,
-  in a loop or a block that can be retried that assigns it, and inside a
-  closure or `spawn` body. It is never used for a field, or for a variable a
-  closure assigns. A method's `require` is used only when the method
-  redefines none of an ancestor's, since an override may be entered when an
-  ancestor's precondition holds. A `let`'s value is not used, so
-  `let d := 0` followed by `percent(10, d)` still runs and fails there. As
-  before, only calls of free functions and constructors are checked, and
-  nothing is rejected under `--skip-contracts`.
+- **New syntax for contracts and proofs.** The new words are keywords only
+  where shown here, so programs that use them as names still work. `nex
+  format` and the Emacs and VS Code modes know them all.
+  - **Loop invariants:** `repeat` and `across` take an `invariant` before
+    `do`, checked as in `from`.
+  - **`across xs as x after seen`** names the elements the loop has
+    finished with, in order, for its invariant.
+  - **Quantifiers:** `across S as x all P end` is true when `P` holds for
+    each element, and `some` when it holds for one.
+  - **Intervals:** `lo |..| hi`, after `across`, is the integers from `lo`
+    to `hi`.
+  - **Recursion variants:** a `variant` after a routine's `require` is an
+    `Integer`, never negative, that must be smaller at each recursive call;
+    otherwise the call raises `Variant_Violation`. If one routine in a
+    cycle of calls has a variant, each must.
+  - **Lemmas:** `lemma name(params) ... end`, at the top level, states a
+    fact and proves it, for `nex verify`. A run never runs its body; `nex
+    check` tests it.
+  - **Ghost variables:** `let ghost x := e` declares a variable only proofs
+    use. A run never makes it.
 
 - **A variable shared with a closure is shared wherever it is declared.** When
   a closure or a `spawn` body used a variable that was also assigned, the
@@ -425,25 +87,6 @@
   `d` in a block that can be retried, or in its `rescue`, now ends the nil
   check for the block, as one in a loop's body does. Check `d` inside the
   block instead.
-
-- **Some broken contracts are caught at compile time.** A call that passes
-  constants which can never satisfy the callee's precondition is now a type
-  error, since it would fail every time it ran: `safe_div(10, 0)` against
-  `require nonzero: b /= 0` reports `This call to safe_div can never meet its
-  precondition 'nonzero' (b /= 0), since b is 0.` Before, the program ran up
-  to the call and failed there. The same goes for a constant given a
-  refinement type that it can never satisfy: `let q: Quantity := 0`, an
-  assignment to such a variable, or such an argument. This first step checks
-  calls of free functions and constructors, not features called on an
-  object, since an override may accept more calls. It works out `Integer`,
-  `Boolean` and `Char` constants with arithmetic, comparisons, `and`, `or`,
-  `implies` and `not`. An assertion it cannot decide is left to the check at
-  run time, so a call that could succeed is never rejected. With
-  `--skip-contracts` a precondition is not checked at all, so a call that
-  breaks one is not rejected either; refinement types are still checked. A
-  program that broke a precondition on purpose with constants, to see the
-  run-time error, no longer compiles. See "Contracts checked at compile time" in
-  `docs/md/SYNTAX.md`.
 
 - **`nex check` makes channels, tasks and atomics.** A routine or creation
   procedure with a parameter of type `Channel[T]`, `Task`, `Task[T]`,
@@ -468,6 +111,10 @@
   cancelled task has not failed. A jar from `nex compile jvm` does the same.
   The Definition (Section 6.1) now says what a task's failure is, and that
   it is never lost.
+
+- **`Map.get`'s error names the right method.** A `get` of a key the map
+  does not hold said "check with has_key first"; there is no `has_key`, and
+  it now says `contains_key`.
 
 ## 0.8.3 - 2026-12-10
 
