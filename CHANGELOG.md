@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.4 - 2026-12-21
+
 - **`nex verify` proves contracts (experimental).** It reads a file
   without running it, and shows for every input, not only those tried, that
   each call meets its callee's precondition and that each routine keeps its
