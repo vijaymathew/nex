@@ -1717,6 +1717,51 @@ For the same reason a method call is never reported as failed. When the
 declared class's precondition can never hold, the call is unknown: it
 works only if the object's class accepts more.
 
+### Redefined methods
+
+A method that redefines another must keep every postcondition it inherits,
+as well as its own, and each is proved:
+
+```nex
+class Splitter
+feature
+  half(n: Integer): Integer
+  require
+    positive: n > 0
+  do
+    result := n / 2
+  ensure
+    smaller: result < n
+  end
+end
+
+class Generous_Splitter
+  inherit Splitter
+feature
+  half(amount: Integer): Integer
+  do
+    result := amount
+  end
+end
+```
+
+```text
+  half (Generous_Splitter), line 16
+    line 16   smaller: result < amount (inherited from Splitter)
+              Z3 finds it fails when amount is 1
+```
+
+An inherited clause is shown at the line of the redefinition, with the
+redefinition's parameter names. Since every redefinition is held to them, a
+caller can rely on the postconditions of the declared class, whichever
+class the object is of.
+
+There is one exception. In `class C inherit A, B`, where `A` and `B` both
+have an `f` and neither inherits from the other, `C`'s `f` is `A`'s, the
+first parent's. It was never written to keep `B`'s contract, and Nex does
+not check it against that. So where a `B` may be a `C`, nothing is known of
+what `f` returns, and `A`'s `f` may need more than `B`'s `require` says.
+
 ## What is not verified
 
 - Calls in files that `FILE` interns. Verify those files on their own.

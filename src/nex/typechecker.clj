@@ -9502,11 +9502,11 @@
            (finally (doseq [id @*retry-spans*] (close-span! id)))))
     (thunk)))
 
-(defn- inherited-require-sources
+(defn- inherited-contract-sources
   "Every declaration, in an ancestor of class CLASS-NAME, of the routine
    NAME with ARITY parameters, ancestors first and each class once, as the
    interpreter collects them (nex.interpreter/lookup-method-with-inheritance):
-   [{:method m :seed? b}], SEED? when the declaration overrides nothing.
+   [{:method m :class c :seed? b}], SEED? when the declaration overrides nothing.
    :unknown when a class among the ancestors cannot be looked up."
   [env class-name name arity]
   (let [unknown (volatile! false)
@@ -9527,7 +9527,7 @@
                           own (declares cd)
                           declares? (or above? (some? own))]
                       (vswap! seen assoc cn declares?)
-                      [(cond-> above own (conj {:method own :seed? (not above?)})) declares?])))))]
+                      [(cond-> above own (conj {:method own :class cn :seed? (not above?)})) declares?])))))]
       (let [cd (env-lookup-class env class-name)
             sources (vec (mapcat (comp first collect) (keep :parent (:parents cd))))]
         (if @unknown :unknown sources)))))
@@ -9541,7 +9541,7 @@
   [env class-name method]
   (let [sources (when (and (not (:function-name method)) (not (:constructor? method))
                            (not (:closure? method)))
-                  (inherited-require-sources env class-name (:name method) (count (:params method))))]
+                  (inherited-contract-sources env class-name (:name method) (count (:params method))))]
     (cond
       (= :unknown sources) nil
       (empty? sources) (vec (:require method))
@@ -9550,6 +9550,21 @@
                   (mapv #(contracts/rename-params (:require (:method %)) (:params (:method %)) (:params method))
                         sources)
                   (:require method))))))
+
+(defn- inherited-ensure
+  "The clauses of the postconditions that METHOD, of class CLASS-NAME,
+   inherits by redefining a routine, ancestors first: all of them must hold
+   where it ends, with its own. Each has :from, the class that declares it,
+   and :params, that declaration's parameters: its condition is left as it
+   is written there, since what else is noted of its nodes is by identity.
+   A private routine's are too: a compiled program checks them."
+  [env class-name method]
+  (when-not (or (:function-name method) (:constructor? method) (:closure? method))
+    (let [sources (inherited-contract-sources env class-name (:name method) (count (:params method)))]
+      (when-not (= :unknown sources)
+        (vec (for [{source :method from :class} sources
+                   clause (:ensure source)]
+               (assoc clause :from from :params (mapv :name (:params source)))))))))
 
 (defn- class-type-params
   "The names of the type parameters of the class CLASS-NAME, in ENV."
@@ -9592,7 +9607,8 @@
               ;; what holds where its body starts, its own `require` or, for a
               ;; redefinition, what is checked in its place; nil: not known
               :entry-require (entry-require env class-name method)
-              :ensure (:ensure method)
+              ;; its own, and what a redefinition inherits
+              :ensure (into (vec (inherited-ensure env class-name method)) (:ensure method))
               :variant (:variant method)
               :body (:body method)
               :rescue (:rescue method)

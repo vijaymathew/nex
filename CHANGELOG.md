@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **`nex verify` checks inherited postconditions.** A method that redefines
+  another is now proved against every postcondition it inherits, not only
+  its own. Before, one that broke its parent's `ensure` was reported as
+  proved. A call of such a method, or through `super`, can rely on them too.
+- **`nex verify` no longer trusts a postcondition nothing checks.** With
+  `class C inherit A, B`, where `A` and `B` each have an `f`, a `C` runs
+  `A`'s. A call of `f` through a `B` was still assumed to keep `B`'s
+  postcondition, so a false claim could be proved. It is now unknown.
+
 ## 0.8.4 - 2026-12-21
 
 - **`nex verify` proves contracts (experimental).** It reads a file
