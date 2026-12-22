@@ -403,6 +403,15 @@ One branch per step, off `main`.
    bits, a power past a million bits (still an unknown overflow
    obligation, with a reason that says it does not fit), `can_add` and
    friends, and the measurement.
+
+   *Done in step 2:* the range evaluator's result of an operation in a
+   clause is the range of its exact values, bounds past 64 bits and all,
+   which comparisons, `when` and `%` keep whole; the constant check
+   computes a clause's arithmetic exactly; the query for a call's
+   precondition (smt.clj) asks that only a value used as an Integer fit;
+   `can_add`, `can_subtract` and `can_multiply` are followed, by the
+   prover and in that query; and in a clause, a power's obligation reads
+   "has at most 1000000 bits", a division's leaves out `MIN / -1`.
 3. **`Big_Integer`.** The class, its contracts, tests on both backends,
    `nex check` on it, docs/ref/math.md and the library reference.
 4. **`Big_Integer` in `nex verify`** (optional). Follow it as a Z3

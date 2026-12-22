@@ -633,8 +633,23 @@ function caller(t: String)
     print(parsed(t))
   end
 " path)))))
+      ;; In a contract `abs` is exact (docs/proposals/unbounded-contracts.md):
+      ;; it raises only where its value is used as an Integer.
       (testing "and `abs` of the least Integer is not overlooked"
         (is (= [:unknown] (map :result (verified "
+function within(x, limit: Integer): Boolean
+  require
+    close: x.abs.to_string /= \"\"
+  do
+    result := true
+  end
+
+function caller(n: Integer)
+  do
+    print(within(n, 5))
+  end
+" path))))
+        (is (= [:proved] (map :result (verified "
 function within(x, limit: Integer): Boolean
   require
     close: x.abs >= 0

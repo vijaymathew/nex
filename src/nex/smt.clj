@@ -13,6 +13,9 @@
    - Z3's integers have no limit, but each Nex `Integer` fits in 64 bits,
      and an operation whose result does not raises. So each operation's
      result must fit, as part of the condition to prove (its *safe* part).
+     In a contract, arithmetic does not overflow (nex.exact): an operation
+     whose parent takes its exact value need not fit, `MIN / -1` included;
+     one whose value is used as an Integer, as a feature's argument, must.
      `and`, `or`, `implies` and `when` run their other sides only when
      needed, and so the safe part asks only that what runs not raise.
    - `/` rounds toward zero in Nex, not in SMT-LIB, and `%` takes the sign
@@ -34,7 +37,34 @@
    Names are written as quoted symbols, `|count|`, so that no Nex name can
    clash with a word of SMT-LIB."
   (:require [clojure.string :as str]
+            [nex.exact :as exact]
             [nex.ranges :as ranges]))
+
+(def ^:private ^:dynamic *exact-operand*
+  "The node whose parent, being translated, takes its exact value."
+  nil)
+
+(defn- exact-value?
+  "Whether NODE, being translated, may give an Integer outside 64 bits: it
+   computes exactly, for a parent that takes its exact value."
+  [node]
+  (and (exact/marked? node) (identical? *exact-operand* node)))
+
+(defn- fits
+  "The safe part that NODE's value TERM fits in an Integer: none when NODE
+   may give one that does not (exact-value?)."
+  [node term]
+  (when-not (exact-value? node) (str "(int64 " term ")")))
+
+(declare translate)
+
+(defn- operand
+  "CHILD, an operand of PARENT, translated: an exact one when PARENT is
+   marked, as it then takes CHILD's exact value."
+  [ctx parent child]
+  (if (exact/marked? parent)
+    (binding [*exact-operand* child] (translate ctx child))
+    (translate ctx child)))
 
 (def ^:private MIN Long/MIN_VALUE)
 (def ^:private MAX Long/MAX_VALUE)
@@ -175,9 +205,9 @@
 (declare translate)
 
 (defn- translate-binary
-  [ctx {:keys [operator left right]}]
-  (let [l (translate ctx left)
-        r (translate ctx right)]
+  [ctx {:keys [operator left right] :as node}]
+  (let [l (operand ctx node left)
+        r (operand ctx node right)]
     (when (and l r)
       (let [ls (:sort l) rs (:sort r)
             lt (:term l) rt (:term r)]
@@ -216,7 +246,7 @@
           (cond
             (= :int ls rs)
             (let [term (str "(" operator " " lt " " rt ")")]
-              (t :int term (conj-all [(:safe l) (:safe r) (str "(int64 " term ")")])))
+              (t :int term (conj-all [(:safe l) (:safe r) (fits node term)])))
             (and (= "+" operator) (= :str ls rs))
             (t :str (str "(str.++ " lt " " rt ")") (conj-all [(:safe l) (:safe r)]))
             :else nil)
@@ -227,7 +257,7 @@
               (t :int term
                  (conj-all [(:safe l) (:safe r)
                             (str "(not (= " rt " 0))")
-                            (when (= "/" operator) (str "(int64 " term ")"))]))))
+                            (when (= "/" operator) (fits node term))]))))
           nil)))))
 
 (defn- translate-string-feature
@@ -256,16 +286,20 @@
 (defn- translate-value-feature
   "NODE, a call of a feature of the Integer, Boolean or Char V (translated)
    with ARGS (translated), or nil when it is not one followed."
-  [{:keys [method]} v args]
+  [{:keys [method] :as node} v args]
   (let [[a] (map :term args)
         vt (:term v)
         safe (conj-all (cons (:safe v) (map :safe args)))]
     (case [(:sort v) method (mapv :sort args)]
       [:int "to_string" []] (t :str (str "(nex-int-string " vt ")") safe)
       [:int "to_integer" []] (t :int vt safe)
-      [:int "abs" []] (t :int (str "(abs " vt ")") (conj-all [safe (str "(int64 (abs " vt "))")]))
+      [:int "abs" []] (t :int (str "(abs " vt ")") (conj-all [safe (fits node (str "(abs " vt ")"))]))
       [:int "min" [:int]] (t :int (str "(ite (> " vt " " a ") " a " " vt ")") safe)
       [:int "max" [:int]] (t :int (str "(ite (< " vt " " a ") " a " " vt ")") safe)
+      ;; whether the operation would not raise
+      [:int "can_add" [:int]] (t :bool (str "(int64 (+ " vt " " a "))") safe)
+      [:int "can_subtract" [:int]] (t :bool (str "(int64 (- " vt " " a "))") safe)
+      [:int "can_multiply" [:int]] (t :bool (str "(int64 (* " vt " " a "))") safe)
       [:bool "to_string" []] (t :str (str "(ite " vt " \"true\" \"false\")") safe)
       [:char "to_string" []] (t :str vt safe)
       [:char "to_integer" []] (t :int (str "(str.to_code " vt ")") safe)
@@ -303,25 +337,32 @@
           (when-let [sort (get (:sorts ctx) name)]
             (t sort (symbol-for name) nil))
           (when-let [target (and (= :call (:type node)) (:target node))]
-            (let [s (translate ctx (if (string? target) {:type :identifier :name target} target))
-                  args (map #(translate ctx %) (:args node))]
+            ;; abs, min and max in a contract take exact values
+            (let [exact-feature? (and (exact/marked? node) (contains? exact/integer-features (:method node)))
+                  part #(if exact-feature? (operand ctx node %) (translate ctx %))
+                  s (part (if (string? target) {:type :identifier :name target} target))
+                  args (mapv part (:args node))]
               (when (every? some? args)
                 (case (:sort s)
                   :str (translate-string-feature node s args)
                   (:int :bool :char) (translate-value-feature node s args)
                   nil))))))
-      :unary (let [e (translate ctx (:expr node))]
+      :unary (let [e (operand ctx node (:expr node))]
                (case (:operator node)
                  "not" (when (= :bool (:sort e))
                          (t :bool (str "(not " (:term e) ")") (:safe e)))
                  "-" (when (= :int (:sort e))
                        (let [term (str "(- " (:term e) ")")]
-                         (t :int term (conj-all [(:safe e) (str "(int64 " term ")")]))))
+                         (t :int term (conj-all [(:safe e) (fits node term)]))))
                  nil))
       :binary (translate-binary ctx node)
+      ;; a `when` passes its value on: its branches are exact when it is
       :when (let [c (translate ctx (:condition node))
-                  a (translate ctx (:consequent node))
-                  b (translate ctx (:alternative node))]
+                  branch #(if (exact-value? node)
+                            (binding [*exact-operand* %] (translate ctx %))
+                            (translate ctx %))
+                  a (branch (:consequent node))
+                  b (branch (:alternative node))]
               (when (and (= :bool (:sort c)) a b (= (:sort a) (:sort b)))
                 (t (:sort a) (str "(ite " (:term c) " " (:term a) " " (:term b) ")")
                    (conj-all [(:safe c)

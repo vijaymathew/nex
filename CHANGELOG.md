@@ -16,6 +16,16 @@
   precondition is no longer taken to fit: a `-n` there used to let it
   assume that `n` is not `Integer.MIN`. A value that must fit again, such
   as an argument, still has its obligation.
+- **A call's precondition is checked as exact arithmetic too.** `nex
+  verify` proves a call of `add(a, b)` with `require a + b <= Integer.MAX`
+  without asking that the caller's sum fit in an `Integer`, and reports it
+  failed, with values that break it, where it may not hold. The type
+  checker rejects a call that can never meet such a precondition, as
+  `add(Integer.MAX, 1)`, and no longer calls one unknown because its sum
+  passes `Integer.MAX`. `can_add`, `can_subtract` and `can_multiply` are
+  followed, so `require a.can_add(b)` proves the body's `a + b`. In a
+  contract, a power's obligation is that it has at most a million bits,
+  and a division's no longer mentions `MIN / -1`.
 
 ## 0.8.5 - 2026-12-21
 

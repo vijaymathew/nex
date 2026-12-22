@@ -18,7 +18,11 @@
    7. nex verify: arithmetic whose value stays in the contract has no
       overflow obligation, and gives no fact that it fits; a value used as
       an Integer still must fit. Marking keeps nodes by identity, which the
-      type checker's findings are looked up by."
+      type checker's findings are looked up by.
+   8. Step 2: the range evaluator's ranges past 64 bits, checked against
+      the exact values; the constant check; a call's precondition asked of
+      Z3; `can_add`, `can_subtract` and `can_multiply` followed; what the
+      report says of a power and a division in a contract."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [clojure.walk :as walk]
@@ -26,6 +30,8 @@
             [nex.eval :as e]
             [nex.exact :as exact]
             [nex.parser :as p]
+            [nex.ranges :as ranges]
+            [nex.static-contracts :as sc]
             [nex.types.runtime :as rt]
             [nex.verify :as v]
             [nex.z3 :as z3]))
@@ -242,9 +248,15 @@ invariant
   doubled: n * 2 > n or n <= 0
 end
 
+function biggest(): Integer
+  do
+    result := Integer.MAX
+  end
+
 print(add(1, 2))
 do
-  print(add(Integer.MAX, 1))
+  -- not with constants: the type checker would reject the call
+  print(add(biggest(), 1))
 rescue
   print(\"add: \" + exception.to_string)
 end
@@ -765,3 +777,286 @@ function id(x: Integer): Integer
     result := n + 1
   end")]
         (is (identical? plain (exact/mark-program plain)))))))
+
+;; ---------------------------------------------------------------------------
+;; 8. Step 2
+
+(defn- clause-of
+  "The (marked) condition of the precondition of a function written with
+   SOURCE as its one clause."
+  [source]
+  (-> (p/ast (str "function f(a, b, c: Integer): Boolean\n  require\n    p: " source
+                  "\n  do\n    result := true\n  end"))
+      :functions first :class-def :body first :members first :require first :condition))
+
+(defn- samples-in
+  "Values of the Integer range from LO to HI: its ends, the extremes in it,
+   and a few at random."
+  [^java.util.Random r lo hi]
+  (let [lo (biginteger lo) hi (biginteger hi)
+        width (.add (.subtract hi lo) BigInteger/ONE)]
+    (distinct
+     (concat [lo hi]
+             (filter #(and (<= lo %) (<= % hi)) (map biginteger extremes))
+             (repeatedly 4 #(.add lo (.mod (BigInteger. 70 r) width)))))))
+
+(defn- env-of [r]
+  (into {} (for [v ["a" "b" "c"]]
+             (let [x (nth extremes (.nextInt r (count extremes)))
+                   y (nth extremes (.nextInt r (count extremes)))]
+               [v [(min x y) (max x y)]]))))
+
+(deftest ranges-hold-every-exact-value
+  (let [r (java.util.Random. 7)
+        checked (atom 0)]
+    (dotimes [_ 1500]
+      (let [[source model] (gen-expr r 3)
+            bounds (env-of r)
+            env (into {} (for [[v [lo hi]] bounds] [v (ranges/int-range lo hi)]))
+            node (:left (clause-of (str source " = 0")))
+            {:keys [value raises?]} (ranges/evaluate env node)
+            states (for [a (apply samples-in r (bounds "a"))
+                         b (apply samples-in r (bounds "b"))
+                         c (apply samples-in r (bounds "c"))]
+                     {"a" a "b" b "c" c})]
+        (doseq [st (take 60 states)
+                :let [m (model st)]]
+          (swap! checked inc)
+          (cond
+            (= ::raises m) (is raises? (str source " raises for " st ", which the range must say"))
+            (= :none value) (is false (str source " gives " m " for " st ", but its range has none"))
+            (map? value) (is (and (<= (:lo value) m) (<= m (:hi value))
+                                  (not (contains? (:excluded value) m)))
+                             (str source " gives " m " for " st ", outside " (select-keys value [:lo :hi :excluded])))
+            :else nil))))
+    (is (< 50000 @checked))))
+
+(deftest ranges-answer-past-64-bits
+  (let [env {"a" (ranges/int-range (dec MAX) MAX)
+             "b" (ranges/int-range 5 6)
+             "c" (ranges/int-range -1 1)}
+        answer #(ranges/answer env (clause-of %))]
+    (testing "a sum past the Integer range is a value, which comparisons see"
+      (is (= :false (answer "a + b <= Integer.MAX")))
+      (is (= :true (answer "a + b > Integer.MAX")))
+      (is (= :true (answer "-(a + b) < Integer.MIN"))))
+    (testing "a `when` keeps both branches whole"
+      (is (= :unknown (answer "(when c > 0 then a + b else 0 end) > Integer.MAX")))
+      (is (= :true (answer "(when c > 0 then a + b else Integer.MAX + 1 end) > Integer.MAX"))))
+    (testing "a remainder is no larger than its dividend"
+      (is (= :true (answer "(a + b) % (a * b) >= 0")))
+      (is (= :false (answer "(a + b) % (a * b) > Integer.MAX + 6")))
+      ;; it is a + 1, past the Integer range: the range must reach it
+      (is (not= :false (answer "((a + b) * b) % (a + b + 1) > Integer.MAX"))))
+      (is (= :unknown (answer "(a + b) % (a + b + c) = 0")))
+    (testing "code still overflows: its sum raises"
+      (is (:raises? (ranges/evaluate env (dissoc (:left (clause-of "a + b = 0")) :exact)))))))
+
+(deftest constants-are-exact
+  (testing "the evaluator computes a clause's arithmetic exactly"
+    (let [ev #(sc/evaluate %2 (clause-of %1))]
+      (is (true? (ev "a + b > Integer.MAX" {"a" MAX "b" 1})))
+      (is (true? (ev "-a = Integer.MAX + 1" {"a" MIN})))
+      (is (true? (ev "a / b = Integer.MAX + 1 and a % b = 0" {"a" MIN "b" -1})))
+      (is (true? (ev "a * a - a * a + 1 = 1" {"a" MAX})))
+      (is (nil? (ev "a / b = 0" {"a" 1 "b" 0})) "a zero divisor still raises")
+      (is (false? (ev "(a = b) = c > 0" {"a" 1 "b" 2 "c" 3})) "Booleans are compared as before")))
+  (testing "a precondition false only past 64 bits rejects the call"
+    (is (thrown-with-msg? Exception #"can never meet its precondition `fits`"
+                          (run "function add(a, b: Integer): Integer
+  require
+    fits: a + b <= Integer.MAX
+  do
+    result := a + b
+  end
+
+print(add(Integer.MAX, 1))" {})))
+    (is (thrown-with-msg? Exception #"can never meet its precondition `small`"
+                          (run "function q(a, b: Integer): Integer
+  require
+    nonzero: b /= 0
+    small: a / b < 100
+  do
+    result := 1
+  end
+
+print(q(Integer.MIN, -1))" {}))))
+  (testing "one that holds is accepted"
+    (is (= ["9223372036854775806"]
+           (both "function add(a, b: Integer): Integer
+  require
+    fits: a + b <= Integer.MAX and Integer.MIN <= a + b
+  do
+    result := a + b
+  end
+
+print(add(Integer.MAX, -1))")))))
+
+(defn- report
+  "What `nex verify --all` prints for CODE."
+  [code]
+  (let [f (java.io.File/createTempFile "exact_report" ".nex")]
+    (try
+      (spit f code)
+      (with-out-str (v/verify-file (.getPath f) {:all? true :display-path "t.nex"}))
+      (finally (.delete f)))))
+
+(deftest nex-verify-step-2
+  (if-not @real-z3
+    (println "Z3 was not found: skipping a test that needs it")
+    (let [out (report "function grow(a, b: Integer): Integer
+  require
+    more: a + b > a
+  do
+    result := 1
+  end
+
+function add(a, b: Integer): Integer
+  require
+    fits: Integer.MIN <= a + b and a + b <= Integer.MAX
+  do
+    result := a + b
+  end
+
+function add2(a, b: Integer): Integer
+  require
+    fits: a.can_add(b)
+  do
+    result := a + b
+  ensure
+    sum: result = a + b
+  end
+
+function scaled(a, b: Integer): Integer
+  require
+    fits: a.can_multiply(b) and (a * b).can_subtract(1) and b.can_subtract(a)
+  do
+    result := a * b - 1
+    result := b - a
+  end
+
+function power(n, k: Integer): Boolean
+  require
+    k_small: k >= 0 and k < 100
+  do
+    result := true
+  ensure
+    grows: n ^ k >= 0 or true
+  end
+
+function halves(a, b: Integer): Integer
+  require
+    nonzero: b /= 0
+  do
+    result := 1
+  ensure
+    half: a / b = a / b
+  end
+
+function caller(x, y: Integer): Integer
+  do
+    if y > 0 and y < 10 then
+      result := grow(x, y)
+    end
+    if x.can_add(1) then
+      result := add2(x, 1)
+    end
+    if x < 10 then
+      result := add2(x, 9)
+    end
+    result := add(x, y)
+  end
+")
+          lines (str/split-lines out)
+          ;; the line that matches RE, with the one after it: a call's
+          ;; result is on the next line
+          line (fn [re] (some (fn [[l nxt]] (when (re-find re l) (str l "\n" nxt)))
+                              (partition 2 1 (concat lines [""]))))]
+      (testing "a precondition's sum need not fit where it is checked"
+        (is (re-find #"proved by Z3" (str (line #"grow\(x, y\)")))))
+      (testing "a call's can_add is known where an `if` checked it, and Z3 follows it"
+        (is (re-find #"t.nex: 4 calls with preconditions\n  proved   3\n  failed   1\n" out))
+        (is (not (re-find #"FAILED|unknown|depends" (str (line #"add2\(x, 1\)")))))
+        (is (re-find #"proved by Z3" (str (line #"add2\(x, 9\)")))))
+      (testing "a precondition false past 64 bits fails, for values Z3 finds"
+        (is (re-find #"FAILED" (str (line #"add\(x, y\)")))))
+      (testing "can_add, can_multiply and can_subtract prove the body"
+        (is (re-find #"add2, line \d+\n(    line [^\n]*\n {14}proved by Z3\n){2}" out))
+        (is (re-find #"scaled, line \d+\n(    line [^\n]*\n {14}proved by Z3\n){3}" out)))
+      (testing "a power in a contract fits when it has at most a million bits"
+        (is (line #"`n \^ k` has at most 1000000 bits"))
+        (is (not (line #"`n \^ k` fits in an Integer"))))
+      (testing "a division in a contract may be MIN / -1"
+        (is (line #"`a / b` divides by a number other than 0$"))
+        (is (not (line #"`a / b` divides .*MIN / -1")))))))
+
+(deftest a-precondition-value-used-as-an-integer-must-fit
+  (if-not @real-z3
+    (println "Z3 was not found: skipping a test that needs it")
+    (let [out (report "function shown(a, b: Integer): Integer
+  require
+    digits: (a + b).to_string.length > 0
+  do
+    result := 1
+  end
+
+function caller(x, y: Integer): Integer
+  do
+    if y > 0 and y < 10 then
+      result := shown(x, y)
+    end
+    if x < 10 and x > -10 and y < 10 and y > -10 then
+      result := shown(x, y)
+    end
+    if y > 0 and y < 10 then
+      result := chosen(x, y)
+    end
+  end
+
+function chosen(a, b: Integer): Integer
+  require
+    more: (when b > 0 then a + b else a + 1 end) > a
+  do
+    result := 1
+  end
+")]
+      (testing "a `when` passes its branches' exact values on"
+        (is (re-find #"line 17 .*\n *proved by Z3" out)))
+      (testing "`(x + y).to_string` raises for a sum past the Integer range"
+        (is (re-find #"t.nex: 3 calls with preconditions\n  proved   2\n  unknown  1\n" out))
+        (is (re-find #"line 14 .*\n *proved by Z3" out))))))
+
+(deftest each-can-feature-alone
+  (if-not @real-z3
+    (println "Z3 was not found: skipping a test that needs it")
+    (let [found (verify "function times(a, b: Integer): Integer
+  require
+    fits: a.can_multiply(b)
+  do
+    result := a * b
+  end
+
+function less(a, b: Integer): Integer
+  require
+    fits: a.can_subtract(b)
+  do
+    result := a - b
+  end
+
+function more(a, b: Integer): Integer
+  require
+    fits: a.can_add(b)
+  do
+    result := a + b
+  end
+
+function wrong(a, b: Integer): Integer
+  require
+    fits: a.can_add(b)
+  do
+    result := a * b
+  end
+")]
+      (doseq [r ["times" "less" "more"]]
+        (is (= [[:overflow :proved]] (get found r)) r))
+      (is (= [[:overflow :failed]] (get found "wrong")) "can_add says nothing of a product"))))

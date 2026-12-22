@@ -2424,6 +2424,10 @@
                             (value :int (str "(abs " t ")")))
         [:int "min" [:int]] (value :int (str "(ite (> " t " " a ") " a " " t ")"))
         [:int "max" [:int]] (value :int (str "(ite (< " t " " a ") " a " " t ")"))
+        ;; whether the operation would not raise
+        [:int "can_add" [:int]] (value :bool (str "(int64 (+ " t " " a "))"))
+        [:int "can_subtract" [:int]] (value :bool (str "(int64 (- " t " " a "))"))
+        [:int "can_multiply" [:int]] (value :bool (str "(int64 (* " t " " a "))"))
         [:bool "to_string" []] (value :str (str "(ite " t " \"true\" \"false\")"))
         [:char "to_string" []] (value :str t)
         [:char "to_integer" []] (value :int (str "(str.to_code " t ")"))
@@ -2782,7 +2786,8 @@
    its own, and for a result that does not fit: Z3 is not given powers, so
    but for two literals that one stays unknown, with the operation as the
    reason (a run can still confirm it), and the value is an Integer nothing
-   is known of."
+   is known of. An exact one (exact-value?) fits when it has at most
+   rt/exact-power-bits bits: the obligation says so (:limit?)."
   [ctx node l r guard mode]
   (let [a (literal-int (:term l)) b (literal-int (:term r))
         exact? (exact-value? node)
@@ -2794,7 +2799,7 @@
     (check! ctx mode guard (str "(>= " (:term r) " 0)") {:kind :power :node node})
     (cond
       (= ::overflows v)
-      (do (check! ctx mode guard "false" {:kind :overflow :node node})
+      (do (check! ctx mode guard "false" {:kind :overflow :node node :limit? exact?})
           (fresh! ctx :int {:opaque node}))
       ;; an exact one too long to write out: an Integer nothing is known of
       (and (some? v) (> (.bitLength (biginteger v)) 4096))
@@ -2802,7 +2807,8 @@
       (some? v)
       {:sort :int :term (smt/int-literal v)}
       :else
-      (do (check! ctx mode guard (:term (fresh! ctx :bool {:opaque node})) {:kind :overflow :node node})
+      (do (check! ctx mode guard (:term (fresh! ctx :bool {:opaque node}))
+                  {:kind :overflow :node node :limit? exact?})
           (fresh! ctx :int {:opaque node})))))
 
 (defn- binary
@@ -2921,7 +2927,7 @@
                       (conj-all [(str "(not (= " rt " 0))")
                                  (when (and (= "/" operator) (not (exact-value? node)))
                                    (str "(int64 " term ")"))])
-                      {:kind :division :node node})
+                      {:kind :division :node node :exact? (exact-value? node)})
               {:sort :int :term term})))
           "^"
           (cond
