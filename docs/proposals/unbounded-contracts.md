@@ -367,13 +367,42 @@ One branch per step, off `main`.
    Contracts), the Definition of Nex (where it gives the meaning of a
    contract and of `Integer` arithmetic), the book's chapters on contracts,
    and CHANGELOG.md.
+   *Cost, measured in step 1.* Each program calls a two-argument routine
+   2,000,000 times compiled (100,000 interpreted), its clauses checked;
+   medians of five runs, `main` against the branch:
+
+   | Clauses | Compiled | Interpreted |
+   |---|---|---|
+   | no arithmetic (`a >= 0 and b >= 0`) | 18.2 ms, 18.0 ms | 10.95 s, 10.93 s |
+   | `ensure result = a + b` | 18.1 ms, 19.5 ms | 11.67 s, 11.31 s |
+   | `require a + b <= Integer.MAX and a + b >= 0`, `ensure result = a + b and result - b = a` | 18.4 ms, 22.7 ms | 12.50 s, 12.53 s |
+
+   The first compiled version, through the general runtime call, took
+   1,083 ms and 4,253 ms for the last two: it boxed both operands and found
+   the operator by its name. The compiler now calls primitive helpers for
+   an exact `+`, `-` and `*` of two Integers, for a comparison of Integers
+   (a sign compared with 0) and for narrowing (emit-exact-intrinsic!).
+
 2. **`nex verify`, the range evaluator and the constant check.** Drop the
    overflow obligations and assumptions in clauses; add the narrowing
    obligations; follow `can_add`, `can_subtract` and `can_multiply`.
    Measure over `examples/` and `lib/` before and after, and expect only
-   overflow obligations in clauses to change. Until this step, `nex verify`
-   still reports those obligations: a run then does not break them, so they
-   stay unknown, never failed. Update docs/cmd/verify.md.
+   overflow obligations in clauses to change. Update docs/cmd/verify.md.
+
+   *Done in step 1 instead:* the prover's part, and enough of the range
+   evaluator's. Leaving them could not wait. A precondition's `-n` let the
+   prover assume `n` is not `Integer.MIN`, so a body's `n.abs` was proved
+   while the exact precondition let `Integer.MIN` through: `nex verify`
+   proved what fails. And the range evaluator read a clause that overflows
+   as one that raises, so the type checker rejected a call that works. In
+   step 1, an operation whose parent takes its exact value has no overflow
+   obligation and gives no fact; one used as an `Integer` (an argument, a
+   target, an `old` read as one) keeps its obligation; and the range
+   evaluator gives an operation in a clause that may overflow an unknown
+   value instead of a raise. Left for step 2: ranges of values past 64
+   bits, a power past a million bits (still an unknown overflow
+   obligation, with a reason that says it does not fit), `can_add` and
+   friends, and the measurement.
 3. **`Big_Integer`.** The class, its contracts, tests on both backends,
    `nex check` on it, docs/ref/math.md and the library reference.
 4. **`Big_Integer` in `nex verify`** (optional). Follow it as a Z3

@@ -385,14 +385,17 @@ function share(a, b: Integer): Integer
 
 (deftest z3-values-are-run
   (with-z3 [path]
-    (testing "a postcondition that overflows fails, with the call that shows it"
+    ;; Arithmetic in a postcondition does not overflow
+    ;; (docs/proposals/unbounded-contracts.md): `(result + 1) * b` there is
+    ;; no obligation, and the routine is proved.
+    (testing "a postcondition's arithmetic does not overflow"
       (let [{:keys [routines report]}
-            (verified (format quotient "not_negative: r >= 0" "exact: a < (result + 1) * b") path)
-            failed (filter #(= :failed (:result %)) (:obligations (first routines)))]
-        (is (= [:overflow] (mapv :kind failed)))
-        (is (re-find #"FAILED  `\(result \+ 1\) \* b` fits in an Integer\n\s+quotient\(\d+, \d+\) breaks it"
-                     report))
-        (is (str/includes? report "  failed   1"))))
+            (verified (format quotient "not_negative: r >= 0" "exact: a < (result + 1) * b") path)]
+        (is (every? #(= :proved (:result %)) (:obligations (first routines))))
+        (is (not-any? #(= :overflow (:kind %))
+                      (filter #(re-find #"result \+ 1" (str (:text %) (:source %)))
+                              (:obligations (first routines)))))
+        (is (str/includes? report "  proved   9"))))
     (testing "values a run does not break are a sign the invariant says too little"
       (let [{:keys [routines report]} (verified (format quotient "" "rest: a - result * b >= 0") path)]
         (is (= [[:ensure :unknown]]

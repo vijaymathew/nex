@@ -18,6 +18,7 @@
             [nex.clashes :as clashes]
             [nex.redeclare :as redeclare]
             [nex.contracts :as contracts]
+            [nex.exact :as exact]
             [nex.extend :as extend]
             [nex.intern :as intern])
   (:import [clj_antlr ParseError]
@@ -29,6 +30,7 @@
 
 (declare nex-format-value)
 (declare eval-node)
+(declare binary-on-values eval-exact-binary eval-exact-feature eval-call-with-target)
 (declare object-equals-override)
 (declare runtime-resolve-call-user-method)
 (declare lookup-method-with-inheritance)
@@ -1865,6 +1867,34 @@
             (throw t#)))
      (do ~@body)))
 
+;; ---------------------------------------------------------------------------
+;; Exact arithmetic in contracts (nex.exact)
+;;
+;; A marked node evaluates the operands it is aware of with eval-operand,
+;; which lets them give an Integer too large for a Long (a BigInteger). Any
+;; other evaluation of a marked node narrows its value (rt/exact-narrow):
+;; that is where the value is used as an Integer.
+
+(def ^:private ^:dynamic *exact-operand*
+  "The node an aware parent is evaluating with eval-operand, which may give
+   an exact value; nil elsewhere."
+  nil)
+
+(defn- eval-operand
+  "NODE's value, which may be an Integer too large for a Long when NODE is a
+   marked node: its parent is aware of exact values (nex.exact)."
+  [ctx node]
+  (binding [*exact-operand* node]
+    (eval-node ctx node)))
+
+(defn- exact-result
+  "V, the exact value of the marked NODE: as it is when BIG-OK?, NODE's
+   parent being aware of exact values, else narrowed to an Integer."
+  [ctx node big-ok? v]
+  (if big-ok?
+    v
+    (noting-failure ctx :operation node nil (rt/exact-narrow v))))
+
 (defmulti eval-node
   "Evaluate an AST node in the given context."
   (fn [ctx node]
@@ -2601,7 +2631,9 @@
       (into {}
             (map (fn [e]
                    [e (try
-                        (freeze-old-value (eval-node entry-ctx e))
+                        ;; Exactly, for a postcondition to narrow if it
+                        ;; must (eval-node :old).
+                        (freeze-old-value (eval-operand entry-ctx e))
                         (catch Throwable t
                           (->OldFailure t)))]))
             exprs))))
@@ -3160,6 +3192,10 @@
   ;; :dbg/line for line breakpoints.
   (maybe-debug-pause ctx expr)
   (noting-failure ctx :call expr nil
+  (if (and (exact/marked? expr) (contains? exact/integer-features method)
+           (exact/needs-exact? (identical? *exact-operand* expr)
+                               (cons (when (map? target) target) args)))
+    (eval-exact-feature ctx expr)
   (if (and (map? target) (= :create (:type target)) (nil? method))
     (if (nil? (:constructor target))
       (throw (ex-info (str "Invalid create syntax for " (:class-name target)
@@ -3171,7 +3207,7 @@
     (let [arg-values (mapv #(eval-node ctx %) args)]
       (if target
         (eval-call-with-target ctx expr arg-values)
-        (eval-call-without-target ctx method args has-parens arg-values))))))
+        (eval-call-without-target ctx method args has-parens arg-values)))))))
 
 (defmethod eval-node :this
   [ctx _]
@@ -3440,10 +3476,12 @@
       (last (map #(eval-node new-ctx %) body)))))
 
 (defmethod eval-node :when
-  [ctx {:keys [condition consequent alternative]}]
-  (if (eval-node ctx condition)
-    (eval-node ctx consequent)
-    (eval-node ctx alternative)))
+  [ctx {:keys [condition consequent alternative] :as node}]
+  ;; A `when` passes on its branch's value: exact only where it may be.
+  (let [branch (if (eval-node ctx condition) consequent alternative)]
+    (if (and (exact/marked? node) (identical? *exact-operand* node))
+      (eval-operand ctx branch)
+      (eval-node ctx branch))))
 
 (defmethod eval-node :interval
   [ctx {:keys [low high]}]
@@ -3707,9 +3745,16 @@
     (= operator "implies")
     (if (eval-node ctx left) (eval-node ctx right) true)
 
+    (exact/marked? node)
+    (eval-exact-binary ctx node)
+
     :else
-    (let [left-val (eval-node ctx left)
-          right-val (eval-node ctx right)]
+    (binary-on-values ctx node (eval-node ctx left) (eval-node ctx right))))
+
+(defn- binary-on-values
+  "NODE, a binary operation other than `and`, `or` and `implies`, on the
+   values its operands gave."
+  [ctx {:keys [operator] :as node} left-val right-val]
       (cond
         (and (= operator "+")
              (or (rt/nex-string? left-val) (rt/nex-string? right-val)))
@@ -3747,13 +3792,83 @@
                           :method feature
                           :args [{:type :literal :value right-val}]})
           (noting-failure ctx :operation node nil
-            (apply-binary-op operator left-val right-val)))))))
+            (apply-binary-op operator left-val right-val)))))
+
+(defn- exact-plain-integer?
+  "Whether V is a Long or an exact BigInteger: unary minus keeps an
+   Integer16's or Integer32's type, so it is exact only on these (and on a
+   Byte, which cannot overflow)."
+  [v]
+  (or (instance? Long v) (rt/exact-big? v) (instance? Short v)))
+
+(defn- eval-exact-binary
+  [ctx {:keys [operator left right] :as node}]
+  (let [big-ok? (identical? *exact-operand* node)]
+    (if-not (exact/needs-exact? big-ok? [left right])
+      (binary-on-values ctx node (eval-node ctx left) (eval-node ctx right))
+  (let [left-val (eval-operand ctx left)
+        right-val (eval-operand ctx right)]
+    (cond
+      (and (exact/arithmetic? operator) (rt/exact-integer? left-val) (rt/exact-integer? right-val))
+      (exact-result ctx node big-ok?
+                    (noting-failure ctx :operation node nil
+                      (rt/exact-arithmetic operator left-val right-val)))
+
+      ;; A comparison, or Real arithmetic: a BigInteger is the number it is,
+      ;; and becomes the double nearest it beside a Real.
+      (and (rt/nex-numeric? left-val) (rt/nex-numeric? right-val))
+      (binary-on-values ctx node left-val right-val)
+
+      ;; Anything else uses each value as an Integer.
+      :else
+      (binary-on-values ctx node
+                        (exact-result ctx left false left-val)
+                        (exact-result ctx right false right-val)))))))
+
+(defn- eval-exact-feature
+  "A marked call of `abs`, `min` or `max` (nex.exact/integer-features): on an
+   Integer, exact; on anything else, the call it is."
+  [ctx {:keys [target method args] :as node}]
+  (let [big-ok? (identical? *exact-operand* node)
+        named? (string? target)
+        ;; A name may be a class's (a static call) or a Java class's.
+        plain-name? (and named?
+                         (not (:with-java? ctx))
+                         (nil? (lookup-class-if-exists ctx target)))
+        target-val (cond
+                     (not named?) (eval-operand ctx target)
+                     plain-name? (eval-node ctx {:type :identifier :name target})
+                     :else ::other)]
+    ;; Not a Byte's: its abs is a Byte.
+    (if (and (not= ::other target-val) (or (instance? Long target-val) (rt/exact-big? target-val)))
+      (let [arg-vals (mapv #(eval-operand ctx %) args)]
+        (if (every? rt/exact-integer? arg-vals)
+          (exact-result ctx node big-ok?
+                        (case method
+                          "abs" (rt/exact-abs target-val)
+                          "min" (rt/exact-min target-val (first arg-vals))
+                          "max" (rt/exact-max target-val (first arg-vals))))
+          (eval-call-with-target ctx (assoc node :target {:type :literal :value (rt/exact-narrow target-val)})
+                                 (mapv rt/exact-narrow arg-vals))))
+      (if (or (= ::other target-val) named?)
+        ;; Reading a name again changes nothing.
+        (eval-node ctx (dissoc node :exact))
+        (eval-call-with-target ctx (assoc node :target {:type :literal :value (rt/exact-narrow target-val)})
+                               (mapv #(eval-node ctx %) args))))))
 
 (defmethod eval-node :unary
   [ctx {:keys [operator expr] :as node}]
-  (let [val (eval-node ctx expr)]
-    (noting-failure ctx :operation node nil
-      (apply-unary-op operator val))))
+  (if (and (exact/marked? node) (= "-" operator)
+           (exact/needs-exact? (identical? *exact-operand* node) [expr]))
+    (let [big-ok? (identical? *exact-operand* node)
+          val (eval-operand ctx expr)]
+      (if (exact-plain-integer? val)
+        (exact-result ctx node big-ok? (rt/exact-negate val))
+        (noting-failure ctx :operation node nil
+          (apply-unary-op operator (rt/exact-narrow val)))))
+    (let [val (eval-node ctx expr)]
+      (noting-failure ctx :operation node nil
+        (apply-unary-op operator val)))))
 
 (defmethod eval-node :integer
   [_ctx {:keys [value] :as node}]
@@ -4283,12 +4398,14 @@
 ;; `old e` is the value E had on entry, recorded by record-old-values, or
 ;; the exception evaluating it raised then.
 (defmethod eval-node :old
-  [ctx {:keys [expr]}]
+  [ctx {:keys [expr] :as node}]
   (let [v (get (:old-values ctx) expr ::missing)]
     (cond
       (= ::missing v) (throw (ex-info "'old' can only be used in postconditions"
                                       {:expr expr}))
       (instance? OldFailure v) (throw (:exception v))
+      ;; recorded exactly (record-old-values)
+      (exact/marked? node) (exact-result ctx node (identical? *exact-operand* node) v)
       :else v)))
 
 (defmethod eval-node :with

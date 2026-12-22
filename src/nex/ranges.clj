@@ -263,12 +263,21 @@
             (:method node))
     nil))
 
+(def ^:private ^:dynamic *in-contract*
+  "True while evaluate follows an operation in a contract clause, which
+   computes without overflow (nex.exact)."
+  false)
+
 (defn- exact-range
   "The result of an Integer operation whose results, computed without
-   overflow, lie from LO to HI. Results outside the Integer range raise."
+   overflow, lie from LO to HI. Results outside the Integer range raise,
+   except in a contract, where they are values: nothing is known of the
+   result then, as the ranges here are of Integers."
   [lo hi raises?]
   (let [overflows? (or (< lo MIN) (> hi MAX))]
-    (result (or (int-range lo hi) :none) (or raises? overflows?))))
+    (if (and overflows? *in-contract*)
+      unknown
+      (result (or (int-range lo hi) :none) (or raises? overflows?)))))
 
 (defn- divisor-parts
   "The negative and the positive part of divisor range D, without 0, each
@@ -553,7 +562,11 @@
   (cond
     (map? node)
     (let [n (into {} (remove (fn [[k _]] (or (= "dbg" (namespace k))
-                                              (#{:value-str :text :has-parens} k))))
+                                              ;; :exact marks a contract's
+                                              ;; arithmetic (nex.exact): the
+                                              ;; same condition in a body is
+                                              ;; the same fact
+                                              (#{:value-str :text :has-parens :exact} k))))
                   node)
           n (update-vals n condition-key*)
           ;; a call's target, a name either way
@@ -614,7 +627,8 @@
                (cond
                  (= :none v) r
                  (and (= "-" (:operator node)) (= :int (:kind v)))
-                 (exact-range (- (bigint (:hi v))) (- (bigint (:lo v))) (:raises? r))
+                 (binding [*in-contract* (true? (:exact node))]
+                   (exact-range (- (bigint (:hi v))) (- (bigint (:lo v))) (:raises? r)))
                  (and (= "-" (:operator node)) (= :real (:kind v)))
                  (result (real-range (some-> (:hi v) -) (some-> (:lo v) -) (:nan? v)) (:raises? r))
                  (= "not" (:operator node))
@@ -639,7 +653,8 @@
                         (result (boolean-values vs) raises?)
                         (result any-boolean true))
                       (and (#{"+" "-" "*" "/" "%"} op) (= :int (:kind lv) (:kind rv)))
-                      (let [a (arithmetic op lv rv)]
+                      (let [a (binding [*in-contract* (true? (:exact node))]
+                                (arithmetic op lv rv))]
                         (update a :raises? #(or % raises?)))
                       (and (#{"+" "-" "*" "/"} op) (= :real (:kind lv) (:kind rv)))
                       (result (real-arithmetic op lv rv) raises?)

@@ -1140,6 +1140,172 @@
       ;; JS %.
       "%" (if ints? (nex-int-mod left right) (nex-real-rem (->nex-real left) (->nex-real right))))))
 
+;; ---------------------------------------------------------------------------
+;; Exact Integer arithmetic, for contracts (docs/proposals/unbounded-contracts.md)
+;;
+;; In a contract clause, `+ - * / % ^`, unary minus, `abs`, `min` and `max`
+;; on Integers never overflow. A value is a Long while it fits in one and a
+;; java.math.BigInteger only once it does not, so most clauses never make a
+;; BigInteger. Wherever a value leaves the arithmetic (an argument, a feature's
+;; target), exact-narrow makes it an Integer again, or raises. Both backends
+;; use these: the interpreter directly, compiled code through its helpers.
+
+(defn exact-integer?
+  "Whether V is an Integer for exact arithmetic: a Long, a BigInteger that
+   came from it, or a Byte, Integer16 or Integer32, whose arithmetic gives an
+   Integer."
+  [v]
+  (or (integer? v) (nex-int16? v) (nex-int32? v)))
+
+(defn- exact-value
+  "V, an exact-integer?, as a Long or a BigInteger."
+  [v]
+  (cond
+    (instance? Long v) v
+    (instance? BigInteger v) v
+    (instance? clojure.lang.BigInt v) (.toBigInteger ^clojure.lang.BigInt v)
+    :else (long (sized->long v))))
+
+(defn- big ^BigInteger [v]
+  (if (instance? BigInteger v) v (BigInteger/valueOf (long v))))
+
+(defn- normal
+  "R as a Long when it fits in one."
+  [^BigInteger r]
+  (if (< (.bitLength r) 64) (.longValue r) r))
+
+(def exact-power-bits
+  "The most bits `^` in a contract computes; past it, Arithmetic_Overflow."
+  1000000)
+
+(defn- log2-abs
+  "log2 of |B|, B not zero."
+  ^double [^BigInteger b]
+  (let [n (.bitLength b)]
+    (if (< n 1000)
+      (/ (Math/log (Math/abs (.doubleValue b))) (Math/log 2.0))
+      (let [shift (- n 64)]
+        (+ shift (/ (Math/log (Math/abs (.doubleValue (.shiftRight b shift)))) (Math/log 2.0)))))))
+
+(defn- too-large-power [a b]
+  (throw (ex-info (str "Integer power too large: " a " ^ " b " has more than "
+                       exact-power-bits " bits")
+                  {:base a :exponent b :builtin-kind "Arithmetic_Overflow"})))
+
+(defn- exact-pow [a b]
+  (when (neg? (compare (big b) BigInteger/ZERO))
+    (throw (ex-info "Integral exponentiation requires a non-negative exponent"
+                    {:base a :exponent b})))
+  (let [base (big a)]
+    (cond
+      (zero? (.signum (big b))) 1
+      (or (zero? (.signum base)) (= BigInteger/ONE base)) (normal base)
+      (= (.negate BigInteger/ONE) base) (if (.testBit (big b) 0) -1 1)
+      ;; |base| ^ b has about b * log2 |base| + 1 bits: computed only when
+      ;; that is not clearly past the limit, and then counted exactly
+      (or (> (.bitLength (big b)) 31)
+          (> (+ 1.0 (* (.doubleValue (big b)) (log2-abs base))) (+ exact-power-bits 2)))
+      (too-large-power a b)
+      :else (let [r (.pow base (int (long b)))]
+              (if (> (.bitLength (.abs r)) exact-power-bits)
+                (too-large-power a b)
+                (normal r))))))
+
+(defn exact-arithmetic
+  "OP (\"+\" \"-\" \"*\" \"/\" \"%\" \"^\") on A and B, two exact-integer?s, with
+   no overflow: a Long, or a BigInteger when the result does not fit in one.
+   `/` and `%` truncate and raise on a zero divisor, as Integer's do."
+  [op a b]
+  (let [a (exact-value a)
+        b (exact-value b)]
+    (if (and (instance? Long a) (instance? Long b))
+      (let [x (long a) y (long b)]
+        (case op
+          "+" (try (Math/addExact x y) (catch ArithmeticException _ (normal (.add (big a) (big b)))))
+          "-" (try (Math/subtractExact x y) (catch ArithmeticException _ (normal (.subtract (big a) (big b)))))
+          "*" (try (Math/multiplyExact x y) (catch ArithmeticException _ (normal (.multiply (big a) (big b)))))
+          "/" (cond
+                (zero? y) (nex-int-div x y)
+                (and (== x Long/MIN_VALUE) (== y -1)) (normal (.negate (big a)))
+                :else (quot x y))
+          "%" (if (zero? y) (nex-int-mod x y) (rem x y))
+          "^" (exact-pow a b)))
+      (let [x (big a) y (big b)]
+        (case op
+          "+" (normal (.add x y))
+          "-" (normal (.subtract x y))
+          "*" (normal (.multiply x y))
+          "/" (if (zero? (.signum y)) (nex-int-div 1 0) (normal (.divide x y)))
+          "%" (if (zero? (.signum y)) (nex-int-mod 1 0) (normal (.remainder x y)))
+          "^" (exact-pow a b))))))
+
+(defn exact-negate
+  "-V for an Integer V, with no overflow."
+  [v]
+  (let [v (exact-value v)]
+    (if (instance? Long v)
+      (try (Math/negateExact (long v)) (catch ArithmeticException _ (normal (.negate (big v)))))
+      (normal (.negate (big v))))))
+
+(defn exact-abs [v]
+  (if (neg? (.signum (big (exact-value v)))) (exact-negate v) (exact-value v)))
+
+(defn exact-min [a b]
+  (let [a (exact-value a) b (exact-value b)]
+    (if (pos? (compare (big a) (big b))) b a)))
+
+(defn exact-max [a b]
+  (let [a (exact-value a) b (exact-value b)]
+    (if (neg? (compare (big a) (big b))) b a)))
+
+(defn exact-sign
+  "-1, 0 or 1 as the exact-integer? A is less than, equal to or greater than
+   the exact-integer? B."
+  ^long [a b]
+  (let [a (exact-value a)
+        b (exact-value b)]
+    (if (and (instance? Long a) (instance? Long b))
+      (Long/compare (.longValue ^Long a) (.longValue ^Long b))
+      (.compareTo (big a) (big b)))))
+
+(defn exact-compare
+  "Comparison OP (\"<\" \"<=\" \">\" \">=\" \"=\" \"/=\") on the numbers A and B:
+   two exact-integer?s exactly; with a Real, as the Reals nearest them.
+   Compiled contracts call it for every comparison with an exact operand, so
+   it tells the operators apart by their characters: a `case` on the six
+   strings took over ten times as long."
+  [^String op a b]
+  (let [one? (== 1 (.length op))
+        ch (.charAt op 0)]
+    (if (and (exact-integer? a) (exact-integer? b))
+      (let [c (exact-sign a b)]
+        (if one?
+          (case ch \< (< c 0) \> (> c 0) \= (== c 0))
+          (case ch \< (<= c 0) \> (>= c 0) \/ (not (== c 0)))))
+      (let [x (double (->nex-real (sized->long a)))
+            y (double (->nex-real (sized->long b)))]
+        (if one?
+          (case ch \< (< x y) \> (> x y) \= (== x y))
+          (case ch \< (<= x y) \> (>= x y) \/ (not (== x y))))))))
+
+(defn exact-narrow
+  "V where an Integer is needed: a BigInteger that does not fit in one raises
+   Arithmetic_Overflow, as the operation that made it would have outside a
+   contract. Any other value is returned as it is."
+  [v]
+  (if (instance? BigInteger v)
+    (if (< (.bitLength ^BigInteger v) 64)
+      (.longValue ^BigInteger v)
+      (throw (ex-info (str "Integer overflow: " v " does not fit in an Integer")
+                      {:value v :builtin-kind "Arithmetic_Overflow"})))
+    v))
+
+(defn exact-big?
+  "Whether V is a value only exact arithmetic makes: an Integer too large for
+   a Long."
+  [v]
+  (instance? BigInteger v))
+
 (defn nex-console-print [msg] (print msg))
 (defn nex-console-println [msg] (println msg))
 (defn nex-console-error [msg] (binding [*out* *err*] (println msg)))

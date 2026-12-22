@@ -2578,6 +2578,66 @@
   [a b]
   (long (rt/nex-int-pow (long a) (long b))))
 
+;; Exact arithmetic in contracts (nex.exact, nex.lower/lower-exact): the
+;; values are boxed, a Long or, once one does not fit, a BigInteger.
+
+(defn exact-arith
+  "Arithmetic OP on A and B, exactly on two Integers; with a Real, Real
+   arithmetic on the Real nearest each."
+  [op a b]
+  (if (and (rt/exact-integer? a) (rt/exact-integer? b))
+    (rt/exact-arithmetic op a b)
+    (rt/nex-arithmetic op a b)))
+
+(defn exact-neg [v] (rt/exact-negate v))
+(defn exact-abs [v] (rt/exact-abs v))
+(defn exact-min [a b] (rt/exact-min a b))
+(defn exact-max [a b] (rt/exact-max a b))
+(defn exact-narrow [v] (rt/exact-narrow v))
+
+;; The same on unboxed longs, which compiled code calls through their
+;; primitive interfaces (see nex.compiler.jvm.emit/emit-exact-intrinsic!):
+;; a sum that fits stays a long until it is boxed for its parent, and none
+;; goes through the operator's name.
+
+(defn exact-add-ll [^long a ^long b]
+  (try (Math/addExact a b)
+       (catch ArithmeticException _ (rt/exact-arithmetic "+" a b))))
+
+(defn exact-sub-ll [^long a ^long b]
+  (try (Math/subtractExact a b)
+       (catch ArithmeticException _ (rt/exact-arithmetic "-" a b))))
+
+(defn exact-mul-ll [^long a ^long b]
+  (try (Math/multiplyExact a b)
+       (catch ArithmeticException _ (rt/exact-arithmetic "*" a b))))
+
+(defn exact-sign-oo
+  "rt/exact-sign, for compiled code (IFn$OOL)."
+  ^long [a b]
+  (rt/exact-sign a b))
+
+(defn exact-sign-ol
+  "rt/exact-sign of A and the primitive long B (IFn$OLL)."
+  ^long [a ^long b]
+  (if (instance? Long a) (Long/compare (.longValue ^Long a) b) (rt/exact-sign a b)))
+
+(defn exact-sign-lo
+  "rt/exact-sign of the primitive long A and B (IFn$LOL)."
+  ^long [^long a b]
+  (if (instance? Long b) (Long/compare a (.longValue ^Long b)) (rt/exact-sign a b)))
+
+(defn exact-narrow-long
+  "exact-narrow, for an Integer that is a primitive long."
+  ^long [v]
+  (if (instance? Long v) (.longValue ^Long v) (long (rt/exact-narrow v))))
+
+(defn exact-compare
+  "Comparison OP on the numbers A and B, as they are: two Integers exactly,
+   with a Real as the Reals nearest them."
+  [op a b]
+  (boolean (rt/exact-compare op a b)))
+
 (defn sized->integer
   "Unwrap a Nex Byte, Integer16 or Integer32 to the long arithmetic works on."
   [x]
@@ -3862,6 +3922,14 @@
 
    "op:pow-double"
    (fn [_state args] (Math/pow (double (first args)) (double (second args))))
+
+   "exact:arith" (fn [_state [op a b]] (exact-arith op a b))
+   "exact:neg" (fn [_state [v]] (exact-neg v))
+   "exact:abs" (fn [_state [v]] (exact-abs v))
+   "exact:min" (fn [_state [a b]] (exact-min a b))
+   "exact:max" (fn [_state [a b]] (exact-max a b))
+   "exact:narrow" (fn [_state [v]] (exact-narrow v))
+   "exact:compare" (fn [_state [op a b]] (exact-compare op a b))
 
    "op:sized->integer"
    (fn [_state args] (sized->integer (first args)))

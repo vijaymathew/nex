@@ -69,17 +69,21 @@ let power: Integer := 2 ^ 8     -- 256
 ```
 
 `Integer` arithmetic raises `Arithmetic_Overflow` when the result does not fit in 64
-bits. `Integer.MIN` and `Integer.MAX` name the limits, and `can_add`, `can_subtract` and
-`can_multiply` test for overflow without overflowing, which is what a precondition needs:
+bits. `Integer.MIN` and `Integer.MAX` name the limits. In a contract, arithmetic does
+not overflow (see [Arithmetic in contracts](#arithmetic-in-contracts)), so a
+precondition can say what a body needs as it reads:
 
 ```nex
 function safe_add(a, b: Integer): Integer
   require
-    no_overflow: a.can_add(b)       -- not `a + b <= Integer.MAX`, which overflows
+    no_overflow: Integer.MIN <= a + b and a + b <= Integer.MAX
   do
     result := a + b
   end
 ```
+
+`can_add`, `can_subtract` and `can_multiply` test for overflow without overflowing,
+in a contract or anywhere else: `a.can_add(b)` says the same as the precondition above.
 
 `Real` has the usual math as methods, and `Real.PI` and `Real.E`:
 
@@ -1355,6 +1359,62 @@ assert                             -- several at once, like require
 
 A failed `assert` raises the same contract violation as a failed `require` or
 `ensure`. Assertions always run; there is no mode that strips them.
+
+### Arithmetic in contracts
+
+In a `require`, `ensure`, `invariant`, `variant` or `assert`, `Integer`
+arithmetic does not overflow: `+`, `-`, `*`, `/`, `%`, `^`, unary minus,
+`abs`, `min`, `max` and the comparisons work on the exact numbers. A contract
+says what is true, and `a + b <= Integer.MAX` is true or false; it never
+raises:
+
+```nex
+function average(a, b: Integer): Integer
+  require
+    fits: Integer.MIN <= a + b and a + b <= Integer.MAX
+  do
+    result := (a + b) / 2
+  ensure
+    halved: result * 2 = a + b or result * 2 + 1 = a + b or result * 2 - 1 = a + b
+  end
+```
+
+The body's `a + b` is code, and still raises when it overflows; the
+precondition is what rules that out. So does the body of a `fn` written in a
+contract, wherever it is called:
+
+```nex
+function add_to_all(xs: Array[Integer], k: Integer)
+  require
+    room: xs.all(fn (x: Integer): Boolean do result := x + k <= Integer.MAX end)
+    k_not_negative: k >= 0
+  do
+    across 0 |..| xs.length - 1 as i do
+      xs.set(i, xs.get(i) + k)
+    end
+  end
+```
+
+A value too large for an `Integer` may go on into more arithmetic, a
+comparison, a branch of `when` or `old`. Anywhere else, where it is used as an
+`Integer`, it must fit in one again, or `Arithmetic_Overflow` is raised there:
+an argument (`is_even(n + 1)`), a feature's target (`(n + 1).to_string`), an
+element of a literal, a bound of `|..|`, or a variable assigned in a `fn`.
+
+- `/` and `%` still raise on a zero divisor, and `Integer.MIN / -1` is
+  `Integer.MAX + 1`.
+- `^` is exact too: `2 ^ 64 = Integer.MAX + Integer.MAX + 2` holds. A negative
+  exponent still raises, and so does a result of more than a million bits,
+  which no computer could hold for long.
+- Beside a `Real`, an exact value is the `Real` nearest it.
+- `Byte`, `Integer16` and `Integer32` arithmetic gives an `Integer` anyway,
+  so it is exact too; unary minus on an `Integer16` or `Integer32` keeps its
+  type, and raises as before.
+- A refinement type's predicate (`where n: ...`) is part of the type, not a
+  contract: its arithmetic overflows as code does.
+
+A contract that never overflowed gives the same answers as before, and costs
+nothing more: a clause computes exactly only where a value could be too large.
 
 ### Recursion variants
 

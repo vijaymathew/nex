@@ -101,7 +101,9 @@ Arithmetic is *checked*: `+`, `-`, `*`, unary `-`, and `^` raise on overflow, an
 `Integer.MIN` and `Integer.MAX` name the limits (`Integer64.MIN` and `Integer64.MAX`
 too). To test whether an operation would overflow before doing it, use `can_add`,
 `can_subtract` and `can_multiply`. `a.can_add(b)` is true exactly when `a + b` does not
-raise, and the test cannot overflow itself. The usual place for them is a precondition:
+raise, and the test cannot overflow itself. A contract may also say it directly,
+`Integer.MIN <= a + b and a + b <= Integer.MAX`, since arithmetic in a contract does not
+overflow (see the language guide). The usual place for them is a precondition:
 
 ```nex
 function safe_add(a, b: Integer): Integer

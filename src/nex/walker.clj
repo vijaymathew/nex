@@ -2,6 +2,7 @@
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
             [nex.ast-walk :as aw]
+            [nex.exact :as exact]
             [nex.field-shadowing :as field-shadowing]
             [nex.refinements :as refs]))
 
@@ -2088,7 +2089,10 @@
                     (add-implied-exception-intern nodes))))
         resolve-convert-aliases
         inject-refinement-checks
-        add-element-refinement-checkers)))
+        add-element-refinement-checkers
+        ;; Last, so that nothing the passes above add is marked: they put
+        ;; their checks in bodies, never in a clause.
+        exact/mark-program)))
 
 (defn- handle-intern-stmt
   [[_ _intern-kw & tokens]]
