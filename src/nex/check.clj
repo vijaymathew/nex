@@ -101,7 +101,10 @@
                               (instance? java.util.Map x) (.size ^java.util.Map x)
                               (counted? x) (count x)
                               :else nil)]
-                      (when (and n (< (Math/abs (long n)) 1000000))
+                      ;; Not by (Math/abs (long n)): a field holding a Java
+                      ;; BigInteger is `integer?` and past a long, and the
+                      ;; least long is its own Math/abs.
+                      (when (and n (< -1000000 n 1000000))
                         [(dec n) n (inc n)]))))
           fields)))
 

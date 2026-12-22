@@ -2190,12 +2190,25 @@
    (docs/proposals/open-features.md, \"Visibility of the target's features\")."
   nil)
 
+(defn- same-class?
+  "Whether the class names A and B name one class. A class interned by path
+   (`intern math/Big_Integer`) is checked as its qualified name,
+   `math.Big_Integer`, while a type written in it, `other: Big_Integer`,
+   names it bare: both lead to its definition, whose :qualified-name they
+   share. Two classes of one bare name from different paths do not."
+  [env a b]
+  (or (= a b)
+      (let [qualified (fn [n] (try (some-> (env-lookup-class env n) :qualified-name)
+                                   (catch clojure.lang.ExceptionInfo _ nil)))
+            qa (qualified a)]
+        (and (some? qa) (= qa (qualified b))))))
+
 (defn- class-own-access?
   "True when code running as CALLER-CLASS-NAME may use CN's class-private
    powers (private features, field writes): CN's own code, but not an
    extension's, even though an extension's body runs as its target class."
-  [caller-class-name cn]
-  (and (= caller-class-name cn) (nil? *extension-body-of*)))
+  [env caller-class-name cn]
+  (and (nil? *extension-body-of*) (same-class? env caller-class-name cn)))
 
 (defn lookup-class-method
   "Look up a method on a class and its parent chain"
@@ -2222,7 +2235,7 @@
                                               (feature-members class-def)))
                        own-method (when (and method-sig
                                              (or (nil? feature-member)
-                                                 (class-own-access? caller-class-name cn)
+                                                 (class-own-access? env caller-class-name cn)
                                                  (public-member? feature-member)))
                                   ;; Record where the routine was declared: an
                                   ;; inherited routine's signature is written in
@@ -2255,7 +2268,7 @@
                                              (feature-members class-def)))
                       own-method (when (and method-sig
                                             (or (nil? feature-member)
-                                                (class-own-access? caller-class-name cn)
+                                                (class-own-access? env caller-class-name cn)
                                                 (public-member? feature-member)))
                                    method-sig)]
                   (or own-method
@@ -2475,7 +2488,7 @@
                                (when (and (= (:type member) :field)
                                           (not (:constant? member))
                                           (= (:name member) field-name)
-                                          (or (class-own-access? caller-class-name cn)
+                                          (or (class-own-access? env caller-class-name cn)
                                               (public-member? member)))
                                  (assoc member :declaring-class cn)))
                              (feature-members class-def)))]
@@ -2512,7 +2525,7 @@
                  (keep (fn [m]
                          (when (and (= (:type m) :field)
                                     (not (:constant? m))
-                                    (or (class-own-access? caller-class-name cn)
+                                    (or (class-own-access? env caller-class-name cn)
                                         (public-member? m)))
                            (:name m)))
                        (feature-members class-def))
@@ -2547,7 +2560,7 @@
                 (concat
                  (remove #(or (str/starts-with? % "_") (str/starts-with? % "$")
                               (constructor? %)
-                              (and (not (class-own-access? caller-class-name cn)) (private? %)))
+                              (and (not (class-own-access? env caller-class-name cn)) (private? %)))
                          (registered-method-names env cn))
                  (mapcat (fn [{:keys [parent]}] (walk parent (conj visited cn)))
                          (:parents class-def))))))]
@@ -7907,7 +7920,7 @@
         ;; bare spelling of an inherited field silently bypassed it, letting
         ;; a subclass mutate a parent's field (and any contract or invariant
         ;; guarding it) without going through the parent's own routines.
-        (when-not (class-own-access? current-class (:declaring-class field-member))
+        (when-not (class-own-access? env current-class (:declaring-class field-member))
           (throw (ex-info (str "Cannot assign to field " target)
                           {:error (field-write-error target (:declaring-class field-member))}))))))
   (let [var-type (env-lookup-var env target)
@@ -8828,7 +8841,7 @@
     ;; `super.field := v` is rejected exactly like `this.field := v` for an
     ;; inherited field: writing is confined to the field's own declaring
     ;; class, with no explicit-receiver spelling exempted.
-    (when-not (class-own-access? current-class (:declaring-class field-member))
+    (when-not (class-own-access? env current-class (:declaring-class field-member))
       (throw (ex-info (str "Cannot assign to field " field-name)
                       {:error (field-write-error field-name (:declaring-class field-member))})))
     (when (any-into-concrete-without-convert? env field-type val-type)

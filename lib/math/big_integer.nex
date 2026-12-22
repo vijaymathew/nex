@@ -1,0 +1,318 @@
+-- Big_Integer: whole numbers of any size. Import with
+-- `intern math/Big_Integer`.
+--
+-- An Integer has 64 bits and raises Arithmetic_Overflow past them. A
+-- Big_Integer grows as it needs to, for code that computes with large
+-- numbers: factorials, exact fractions, cryptography exercises.
+--
+--   let f := create Big_Integer.from_integer(1)
+--   across 1 |..| 30 as i do
+--     f := f * create Big_Integer.from_integer(i)
+--   end
+--   print(f)                       -- 265252859812191058636308480000000
+--
+-- `+ - * / % ^` are its features `plus`, `minus`, `times`, `quotient`,
+-- `remainder` and `power`, and `< <= > >=` come from Comparable. Both
+-- operands of `+` must be Big_Integers: write `a + create
+-- Big_Integer.from_integer(1)`, not `a + 1`.
+--
+-- A contract needs no Big_Integer: arithmetic in a `require` or `ensure`
+-- already works on exact numbers.
+--
+-- Built on Java's java.math.BigInteger. A Big_Integer never changes: each
+-- operation gives a new one.
+
+import java.math.BigInteger
+
+class Big_Integer
+  note "A whole number of any size, built on java.math.BigInteger."
+  inherit Comparable
+
+  private feature
+    value: Any
+
+create
+  -- N as a Big_Integer.
+  from_integer(n: Integer)
+  do
+    with "java" do
+      value := BigInteger.valueOf(n)
+    end
+  ensure
+    same: fits_integer and to_integer = n
+  end
+
+  -- The number S writes in decimal digits, after an optional `-`.
+  from_string(s: String)
+  require
+    digits: is_integer_text(s)
+  do
+    with "java" do
+      value := BigInteger.new(s)
+    end
+  ensure
+    signed: (sign < 0) = s.starts_with("-") or is_zero
+  end
+
+  -- The java.math.BigInteger RAW, such as one a call inside `with "java"`
+  -- returns.
+  from_java(raw: Any)
+  require
+    big_integer: is_java_big_integer(raw)
+  do
+    value := raw
+  end
+
+feature
+  -- This number plus OTHER.
+  plus(other: Big_Integer): Big_Integer
+    alias "+"
+  do
+    let v: Any := other.value
+    with "java" do
+      result := create Big_Integer.from_java(value.add(v))
+    end
+  ensure
+    grows: other.sign > 0 implies result > this
+    shrinks: other.sign < 0 implies result < this
+    same: other.is_zero implies result = this
+  end
+
+  -- This number minus OTHER.
+  minus(other: Big_Integer): Big_Integer
+    alias "-"
+  do
+    let v: Any := other.value
+    with "java" do
+      result := create Big_Integer.from_java(value.subtract(v))
+    end
+  ensure
+    shrinks: other.sign > 0 implies result < this
+    grows: other.sign < 0 implies result > this
+    same: other.is_zero implies result = this
+  end
+
+  -- This number times OTHER.
+  times(other: Big_Integer): Big_Integer
+    alias "*"
+  do
+    let v: Any := other.value
+    with "java" do
+      result := create Big_Integer.from_java(value.multiply(v))
+    end
+  ensure
+    signed: result.sign = sign * other.sign
+  end
+
+  -- This number divided by OTHER, rounded toward zero, as Integer's `/`.
+  quotient(other: Big_Integer): Big_Integer
+    alias "/"
+  require
+    divisor_not_zero: not other.is_zero
+  do
+    let v: Any := other.value
+    with "java" do
+      result := create Big_Integer.from_java(value.divide(v))
+    end
+  ensure
+    toward_zero: result.abs <= abs
+    restores: result * other + remainder(other) = this
+  end
+
+  -- What is left of this number after dividing it by OTHER: it has this
+  -- number's sign, as Integer's `%`.
+  remainder(other: Big_Integer): Big_Integer
+    alias "%"
+  require
+    divisor_not_zero: not other.is_zero
+  do
+    let v: Any := other.value
+    with "java" do
+      result := create Big_Integer.from_java(value.remainder(v))
+    end
+  ensure
+    smaller: result.abs < other.abs
+    signed: result.is_zero or result.sign = sign
+  end
+
+  -- This number to the power N. The result may have at most a million
+  -- bits, as a power in a contract may: 0, 1 and -1 to any power N that
+  -- fits in an Integer32, and for a number of B bits, N up to 1000000 / B.
+  power(n: Integer): Big_Integer
+    alias "^"
+  require
+    not_negative: n >= 0
+    fits_java: n <= 2147483647
+    not_too_large: bit_length <= 1 or n * bit_length <= 1000000
+  do
+    with "java" do
+      result := create Big_Integer.from_java(value.pow(n))
+    end
+  ensure
+    zeroth: n = 0 implies result.fits_integer and result.to_integer = 1
+    first: n = 1 implies result = this
+  end
+
+  -- This number with the other sign.
+  negated(): Big_Integer
+  do
+    with "java" do
+      result := create Big_Integer.from_java(value.negate())
+    end
+  ensure
+    flipped: result.sign = -sign
+    same_size: result.abs = abs
+  end
+
+  -- This number without its sign.
+  abs(): Big_Integer
+  do
+    with "java" do
+      result := create Big_Integer.from_java(value.abs())
+    end
+  ensure
+    not_negative: result.sign >= 0
+    same_size: result = this or (result + this).is_zero
+  end
+
+  -- -1, 0 or 1, as this number is negative, zero or positive.
+  sign(): Integer
+  do
+    with "java" do
+      result := value.signum()
+    end
+  ensure
+    one_of: result >= -1 and result <= 1
+  end
+
+  -- How many bits this number has, without its sign: 0 for 0, 1 for 1 and
+  -- -1, 3 for 5 and -5.
+  bit_length(): Integer
+  do
+    with "java" do
+      result := value.abs().bitLength()
+    end
+  ensure
+    not_negative: result >= 0
+    zero_only_for_zero: (result = 0) = is_zero
+  end
+
+  -- Whether this number is 0.
+  is_zero(): Boolean
+  do
+    with "java" do
+      result := value.signum() = 0
+    end
+  end
+
+  -- The greatest common divisor of this number and OTHER: the largest
+  -- number that divides both, and 0 when both are 0.
+  gcd(other: Big_Integer): Big_Integer
+  do
+    let v: Any := other.value
+    with "java" do
+      result := create Big_Integer.from_java(value.gcd(v))
+    end
+  ensure
+    not_negative: result.sign >= 0
+    zero_only_for_zeros: result.is_zero = (is_zero and other.is_zero)
+  end
+
+  -- Whether this number is an Integer: from Integer.MIN to Integer.MAX.
+  fits_integer(): Boolean
+  do
+    with "java" do
+      result := value.bitLength() < 64
+    end
+  end
+
+  -- This number as an Integer.
+  to_integer(): Integer
+  require
+    fits: fits_integer
+  do
+    with "java" do
+      result := value.longValueExact()
+    end
+  ensure
+    same: result.to_string = to_string
+  end
+
+  -- The Real nearest this number: infinite when it is too large for one.
+  to_real(): Real
+  do
+    with "java" do
+      result := value.doubleValue()
+    end
+  end
+
+  -- This number in decimal digits, after a `-` when it is negative.
+  to_string(): String
+  do
+    with "java" do
+      result := value.toString()
+    end
+  ensure
+    digits: is_integer_text(result)
+  end
+
+  -- The java.math.BigInteger this number is, for use inside `with "java"`.
+  -- It never changes, so handing it out is safe.
+  to_java(): Any
+  do
+    result := value
+  end
+
+  -- -1, 0 or 1, as this number is less than, equal to or greater than
+  -- OTHER, a Big_Integer. Raises for anything else.
+  compare(other: Any): Integer
+  do
+    if convert other to b: Big_Integer then
+      let v: Any := b.value
+      with "java" do
+        result := value.compareTo(v)
+      end
+    else
+      raise "Big_Integer.compare: a Big_Integer is compared only with another Big_Integer"
+    end
+  ensure
+    one_of: result >= -1 and result <= 1
+  end
+
+  -- Whether OTHER is a Big_Integer of the same value.
+  equals(other: Any): Boolean
+  do
+    if convert other to b: Big_Integer then
+      let v: Any := b.value
+      with "java" do
+        result := value.equals(v)
+      end
+    end
+  end
+
+  hash(): Integer
+  do
+    with "java" do
+      result := value.hashCode()
+    end
+  end
+end
+
+-- Whether S is a whole number in decimal digits, after an optional `-`:
+-- what Big_Integer.from_string takes.
+function is_integer_text(s: String): Boolean
+do
+  with "java" do
+    result := s.matches("-?[0-9]+")
+  end
+end
+
+-- Whether RAW is a java.math.BigInteger.
+function is_java_big_integer(raw: Any): Boolean
+do
+  if raw /= nil then
+    with "java" do
+      result := raw.getClass().getName().equals("java.math.BigInteger")
+    end
+  end
+end

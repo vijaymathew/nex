@@ -26,6 +26,28 @@
   followed, so `require a.can_add(b)` proves the body's `a + b`. In a
   contract, a power's obligation is that it has at most a million bits,
   and a division's no longer mentions `MIN / -1`.
+- **`math/Big_Integer`: whole numbers of any size.** A new library class,
+  loaded with `intern math/Big_Integer`, for code that computes past an
+  `Integer`'s 64 bits. `+ - * / % ^` work between two of them, `< <= > >=`
+  come from `Comparable`, and `=` and `hash` compare values, so one can be
+  a `Set` element or a `Map` key. It also has `abs`, `negated`, `sign`,
+  `gcd`, `bit_length`, `fits_integer`, `to_integer`, `to_real` and
+  `to_string`. It is built on Java's `java.math.BigInteger`, and
+  `from_java` and `to_java` cross between them inside `with "java"`. A
+  contract never needs it.
+- **A class interned by path can read its own private fields on another
+  object.** With `intern geo/Box`, a `Box` routine reading `other.v`, where
+  `v` is private, was a type error, and the compiler then refused it. A
+  class interned by its bare name, or written in the program, could.
+- **`--interpret`: a Java `BigInteger` is Java inside `with "java"`.**
+  `x.abs()` on one ran `Integer`'s `abs` and gave something that was not a
+  `BigInteger`.
+- **The compiler gives an aliased `^` the type of its feature.** `b ^ 2`,
+  where `b`'s class binds `^` with `alias`, was typed `Real`, so a feature
+  called on the result failed to compile.
+- **`nex check` no longer stops on an object holding a very large
+  number**, such as a field that is a Java `BigInteger`, or that holds
+  `Integer.MIN`, which it tried to turn into a long.
 
 ## 0.8.5 - 2026-12-21
 

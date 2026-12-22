@@ -1,6 +1,6 @@
 # Math Libraries
 
-This page documents the math libraries shipped under `lib/math`. These are library classes, not core built-in classes. Load them with `intern`.
+This page documents the math libraries shipped under `lib/math`: [`math/Random`](#mathrandom) and [`math/Big_Integer`](#mathbig_integer). These are library classes, not core built-in classes. Load them with `intern`.
 
 ## `math/Random`
 
@@ -85,3 +85,103 @@ print(cards)                              -- ["K", "J", "Q", "A"] with this seed
 ```
 
 For a quick random number without a generator, `n.pick` on an `Integer` gives a whole number from `0` to `n - 1`, but it cannot be seeded.
+
+## `math/Big_Integer`
+
+`Big_Integer` holds a whole number of any size. An `Integer` has 64 bits and raises `Arithmetic_Overflow` past them; a `Big_Integer` grows as it needs to, for code that computes with large numbers, such as factorials, exact fractions or cryptography exercises. It is shipped as a Nex library under `lib/math/big_integer.nex`, built on Java's `java.math.BigInteger`. A `Big_Integer` never changes: each operation gives a new one.
+
+A contract doesn't need it. Arithmetic in a `require`, `ensure`, `invariant`, `variant` or `assert` already works on exact numbers (see "Arithmetic in contracts" in the syntax guide), so `a + b <= Integer.MAX` means what it says with plain `Integer`s.
+
+### Loading
+
+```nex
+intern math/Big_Integer
+```
+
+### Support
+
+| Target | Supported |
+|---|---|
+| JVM REPL / interpreter | Yes |
+| Generated JVM code | Yes |
+
+### Construction
+
+```nex
+let a := create Big_Integer.from_integer(42)
+let b := create Big_Integer.from_string("-123456789012345678901234567890")
+```
+
+`from_string` takes decimal digits, after an optional `-`, and nothing else: no `+`, spaces or `_`. `is_integer_text(s)` tells whether a string qualifies. `from_java` takes a `java.math.BigInteger` that a call inside `with "java"` returned.
+
+### Operators
+
+`+`, `-`, `*`, `/`, `%` and `^` are the features `plus`, `minus`, `times`, `quotient`, `remainder` and `power`. `<`, `<=`, `>` and `>=` come from `Comparable`, and `=` compares values. Both operands must be `Big_Integer`s, except the exponent of `^`, which is an `Integer`:
+
+```nex
+let one := create Big_Integer.from_integer(1)
+print(a + one)       -- 43
+print(a + 1)         -- type error: `plus` takes a Big_Integer
+print(a ^ 3)         -- 74088
+```
+
+`/` and `%` round toward zero, as `Integer`'s do, so `-7 / 2` is `-3` and `-7 % 2` is `-1`.
+
+Most features have a contract, so a mistake in using one shows where it is made. They run Java code, so `nex check` calls them only with `--allow-effects`.
+
+### Methods
+
+| Method | Arguments | Returns | Description |
+|---|---|---|---|
+| `from_integer` | `n: Integer` | `Big_Integer` | `n` as a `Big_Integer`. |
+| `from_string` | `s: String` | `Big_Integer` | The number `s` writes in decimal digits, after an optional `-`. Requires `is_integer_text(s)`. |
+| `from_java` | `raw: Any` | `Big_Integer` | The `java.math.BigInteger` `raw`. Requires `is_java_big_integer(raw)`. |
+| `plus` (`+`) | `other: Big_Integer` | `Big_Integer` | This number plus `other`. |
+| `minus` (`-`) | `other: Big_Integer` | `Big_Integer` | This number minus `other`. |
+| `times` (`*`) | `other: Big_Integer` | `Big_Integer` | This number times `other`. |
+| `quotient` (`/`) | `other: Big_Integer` | `Big_Integer` | This number divided by `other`, rounded toward zero. Requires `other` not to be zero. |
+| `remainder` (`%`) | `other: Big_Integer` | `Big_Integer` | What is left after dividing by `other`, with this number's sign. Requires `other` not to be zero. |
+| `power` (`^`) | `n: Integer` | `Big_Integer` | This number to the power `n`. Requires `n >= 0`, and a result of at most a million bits, as a power in a contract may have: for a number of `bit_length` B, `n` up to 1000000 / B. `0`, `1` and `-1` may have any `n` up to 2147483647. |
+| `negated` | none | `Big_Integer` | This number with the other sign. |
+| `abs` | none | `Big_Integer` | This number without its sign. |
+| `sign` | none | `Integer` | `-1`, `0` or `1`, as this number is negative, zero or positive. |
+| `bit_length` | none | `Integer` | How many bits this number has, without its sign: `0` for 0, `3` for 5 and -5. |
+| `is_zero` | none | `Boolean` | Whether this number is 0. |
+| `gcd` | `other: Big_Integer` | `Big_Integer` | The greatest common divisor: the largest number that divides both, and 0 when both are 0. |
+| `fits_integer` | none | `Boolean` | Whether this number is from `Integer.MIN` to `Integer.MAX`. |
+| `to_integer` | none | `Integer` | This number as an `Integer`. Requires `fits_integer`. |
+| `to_real` | none | `Real` | The `Real` nearest this number, infinite when it is too large for one. |
+| `to_string` | none | `String` | This number in decimal digits, after a `-` when it is negative. `print` shows the same. |
+| `to_java` | none | `Any` | The `java.math.BigInteger` this number is, for use inside `with "java"`. |
+| `compare` | `other: Any` | `Integer` | `-1`, `0` or `1`, as this number is less than, equal to or greater than `other`. Raises unless `other` is a `Big_Integer`. |
+| `equals` | `other: Any` | `Boolean` | Whether `other` is a `Big_Integer` of the same value. |
+| `hash` | none | `Integer` | Equal numbers have equal hashes, so a `Big_Integer` can be a `Set` element or a `Map` key. |
+
+### Functions
+
+| Function | Arguments | Returns | Description |
+|---|---|---|---|
+| `is_integer_text` | `s: String` | `Boolean` | Whether `s` is decimal digits after an optional `-`, as `from_string` requires. |
+| `is_java_big_integer` | `raw: Any` | `Boolean` | Whether `raw` is a `java.math.BigInteger`, as `from_java` requires. |
+
+### Example
+
+```nex
+intern math/Big_Integer
+
+let f := create Big_Integer.from_integer(1)
+across 1 |..| 30 as i do
+  f := f * create Big_Integer.from_integer(i)
+end
+print(f)                     -- 265252859812191058636308480000000
+print(f.fits_integer)        -- false
+
+let two := create Big_Integer.from_integer(2)
+let big := two ^ 100
+print(big)                   -- 1267650600228229401496703205376
+print(big % create Big_Integer.from_integer(1000007))   -- 698635
+print(big > f)               -- false
+
+let parsed := create Big_Integer.from_string("-42")
+print(parsed.abs.to_integer + 1)                       -- 43
+```

@@ -114,8 +114,10 @@ function safe_add(a, b: Integer): Integer
   end
 ```
 
-Writing the bound out instead, as `a + b <= Integer.MAX`, does not work: the sum
-overflows while the precondition is checked.
+`require no_overflow: Integer.MIN <= a + b and a + b <= Integer.MAX` says the same.
+Only a contract computes exactly: in the body, `a + b` still raises when it overflows.
+For numbers past 64 bits in code, use the library class
+[`math/Big_Integer`](math.md#mathbig_integer).
 
 Bitwise operations use 32-bit integer semantics. Bit index `0` is the least-significant
 bit. For method calls on integer literals, wrap the literal in parentheses:
