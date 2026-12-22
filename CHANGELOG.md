@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.6 - 2026-12-22
+
 - **Arithmetic in contracts does not overflow.** In a `require`, `ensure`,
   `invariant`, `variant` or `assert`, and in a `fn` written in one,
   `Integer` arithmetic works on the exact numbers, so
