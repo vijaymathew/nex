@@ -85,7 +85,9 @@ A routine is not called, and the report says why, when:
   from the routines it calls, so a routine that calls one of these is not
   called either. Calls are followed by name, so a routine that calls a
   harmless routine sharing a name with one of these is not called either.
-  `--allow-effects` calls them all anyway.
+  `--allow-effects` calls them all anyway. The library's `math/Big_Integer`
+  runs host code but reaches nothing outside, and its objects never
+  change, so a routine that uses it is called.
 - a parameter has a type no value can be made for: a bare `Function`, a
   `Function(...)` type whose result no generated function can give, or a
   built-in class other than the scalar and collection types, `Channel`,

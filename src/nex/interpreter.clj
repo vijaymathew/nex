@@ -3791,14 +3791,17 @@
 
         ;; An arithmetic operator on an object is sugar for the feature the class
         ;; aliased to it. Routing through :call means the feature's contracts run
-        ;; exactly as they would at an explicit call site.
+        ;; exactly as they would at an explicit call site. What fails in it is
+        ;; noted as the operator's failure, as a built-in one's is: the call
+        ;; made up here has no place in the program's text (nex.confirm).
         :else
         (if-let [feature (and (walker/aliasable-operators operator)
                               (operator-alias-target ctx left-val operator))]
-          (eval-node ctx {:type :call
-                          :target {:type :literal :value left-val}
-                          :method feature
-                          :args [{:type :literal :value right-val}]})
+          (noting-failure ctx :operation node nil
+            (eval-node ctx {:type :call
+                            :target {:type :literal :value left-val}
+                            :method feature
+                            :args [{:type :literal :value right-val}]}))
           (noting-failure ctx :operation node nil
             (apply-binary-op operator left-val right-val)))))
 

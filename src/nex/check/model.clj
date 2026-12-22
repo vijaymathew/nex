@@ -10,7 +10,8 @@
    ({:base-type \"Array\" :type-args [\"G\"]}, {:base-type \"Dog\"
    :detachable true})."
   (:require [clojure.string :as str]
-            [nex.clashes :as clashes]))
+            [nex.clashes :as clashes]
+            [nex.intern :as intern]))
 
 ;;
 ;; Types
@@ -271,7 +272,16 @@
                    [[(:name c) (:name m) (= :constructor (:type m))] m])
                  (for [f functions]
                    [[nil (:name f) false] f]))
-        direct (into {} (keep (fn [[k def]] (when-let [why (direct-effect def)] [k why]))) entries)
+        ;; the library's Big_Integer's Java code changes nothing
+        ;; (nex.intern/effect-free-library?)
+        library? (into #{} (keep (fn [c] (when (intern/effect-free-library? (:source-file c)) (:name c))))
+                       (vals class-map))
+        library-fn? (into #{} (keep (fn [f] (when (intern/effect-free-library? (:source-file f)) (:name f))))
+                          functions)
+        direct (into {} (keep (fn [[[c n _ :as k] def]]
+                                (when-not (if c (library? c) (library-fn? n))
+                                  (when-let [why (direct-effect def)] [k why]))))
+                     entries)
         calls (into {} (map (fn [[k def]] [k (called-names def)])) entries)]
     (loop [tainted direct]
       (let [tainted-names (into {} (keep (fn [[[_ n ctor?] _]] (when-not ctor? [n true])))

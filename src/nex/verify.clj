@@ -984,7 +984,7 @@
       :key (str "`" text "` gets a key the map holds" (phase-text phase))
       (:lemma-require :callee-require)
       (str "`" text "` meets the precondition of " (:called o) ", "
-           (when label (str label ": ")) (or (source (:clause o)) "..."))
+           (when label (str label ": ")) (or (:clause-text o) (source (:clause o)) "..."))
       :match (str "a clause of `match " (or (source (:expr node)) "...") "` is taken: it has no `else`")
       :returns (str "`" text "` returns: a lemma must raise nothing")
       :raises (str (if (= :raise (:type node)) "this `raise`" (str "`" text "`"))
