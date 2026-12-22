@@ -414,6 +414,23 @@ One branch per step, off `main`.
    "has at most 1000000 bits", a division's leaves out `MIN / -1`.
 3. **`Big_Integer`.** The class, its contracts, tests on both backends,
    `nex check` on it, docs/ref/math.md and the library reference.
+
+   *Done in step 3:* the class as described, with `bit_length`,
+   `to_java` and `from_java` added, and the functions `is_integer_text`
+   and `is_java_big_integer` that the preconditions of `from_string` and
+   `from_java` use. Nex has no private constructors, so `from_java` is
+   public, guarded by its precondition. `compare` takes only a
+   `Big_Integer`, since the type checker rejects comparing one with an
+   `Integer` anyway. `power` requires a result of at most a million bits,
+   the limit a power in a contract has. `nex check --allow-effects` finds
+   no failures in it (it calls no routine that runs Java code without
+   `--allow-effects`). Four bugs it exposed were fixed: a class interned
+   by path could not read another object's private field (both the type
+   checker and the compiler compared its qualified name with its bare
+   one); inside `with "java"`, the interpreter treated a Java
+   `BigInteger` as an Integer; the compiler typed an aliased `^` as
+   `Real`; and `nex check` crashed on a field past a long, or holding
+   `Integer.MIN`.
 4. **`Big_Integer` in `nex verify`** (optional). Follow it as a Z3
    integer, so a routine computing with one can be proved.
 

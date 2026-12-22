@@ -1416,6 +1416,10 @@ element of a literal, a bound of `|..|`, or a variable assigned in a `fn`.
 A contract that never overflowed gives the same answers as before, and costs
 nothing more: a clause computes exactly only where a value could be too large.
 
+Code that needs numbers past 64 bits uses the library class
+`Big_Integer` (`intern math/Big_Integer`, see the
+[math libraries](../ref/math.md#mathbig_integer)). A contract never needs it.
+
 ### Recursion variants
 
 A recursive routine may say why its recursion ends, as a `from` loop does

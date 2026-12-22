@@ -2991,6 +2991,14 @@
       (invoke-nex-object-call ctx target target-name method obj has-parens arg-values
                               (clashes/receiver-class node))
 
+      ;; A java.math.BigInteger is `integer?`, so get-type-name calls it an
+      ;; Integer, and `value.abs()` on one ran Integer's `abs`, giving a
+      ;; Clojure BigInt. No Nex Integer is one outside a contract's exact
+      ;; arithmetic, which narrows a value before it leaves the contract
+      ;; (nex.exact): inside `with "java"`, it is the Java object it is.
+      (and (:with-java? ctx) (instance? java.math.BigInteger obj))
+      (java-call-method ctx obj method arg-values)
+
       (get-type-name obj)
       ;; `get-type-name` classifies by JVM class alone (`nex-array?` etc. are
       ;; literally `instance? java.util.ArrayList`), so a *real* Java

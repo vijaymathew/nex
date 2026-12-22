@@ -801,6 +801,8 @@
       {:base-type "Task" :type-params [(infer-type result-env (:value result-assign))]}
       "Task")))
 
+(declare operator-alias-feature)
+
 (defn- infer-type-binary
   "Result type of a binary op, matching nex.typechecker/check-binary-op's own
    inference (both must agree, since the typechecker already accepted the
@@ -812,10 +814,21 @@
    left-type unchanged, and a mixed Integer-alias/Real-alias expression (e.g.
    Quantity * Percentage) infers as the Integer alias instead of promoting to
    Real, leaving a genuine :double value under a :long IR type that the JVM
-   emitter can't coerce."
+   emitter can't coerce.
+
+   An operator the left operand's class binds with `alias` has the type of
+   the call it stands for, as lower-expr-binary lowers it: `b ^ 2` on a
+   Big_Integer is a Big_Integer, not the Real a power of non-numbers was
+   given."
   [env expr]
-  (let [op (:operator expr)]
+  (let [op (:operator expr)
+        aliased (operator-alias-feature env op (:left expr))]
     (cond
+      aliased (infer-type env {:type :call
+                               :target (:left expr)
+                               :method aliased
+                               :args [(:right expr)]})
+
       (#{"-" "*" "/" "%"} op) (let [left-type (infer-type env (:left expr))
                                     right-type (infer-type env (:right expr))
                                     left-num (resolve-type-alias left-type)
@@ -2480,9 +2493,21 @@
   (and class-name
        (= class-name (:enclosing-class (current-class-def env)))))
 
+(defn- same-class?
+  "Whether the class names A and B name one class: a class interned by path
+   (`intern math/Big_Integer`) is lowered as its qualified name,
+   `math.Big_Integer`, while a type written in it names it bare. Both lead
+   to its definition, whose :qualified-name they share (as
+   nex.typechecker/same-class? decides it)."
+  [env a b]
+  (or (= a b)
+      (let [class-map (visible-class-map env)
+            qa (:qualified-name (get class-map a))]
+        (and (some? qa) (= qa (:qualified-name (get class-map b)))))))
+
 (defn- member-visible?
   [env member declaring-class-name]
-  (or (= (:this-type env) declaring-class-name)
+  (or (same-class? env (:this-type env) declaring-class-name)
       (public-member? member)
       (enclosing-class-of-closure? env declaring-class-name)))
 
