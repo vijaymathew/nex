@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Arithmetic in contracts does not overflow.** In a `require`, `ensure`,
+  `invariant`, `variant` or `assert`, and in a `fn` written in one,
+  `Integer` arithmetic works on the exact numbers, so
+  `Integer.MIN <= a + b and a + b <= Integer.MAX` is false for two large
+  numbers instead of raising `Arithmetic_Overflow`. Wherever a value leaves
+  the contract, as an argument or a feature's target, it must fit in an
+  `Integer` again. Code is unchanged, and so is a contract that never
+  overflowed. `^` is exact too, up to a million bits. A refinement type's
+  predicate is not a contract, and still overflows as code does. Both
+  backends agree. `nex verify` follows the new rule: arithmetic in a
+  contract gives no "fits in an Integer" obligation, and an operation in a
+  precondition is no longer taken to fit: a `-n` there used to let it
+  assume that `n` is not `Integer.MIN`. A value that must fit again, such
+  as an argument, still has its obligation.
+
 ## 0.8.5 - 2026-12-21
 
 - **`nex verify` checks inherited postconditions.** A method that redefines

@@ -70,6 +70,7 @@
    is known, so a proof stays sound."
   (:require [clojure.string :as str]
             [nex.contracts :as contracts]
+            [nex.exact :as exact]
             [nex.ghost :as ghost]
             [nex.ranges :as ranges]
             [nex.types.runtime :as rt]
@@ -506,6 +507,28 @@
 ;; holds unknown; one that changes nothing does not, nor does `get`.
 
 (declare expression)
+
+;; Exact arithmetic in contracts (nex.exact): an operation in a clause whose
+;; parent takes its exact value does not raise when it does not fit in 64
+;; bits, so it has no overflow obligation, and in :assume mode gives no
+;; such fact (which would claim more than a run checks). Where its value is
+;; used as an Integer it must fit, as before. Z3's integers are exact.
+
+(def ^:private ^:dynamic *exact-operand*
+  "The node whose parent, being translated, takes its exact value."
+  nil)
+
+(defn- exact-value?
+  "Whether NODE, being translated, may give an Integer outside 64 bits."
+  [node]
+  (and (exact/marked? node) (identical? *exact-operand* node)))
+
+(defn- operand-expression
+  "CHILD's value, an operand of PARENT: an exact one when PARENT is marked."
+  [ctx st parent child guard mode]
+  (if (exact/marked? parent)
+    (binding [*exact-operand* child] (expression ctx st child guard mode))
+    (expression ctx st child guard mode)))
 
 (defn- with-opaque [result & parts]
   (if-let [o (some :opaque parts)] (assoc result :opaque o) result))
@@ -2396,7 +2419,8 @@
                            d)))]
           (value :str (str "(ite (>= " t " 0) " d " (str.++ \"-\" " d "))")))
         [:int "to_integer" []] (value :int t)
-        [:int "abs" []] (do (check! ctx mode guard (str "(int64 (abs " t "))") {:kind :overflow :node node})
+        [:int "abs" []] (do (when-not (exact-value? node)
+                              (check! ctx mode guard (str "(int64 (abs " t "))") {:kind :overflow :node node}))
                             (value :int (str "(abs " t ")")))
         [:int "min" [:int]] (value :int (str "(ite (> " t " " a ") " a " " t ")"))
         [:int "max" [:int]] (value :int (str "(ite (< " t " " a ") " a " " t ")"))
@@ -2689,14 +2713,21 @@
         before @assumes
         ;; a feature of a value that may be nil is called only where it
         ;; is not, as the type checker sees to it
-        s (unwrap (expression ctx st (if (string? target) {:type :identifier :name target} target) guard mode))
+        exact-feature? (and (exact/marked? node) (contains? exact/integer-features (:method node)))
+        s (unwrap (let [t (if (string? target) {:type :identifier :name target} target)]
+                    (if exact-feature?
+                      (binding [*exact-operand* t] (expression ctx st t guard mode))
+                      (expression ctx st t guard mode))))
         shown (subvec @assumes (count before))
         target-wrote? (not= before-target @heap)
         after-target @heap
         _ (reset! assumes before)
         _ (if target-wrote? (fresh-heap! ctx node) (reset! heap pre))
         before-args @heap
-        as (mapv #(expression ctx st % guard mode) (:args node))
+        as (mapv #(if exact-feature?
+                    (binding [*exact-operand* %] (expression ctx st % guard mode))
+                    (expression ctx st % guard mode))
+                 (:args node))
         _ (cond
             (and target-wrote? (not= before-args @heap)) (fresh-heap! ctx node)
             target-wrote? (reset! heap after-target)
@@ -2754,13 +2785,20 @@
    is known of."
   [ctx node l r guard mode]
   (let [a (literal-int (:term l)) b (literal-int (:term r))
+        exact? (exact-value? node)
         v (when (and a b (>= b 0))
-            (try (rt/nex-int-pow a b) (catch Exception _ ::overflows)))]
+            (try (if exact?
+                   (rt/exact-arithmetic "^" a b)
+                   (rt/nex-int-pow a b))
+                 (catch Exception _ ::overflows)))]
     (check! ctx mode guard (str "(>= " (:term r) " 0)") {:kind :power :node node})
     (cond
       (= ::overflows v)
       (do (check! ctx mode guard "false" {:kind :overflow :node node})
           (fresh! ctx :int {:opaque node}))
+      ;; an exact one too long to write out: an Integer nothing is known of
+      (and (some? v) (> (.bitLength (biginteger v)) 4096))
+      (fresh! ctx :int nil)
       (some? v)
       {:sort :int :term (smt/int-literal v)}
       :else
@@ -2782,8 +2820,8 @@
                     :term (str "(" ({"and" "and" "or" "or" "implies" "=>"} operator) " "
                                (:term l) " " (:term r) ")")}
         l r))
-    (let [l (expression ctx st left guard mode)
-          r (expression ctx st right guard mode)
+    (let [l (operand-expression ctx st node left guard mode)
+          r (operand-expression ctx st node right guard mode)
           ;; a value that may be nil is compared with `=` as it is, and read
           ;; as its value by any other operation, which the type checker
           ;; allows only where it is not nil
@@ -2862,7 +2900,8 @@
           (cond
             (= :int ls rs)
             (let [term (str "(" operator " " lt " " rt ")")]
-              (check! ctx mode guard (str "(int64 " term ")") {:kind :overflow :node node})
+              (when-not (exact-value? node)
+                (check! ctx mode guard (str "(int64 " term ")") {:kind :overflow :node node}))
               {:sort :int :term term})
             (and (= "+" operator) (= :str ls rs))
             {:sort :str :term (str "(str.++ " lt " " rt ")")}
@@ -2880,7 +2919,8 @@
             (let [term (str "(" (if (= "/" operator) "nex-div" "nex-mod") " " lt " " rt ")")]
               (check! ctx mode guard
                       (conj-all [(str "(not (= " rt " 0))")
-                                 (when (= "/" operator) (str "(int64 " term ")"))])
+                                 (when (and (= "/" operator) (not (exact-value? node)))
+                                   (str "(int64 " term ")"))])
                       {:kind :division :node node})
               {:sort :int :term term})))
           "^"
@@ -2919,8 +2959,14 @@
                  saved @(:heap ctx)]
              ;; and what the arrays held then
              (swap! (:heap ctx) merge (heap-of old-st))
-             (try (expression ctx old-st (:expr node) guard mode)
-                  (finally (reset! (:heap ctx) saved))))
+             (let [v (try (operand-expression ctx old-st node (:expr node) guard mode)
+                          (finally (reset! (:heap ctx) saved)))]
+               ;; recorded exactly, and used here as an Integer
+               (when (and (exact/marked? node) (not (exact-value? node))
+                          (exact/producer? (:expr node))
+                          (= :int (:sort v)) (not (:opaque v)))
+                 (check! ctx mode guard (str "(int64 " (:term v) ")") {:kind :overflow :node node}))
+               v))
       :this (or (this-of st) {:opaque node})
       :nil {:sort :nil :term "0"}
       (:identifier :call)
@@ -3008,12 +3054,13 @@
                               (<= (- Long/MAX_VALUE) (:value inner) Long/MAX_VALUE))
                        ;; a negative literal
                        {:sort :int :term (smt/int-literal (- (:value inner)))}
-                       (let [e (unwrap (expression ctx st inner guard mode))
+                       (let [e (unwrap (operand-expression ctx st node inner guard mode))
                              e (if (int-op? ctx node) (int-operand ctx e inner) e)]
                          (cond
                            (and (= :int (:sort e)) (not (:opaque e)))
                            (let [term (str "(- " (:term e) ")")]
-                             (check! ctx mode guard (str "(int64 " term ")") {:kind :overflow :node node})
+                             (when-not (exact-value? node)
+                               (check! ctx mode guard (str "(int64 " term ")") {:kind :overflow :node node}))
                              {:sort :int :term term})
                            (and (= :real (:sort e)) (not (:opaque e)))
                            {:sort :real :term (str "(fp.neg " (:term e) ")")}
@@ -3026,10 +3073,14 @@
       :when (let [c (bool-or-fresh ctx st (:condition node) guard mode)
                   heap (:heap ctx)
                   before @heap
-                  a (expression ctx st (:consequent node) (conj-all [guard (:term c)]) mode)
+                  ;; a branch's value is exact where the `when`'s is
+                  branch (fn [b g] (if (exact-value? node)
+                                     (binding [*exact-operand* b] (expression ctx st b g mode))
+                                     (expression ctx st b g mode)))
+                  a (branch (:consequent node) (conj-all [guard (:term c)]))
                   after-a @heap
                   _ (reset! heap before)
-                  b (expression ctx st (:alternative node) (conj-all [guard (negate (:term c))]) mode)
+                  b (branch (:alternative node) (conj-all [guard (negate (:term c))]))
                   ;; only one of them ran
                   _ (when (or (not= before after-a) (not= before @heap)) (fresh-heap! ctx node))]
               (if (and (:sort a) (= (:sort a) (:sort b)) (not (:opaque a)) (not (:opaque b)))

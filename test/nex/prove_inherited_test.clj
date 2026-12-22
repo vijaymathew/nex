@@ -352,7 +352,7 @@ end
       do
         result := n
       ensure
-        twice: result * 2 = n * 2
+        twice: (result * 2).to_string = (n * 2).to_string
       end
 end
 
@@ -369,7 +369,7 @@ end
                   (filter #(= "B.f" (routine-name %)))
                   first :obligations)]
       (is (some #(and (= :overflow (:kind %)) (= :unknown (:result %)) (= "A" (:from %))) os)
-          "B accepts more, for which the clause it inherits overflows"))))
+          "B accepts more, for which the clause it inherits overflows where it is used as an Integer"))))
 
 (def ^:private stand-in
   "class A

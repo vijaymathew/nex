@@ -1566,6 +1566,13 @@
    "op:dynamic-arithmetic"                   ["dynamic-arithmetic" [:state :b0 :b1 :b2]]
    "op:dynamic-negate"                       ["dynamic-negate" [:b0]]
    "op:pow-double"                           ["pow-double" [:b0 :b1]]
+   "exact:arith"                             ["exact-arith" [:b0 :b1 :b2]]
+   "exact:neg"                               ["exact-neg" [:b0]]
+   "exact:abs"                               ["exact-abs" [:b0]]
+   "exact:min"                               ["exact-min" [:b0 :b1]]
+   "exact:max"                               ["exact-max" [:b0 :b1]]
+   "exact:narrow"                            ["exact-narrow" [:b0]]
+   "exact:compare"                           ["exact-compare" [:b0 :b1 :b2]]
    "op:sized->integer"                       ["sized->integer" [:b0]]
    "make-int16"                              ["make-int16" [:b0]]
    "op:neg-int16"                            ["neg-int16" [:b0]]
@@ -2509,6 +2516,83 @@
       (emit-value-coerce! mv :long (:jvm-type expr))
       (:jvm-type expr))))
 
+(def ^:private exact-ll-fns
+  "Exact `+`, `-` and `*` of two unboxed Integers -> the runtime function
+   computing it (an IFn$LLO), which gives a Long or a BigInteger."
+  {"+" "exact-add-ll" "-" "exact-sub-ll" "*" "exact-mul-ll"})
+
+(defn- emit-exact-intrinsic!
+  "Exact arithmetic in a contract (nex.exact), without the general helper
+   call, which boxes both operands and tells the operator by its name: an
+   exact `+`, `-` or `*` of two unboxed Integers as a call of its primitive
+   runtime function; an exact comparison of Integers as the sign that
+   exact-sign-oo, -ol or -lo gives, compared with 0; and exact:narrow to an
+   unboxed Integer as a call of exact-narrow-long. With them a clause costs
+   about what it did before it was exact: the general call took 60 times as
+   long for `result = a + b`. Returns the result's JVM type, or nil when
+   EXPR is not one of these."
+  [^MethodVisitor mv expr state-slot]
+  (let [args (:args expr)]
+    (case (:helper expr)
+      "exact:arith"
+      (let [[op-node a b] args
+            fn-name (get exact-ll-fns (:value op-node))]
+        (when (and fn-name (= :long (:jvm-type a)) (= :long (:jvm-type b)))
+          (emit-prim-fn! mv fn-name "clojure/lang/IFn$LLO")
+          (emit-value-coerce! mv (emit-expr! mv a state-slot) :long)
+          (emit-value-coerce! mv (emit-expr! mv b state-slot) :long)
+          (.visitMethodInsn mv Opcodes/INVOKEINTERFACE "clojure/lang/IFn$LLO" "invokePrim" "(JJ)Ljava/lang/Object;" true)
+          (emit-unbox-or-cast! mv (:jvm-type expr))
+          (:jvm-type expr)))
+
+      "exact:compare"
+      (let [[op-node a b] args
+            jump (get {"<" Opcodes/IFGE "<=" Opcodes/IFGT ">" Opcodes/IFLE
+                       ">=" Opcodes/IFLT "=" Opcodes/IFNE "/=" Opcodes/IFEQ}
+                      (:value op-node))
+            ;; an unboxed Integer, or an Integer boxed: a Long or BigInteger.
+            ;; One is boxed, the exact value that made this an exact:compare.
+            kind (fn [arg]
+                   (cond
+                     (= :long (:jvm-type arg)) :long
+                     (and (ir/object-jvm-type? (:jvm-type arg))
+                          (contains? #{"Integer" "Integer64"} (:nex-type arg))) :object))
+            [fn-name iface desc] (case [(kind a) (kind b)]
+                                   [:object :object] ["exact-sign-oo" "clojure/lang/IFn$OOL" "(Ljava/lang/Object;Ljava/lang/Object;)J"]
+                                   [:object :long] ["exact-sign-ol" "clojure/lang/IFn$OLL" "(Ljava/lang/Object;J)J"]
+                                   [:long :object] ["exact-sign-lo" "clojure/lang/IFn$LOL" "(JLjava/lang/Object;)J"]
+                                   nil)]
+        (when (and jump fn-name (= :boolean (:jvm-type expr)))
+          (let [emit-arg (fn [arg]
+                           (if (= :long (:jvm-type arg))
+                             (emit-value-coerce! mv (emit-expr! mv arg state-slot) :long)
+                             (emit-boxed-expr! mv arg state-slot)))
+                false-label (Label.)
+                end-label (Label.)]
+            ;; the sign, compared with 0
+            (emit-prim-fn! mv fn-name iface)
+            (emit-arg a)
+            (emit-arg b)
+            (.visitMethodInsn mv Opcodes/INVOKEINTERFACE iface "invokePrim" desc true)
+            (.visitInsn mv Opcodes/LCONST_0)
+            (.visitInsn mv Opcodes/LCMP)
+            (.visitJumpInsn mv jump false-label)
+            (.visitInsn mv Opcodes/ICONST_1)
+            (.visitJumpInsn mv Opcodes/GOTO end-label)
+            (.visitLabel mv false-label)
+            (.visitInsn mv Opcodes/ICONST_0)
+            (.visitLabel mv end-label)
+            :boolean)))
+
+      "exact:narrow"
+      (when (= :long (:jvm-type expr))
+        (emit-prim-fn! mv "exact-narrow-long" "clojure/lang/IFn$OL")
+        (emit-boxed-expr! mv (first args) state-slot)
+        (.visitMethodInsn mv Opcodes/INVOKEINTERFACE "clojure/lang/IFn$OL" "invokePrim" "(Ljava/lang/Object;)J" true)
+        :long)
+
+      nil)))
+
 (defn- emit-string-char-intrinsic!
   "`c.to_integer` on a Char, and `s.length` and `s.char_at(i)` on a String,
    without the general built-in method call: that boxes the arguments, goes
@@ -2556,6 +2640,7 @@
   [^MethodVisitor mv expr state-slot]
   (or (emit-prim-long-arith! mv expr state-slot)
       (emit-integer-compare! mv expr state-slot)
+      (emit-exact-intrinsic! mv expr state-slot)
       (emit-string-concat-2! mv expr state-slot)
       (emit-string-char-intrinsic! mv expr state-slot)
       (emit-sized-intrinsic! mv expr state-slot)

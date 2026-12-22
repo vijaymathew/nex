@@ -49,9 +49,12 @@
     (is (= "#{1, 2}" (printed "#{1, 2}")))
     (is (= "create Box[Integer].make(1)" (printed "create Box[Integer].make(1)")))))
 
-(defn- clean [x]
+(defn- clean
+  "X without what printing does not keep, and the mark of a contract's
+   arithmetic (nex.exact), which an expression parsed on its own lacks."
+  [x]
   (walk/postwalk #(cond
-                    (map? %) (dissoc % :dbg/line :dbg/col :class-def :class-name :value-str :text :source)
+                    (map? %) (dissoc % :dbg/line :dbg/col :class-def :class-name :value-str :text :source :exact)
                     :else %)
                  x))
 

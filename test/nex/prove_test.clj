@@ -36,8 +36,10 @@
 ;; The obligations
 
 (deftest what-is-asked
+  ;; a postcondition's own arithmetic does not overflow
+  ;; (docs/proposals/unbounded-contracts.md): `a + 1` there is no obligation
   (testing "each operation that may raise, and each clause of the postcondition"
-    (is (= [:overflow :division :overflow :ensure]
+    (is (= [:overflow :division :ensure]
            (kinds "function f(a, b: Integer): Integer
   require
     positive: b > 0
@@ -46,7 +48,7 @@
   ensure
     small: result <= a + 1 or a = 9223372036854775807
   end" "f"))
-        "a postcondition that overflows raises too, though result is right"))
+        "a postcondition's arithmetic does not overflow"))
   (testing "an assert"
     (is (= [:assert] (kinds "function f(a: Integer) do assert a = a end" "f"))))
   (testing "a negative literal is no operation"
@@ -215,7 +217,7 @@ function twice(x: Integer): Integer
     same: result = n
   end" "down" path))))
     (testing "strings, whose length is at most a Java string's"
-      (is (= [[:overflow :proved] [:ensure :proved]]
+      (is (= [[:ensure :proved]]
              (proved "function greet(name: String): String
   require
     named: name /= \"\"
@@ -255,15 +257,16 @@ function twice(x: Integer): Integer
     small: result <= 10
   end" "f" path))))
     (testing "a negative literal"
-      (is (= [[:overflow :proved] [:ensure :proved]]
+      (is (= [[:ensure :proved]]
              (proved "function f(): Integer do result := -(5) ensure negative: result = 0 - 5 end" "f" path))))
     (testing "a loop, through its invariant and variant"
-      (is (= [[:overflow :proved] [:overflow :proved] [:invariant-entry :proved] [:invariant-entry :proved]
+      ;; the body's `left - b` and `result + 1`: the clauses' arithmetic
+      ;; does not overflow
+      (is (= [[:invariant-entry :proved] [:invariant-entry :proved]
               [:variant-bound :proved]
-              [:overflow :proved] [:overflow :proved]
               [:overflow :proved] [:overflow :proved] [:invariant-kept :proved] [:invariant-kept :proved]
               [:variant-decreases :proved]
-              [:overflow :proved] [:overflow :proved] [:overflow :proved] [:ensure :proved]]
+              [:ensure :proved]]
              (proved "function quotient(a, b: Integer): Integer
   require
     not_negative: a >= 0

@@ -23,6 +23,7 @@
             [nex.parser :as parser]
             [nex.redeclare :as redeclare]
             [nex.contracts :as contracts]
+            [nex.exact :as exact]
             [nex.typechecker :as tc])
   (:import [org.objectweb.asm Type]))
 
@@ -854,8 +855,10 @@
 ;; into it as a global.
 (defn- infer-type-old
   [env expr]
-  (or (get-in env [:old-locals (:old-id expr) :nex-type])
-      (infer-type env (:expr expr))))
+  (let [{:keys [nex-type exact?]} (get-in env [:old-locals (:old-id expr)])]
+    ;; An exact one is held in an Object local, but is an Integer.
+    (or (when-not exact? nex-type)
+        (infer-type env (:expr expr)))))
 
 (defn- infer-type-array-literal
   [env expr]
@@ -5543,6 +5546,75 @@
       (ir/call-runtime-node "op:sized->integer" [ir] "Integer" :long)
       ir)))
 
+;; ---------------------------------------------------------------------------
+;; Exact arithmetic in contracts (nex.exact)
+;;
+;; A marked node that gives an Integer (exact-producer?) computes through the
+;; runtime's exact helpers, on boxed values, where it must: when its parent
+;; lowers it with lower-exact, being aware of values too large for a Long, or
+;; when one of its operands is such a node. Its value is then an Object, a
+;; Long or a BigInteger, which exact:narrow makes an Integer again where one
+;; is needed. Every other node, marked or not, lowers as it always has.
+
+(defn- exact-int-type?
+  "Whether T is Integer, the one type exact arithmetic gives."
+  [t]
+  (contains? #{"Integer" "Integer64"} (resolve-type-alias t)))
+
+(defn- exact-operand-type?
+  "Whether T is a type exact arithmetic takes: Integer, or a Byte, Integer16
+   or Integer32, whose arithmetic gives an Integer."
+  [t]
+  (contains? #{"Integer" "Integer64" "Byte" "Integer16" "Integer32"} (resolve-type-alias t)))
+
+(defn- exact-producer?
+  "Whether EXPR is a marked node that may give an Integer too large for a
+   Long, as compiled code computes it (see nex.exact/producer?): a `when`
+   only if a branch is one, an `old` only if its operand is one (it is
+   recorded exactly then, see old-snapshot-stmts)."
+  [env expr]
+  (and (exact/producer? expr)
+       (case (:type expr)
+         :when (and (exact-int-type? (infer-type-or-any env expr))
+                    (or (exact-producer? env (:consequent expr))
+                        (exact-producer? env (:alternative expr))))
+         :old (exact-producer? env (:expr expr))
+         :binary (and (exact-int-type? (infer-type-or-any env expr))
+                      (exact-operand-type? (infer-type-or-any env (:left expr)))
+                      (exact-operand-type? (infer-type-or-any env (:right expr))))
+         ;; Unary minus keeps an Integer16's or Integer32's type: exact on an
+         ;; Integer only (a Byte cannot overflow).
+         :unary (exact-int-type? (infer-type-or-any env (:expr expr)))
+         ;; abs, min or max on an Integer, of Integers
+         :call (and (exact-int-type? (infer-type-or-any env (normalize-call-target (:target expr))))
+                    (every? #(exact-int-type? (infer-type-or-any env %)) (:args expr)))
+         false)))
+
+(defn- exact-needed?
+  "nex.exact/needs-exact?, as compiled code decides it."
+  [env big-ok? operands]
+  (or big-ok? (boolean (some #(exact-producer? env %) operands))))
+
+(defn- exact-op-const [op]
+  (ir/const-node op "String" (ir/object-jvm-type "java/lang/String")))
+
+(defn- narrow-exact
+  "IR, an exact value, as the Integer it must fit in."
+  [ir]
+  (ir/call-runtime-node "exact:narrow" [ir] "Integer" :long))
+
+(declare lower-exact-producer)
+
+(defn- lower-exact
+  "EXPR's IR for a parent aware of exact values: an Object for an
+   exact-producer?, whatever it always is otherwise."
+  [env expr]
+  (if (exact-producer? env expr)
+    (ir/with-debug (lower-exact-producer env expr) expr)
+    (lower-expression env expr)))
+
+(declare lower-exact-marked)
+
 (defn- lower-expr-binary
   [env expr]
   ;; An arithmetic operator whose left operand is a class that aliased it is
@@ -5554,6 +5626,7 @@
                            :target (:left expr)
                            :method aliased
                            :args [(:right expr)]})
+    (or (lower-exact-marked env expr)
     (let [op (:operator expr)
           [left-ir right-ir]
           (case op
@@ -5673,7 +5746,7 @@
                                "==" :ident-eq
                                "!=" :ident-neq}
                               op)
-                         left-ir right-ir nex-type jvm-type)))))
+                         left-ir right-ir nex-type jvm-type))))))
 
 (def ^:private signed-sized-negation
   "Signed fixed-width type -> [negation helper, wrapping helper]. Unary minus
@@ -5684,6 +5757,7 @@
 
 (defn- lower-expr-unary
   [env expr]
+  (or (lower-exact-marked env expr)
   (let [operand-ir (lower-expression env (:expr expr))
         nex-type (infer-type env expr)
         jvm-type (resolve-jvm-type env nex-type)
@@ -5707,7 +5781,7 @@
                           (:operator expr))
                      (unwrap-sized-ir operand-ir)
                      nex-type
-                     jvm-type))))
+                     jvm-type)))))
 
 (defn- lower-expr-if
   [env expr]
@@ -5783,9 +5857,93 @@
 ;; what evaluating it raised then (see old-snapshot-stmts).
 (defn- lower-expr-old
   [env expr]
-  (if-let [{:keys [slot err-slot nex-type jvm-type]} (get-in env [:old-locals (:old-id expr)])]
-    (ir/old-value-node slot err-slot nex-type jvm-type)
+  (if-let [{:keys [slot err-slot nex-type jvm-type exact?]} (get-in env [:old-locals (:old-id expr)])]
+    (if exact?
+      (narrow-exact (ir/old-value-node slot err-slot "Integer" jvm-type))
+      (ir/old-value-node slot err-slot nex-type jvm-type))
     (throw (ex-info "'old' can only be used in postconditions" {:expr expr}))))
+
+(declare lower-call-expr)
+
+(defn- lower-exact-producer
+  "EXPR, an exact-producer?, as an exact value (an Object)."
+  [env expr]
+  (case (:type expr)
+    :binary
+    (ir/call-runtime-node "exact:arith"
+                          [(exact-op-const (:operator expr))
+                           (lower-exact env (:left expr))
+                           (lower-exact env (:right expr))]
+                          "Integer" @object-jvm)
+
+    :unary
+    (ir/call-runtime-node "exact:neg" [(lower-exact env (:expr expr))] "Integer" @object-jvm)
+
+    :when
+    (let [[cond-env test-ir] (lower-boolean-condition env (:condition expr))]
+      (ir/if-node test-ir
+                  [(lower-exact (refine-condition-branch-env cond-env (:condition expr) :then) (:consequent expr))]
+                  [(lower-exact (refine-condition-branch-env env (:condition expr) :else) (:alternative expr))]
+                  "Integer" @object-jvm))
+
+    :old
+    (let [{:keys [slot err-slot jvm-type]} (get-in env [:old-locals (:old-id expr)])]
+      (if slot
+        (ir/old-value-node slot err-slot "Integer" jvm-type)
+        (throw (ex-info "'old' can only be used in postconditions" {:expr expr}))))
+
+    :call
+    (ir/call-runtime-node (str "exact:" (:method expr))
+                          (into [(lower-exact env (normalize-call-target (:target expr)))]
+                                (map #(lower-exact env %) (:args expr)))
+                          "Integer" @object-jvm)))
+
+(defn- lower-exact-comparison
+  "A marked comparison EXPR one of whose operands is an exact-producer?:
+   compared as the numbers they are, nil when it is not that."
+  [env expr]
+  (when (and (exact/marked? expr)
+             (contains? #{"<" "<=" ">" ">=" "=" "/="} (:operator expr))
+             (exact-needed? env false [(:left expr) (:right expr)])
+             (every? #(contains? #{"Integer" "Integer64" "Real"}
+                                 (resolve-type-alias (infer-type-or-any env %)))
+                     [(:left expr) (:right expr)]))
+    (ir/call-runtime-node "exact:compare"
+                          [(exact-op-const (:operator expr))
+                           (lower-exact env (:left expr))
+                           (lower-exact env (:right expr))]
+                          "Boolean" :boolean)))
+
+(defn- lower-exact-marked
+  "A marked node lowered by a parent not aware of exact values: narrowed
+   from its exact value when it must compute exactly, a comparison of exact
+   values, or a Real operation on one. nil when it lowers as it always has."
+  [env expr]
+  (when (exact/marked? expr)
+    (or (lower-exact-comparison env expr)
+        (let [operands (case (:type expr)
+                         :binary [(:left expr) (:right expr)]
+                         :unary [(:expr expr)]
+                         :call (cons (normalize-call-target (:target expr)) (:args expr))
+                         nil)]
+          (cond
+            (and (exact-producer? env expr)
+                 (not= :when (:type expr))
+                 (not= :old (:type expr))
+                 (exact-needed? env false operands))
+            (narrow-exact (lower-exact-producer env expr))
+
+            ;; Real arithmetic, an operand of which is exact: that operand
+            ;; becomes the Real nearest it, as anywhere a Real is needed.
+            (and (= :binary (:type expr))
+                 (exact/arithmetic? (:operator expr))
+                 (= "Real" (resolve-type-alias (infer-type-or-any env expr)))
+                 (exact-needed? env false operands))
+            (ir/call-runtime-node "exact:arith"
+                                  [(exact-op-const (:operator expr))
+                                   (lower-exact env (:left expr))
+                                   (lower-exact env (:right expr))]
+                                  "Real" :double))))))
 
 (defn- lower-expr-convert
   [env expr]
@@ -7647,6 +7805,8 @@
        (not (contains? (:fields env) (:method expr)))))
 
 (defn- lower-call-expr [env expr]
+  (or (and (contains? exact/integer-features (:method expr))
+           (lower-exact-marked env expr))
   (let [expr (cond-> expr
                (bare-builtin-call? env expr) (assoc :has-parens true))]
     (if (and (nil? (:target expr))
@@ -7669,7 +7829,7 @@
             (lower-expression env (assoc target-expr :args (:args expr))))
           (if (nil? target-expr)
             (lower-call-without-target env expr arg-irs)
-            (lower-call-with-target env expr target-expr class-target-name arg-irs)))))))
+            (lower-call-with-target env expr target-expr class-target-name arg-irs))))))))
 
 (defn- across-item-type
   "The element type `across` yields over TARGET-TYPE: the builtin collections'
@@ -8609,9 +8769,12 @@
    the body is lowered, so the body never reuses their slots."
   [env operands]
   (reduce (fn [[env1 locals] [id e]]
-            (let [[env2 local] (env-add-local env1 (str "__old_" id) (infer-type-or-any env e))
+            ;; An operand computed exactly is kept as the Object it gives.
+            (let [exact? (exact-producer? env e)
+                  [env2 local] (env-add-local env1 (str "__old_" id)
+                                              (if exact? "Any" (infer-type-or-any env e)))
                   [env3 err-slot] (alloc-temp-slot env2)]
-              [env3 (assoc locals id (assoc local :err-slot err-slot))]))
+              [env3 (assoc locals id (assoc local :err-slot err-slot :exact? exact?))]))
           [env {}]
           (map-indexed vector operands)))
 
@@ -8625,9 +8788,9 @@
   (if (:skip-contracts? env)
     [env []]
     (reduce (fn [[env' stmts] [id e]]
-              (let [{:keys [slot err-slot nex-type jvm-type]} (get old-locals id)
+              (let [{:keys [slot err-slot nex-type jvm-type exact?]} (get old-locals id)
                     clause-env (ensure-statement-bindings (scoped-child-env env') e)
-                    value-ir (lower-expression clause-env e)
+                    value-ir (if exact? (lower-exact clause-env e) (lower-expression clause-env e))
                     value-ir (if (#{"Array" "Map"} (base-type-name nex-type))
                                (ir/call-runtime-node "shallow-copy-collection"
                                                      [value-ir] nex-type jvm-type)

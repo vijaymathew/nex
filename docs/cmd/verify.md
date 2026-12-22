@@ -535,8 +535,11 @@ Z3*.
 
 Z3 is given what is known at the call: the values of the variables and
 the conditions checked there, as above. It must also show that checking
-the precondition raises nothing: that no operation overflows, and no
-divisor is 0. A condition with a part it cannot be given is not asked; a
+the precondition raises nothing: that no divisor is 0, and that a value
+used as an `Integer`, such as an argument, fits in one. Arithmetic in a
+contract does not overflow (see [Arithmetic in
+contracts](../md/SYNTAX.md#arithmetic-in-contracts)), so `a + b <=
+Integer.MAX` is no obligation. A condition with a part it cannot be given is not asked; a
 known condition with one is left out of what Z3 is told.
 
 When Z3 finds values for which the call fails, the reason says so:
@@ -595,8 +598,9 @@ contract, for every input its precondition allows. Each of these is an
 *obligation*:
 
 - each operation that may raise: an `Integer` result that does not fit in
-  64 bits (`abs` of the least `Integer` among them), a division by 0,
-  `MIN / -1`, a negative exponent given to `^`, a position given to
+  64 bits (`abs` of the least `Integer` among them; in a contract, only one
+  used as an `Integer`, such as an argument), a division by 0, `MIN / -1`
+  (in code), a negative exponent given to `^`, a position given to
   `char_at` or `substring` that is outside the string, and one given to an
   array's `get`, `set`, `add_at` or `remove` that is outside the array.
   Each is an obligation even where a part of it is something `nex verify`
@@ -605,8 +609,9 @@ contract, for every input its precondition allows. Each of these is an
   Z3 is not given powers, so whether `a ^ b` fits is known only for two
   numbers written out, as `2 ^ 10`;
 - each `assert`;
-- each clause of the `ensure`, where the body ends. A postcondition that
-  overflows fails too, though `result` is right.
+- each clause of the `ensure`, where the body ends. Its arithmetic does not
+  overflow, but a value it uses as an `Integer`, such as an argument, must
+  fit in one.
 
 ```text
 report.nex: 3 routines, 4 obligations
@@ -1656,19 +1661,21 @@ report.nex: 1 call with preconditions
   proved   0
   failed   1
 
-  line 34   percent(done, total - done)  FAILED  whole_positive: whole > 0
-            whole is total - done, which is from -9223372036854775807 to
-            999 here; Z3 finds it fails when done is 0, total is 0, and
-            share(0, 0) breaks it
+  line 12   percent(a, b - a)  FAILED  whole_positive: whole > 0
+            whole is b - a, which is 1998 or less here; Z3 finds it
+            fails when a is 0, b is 0, and share(0, 0) breaks it
 
-report.nex: 3 routines, 19 obligations
-  proved   15
+report.nex: 3 routines, 5 obligations
+  proved   3
   failed   2
-  unknown  2
 
-  quotient, line 1
-    line 20   FAILED  `(result + 1) * b` fits in an Integer
-              quotient(9223372036854775807, 1317624576693539401) breaks it
+  percent, line 1
+    line 5    FAILED  `part * 100` fits in an Integer
+              percent(92233720368547759, 1) breaks it
+
+  total_cents, line 15
+    line 19   FAILED  `dollars * 100` fits in an Integer
+              total_cents(92321855328997375) breaks it
 ```
 
 When the run does not break it, the obligation stays unknown, and the
