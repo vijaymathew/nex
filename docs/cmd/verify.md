@@ -607,7 +607,8 @@ contract, for every input its precondition allows. Each of these is an
   does not follow, as in `100 / r.to_real.round`: it is then unknown, with
   that part as the reason, unless running the routine shows it failing.
   Z3 is not given powers, so whether `a ^ b` fits is known only for two
-  numbers written out, as `2 ^ 10`;
+  numbers written out, as `2 ^ 10`. In a contract, a power fits when it has
+  at most a million bits, and the obligation says so;
 - each `assert`;
 - each clause of the `ensure`, where the body ends. Its arithmetic does not
   overflow, but a value it uses as an `Integer`, such as an argument, must
@@ -648,7 +649,8 @@ guessed at:
   a `String`, `length`, `index_of`, `contains`, `starts_with`,
   `ends_with`, `substring`, `char_at`, `trim`, `to_integer` and
   `to_string`; of an `Integer`, `to_string`, `to_integer`, `to_real`,
-  `abs`, `min` and `max`; of a `Real`, those under [Reals](#reals); of a
+  `abs`, `min`, `max`, `can_add`, `can_subtract` and `can_multiply`; of a
+  `Real`, those under [Reals](#reals); of a
   `Char`, `to_string` and `to_integer`; of a `Boolean`, `to_string`; and
   of an array (see [Arrays](#arrays)). The reason names it;
 - a block with a `rescue`: what it asks is not checked, and what it

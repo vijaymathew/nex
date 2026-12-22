@@ -35,6 +35,7 @@
             [nex.refinements :as refs]
             [nex.smt :as smt]
             [nex.static-contracts :as sc]
+            [nex.types.runtime :as rt]
             [nex.z3 :as z3]
             [nex.z3-install :as z3-install]))
 
@@ -969,12 +970,14 @@
       :variant-decreases (str "each pass makes variant `" text "` smaller")
       :recursion (str "the recursion ends: `" text "` makes the variant of " (:called o)
                       " smaller, and not below 0")
-      :overflow (str "`" text "` fits in an Integer" (phase-text phase))
+      :overflow (if (:limit? o)
+                  (str "`" text "` has at most " rt/exact-power-bits " bits" (phase-text phase))
+                  (str "`" text "` fits in an Integer" (phase-text phase)))
       :power (str "`" text "` has an exponent that is not negative" (phase-text phase))
       :conversion (str "`" text "` has an Integer value: not NaN, not infinite, and in range"
                        (phase-text phase))
       :division (str "`" text "` divides by a number other than 0"
-                     (when (= "/" (:operator node)) ", and is not MIN / -1")
+                     (when (and (= "/" (:operator node)) (not (:exact? o))) ", and is not MIN / -1")
                      (phase-text phase))
       :index (str "`" text "` is within the " (if (= :array (:in o)) "array" "string")
                   (phase-text phase))

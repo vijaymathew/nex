@@ -28,6 +28,13 @@
 ;; instead, and an environment with an empty range is nil: no values reach
 ;; that point of the program.
 ;;
+;; In a contract, arithmetic does not overflow (nex.exact), and the result
+;; of an operation there is a range of the exact values, whose bounds may be
+;; outside the Integer range (exact-range). Such a range only reaches what
+;; takes an exact value: arithmetic and comparisons in the contract. Every
+;; other use of an Integer in a contract, as a feature's argument, is not
+;; followed here.
+;;
 ;; An Integer range may leave out a few values from its middle, its
 ;; :excluded set, so that `b /= 0` can be known of a `b` that may be
 ;; negative or positive. Arithmetic ignores them, which is never too
@@ -217,10 +224,14 @@
     (= :none b) a
     (or (= :unknown a) (= :unknown b) (not= (:kind a) (:kind b))) :unknown
     :else (case (:kind a)
-            ;; A value stays out only when it is in neither.
-            :int (with-excluded (min (:lo a) (:lo b)) (max (:hi a) (:hi b))
-                   (remove #(or (in-range? a %) (in-range? b %))
-                           (concat (:excluded a) (:excluded b))))
+            ;; A value stays out only when it is in neither. An exact range
+            ;; past the Integer range (exact-range) is kept whole.
+            :int (let [lo (min (:lo a) (:lo b)) hi (max (:hi a) (:hi b))]
+                   (if (or (< lo MIN) (> hi MAX))
+                     {:kind :int :lo lo :hi hi}
+                     (with-excluded lo hi
+                       (remove #(or (in-range? a %) (in-range? b %))
+                               (concat (:excluded a) (:excluded b))))))
             :bool (boolean-values (into (:values a) (:values b)))
             :char (if (= a b) a :unknown)
             :real (let [nums (filter :lo [a b])]
@@ -265,18 +276,19 @@
 
 (def ^:private ^:dynamic *in-contract*
   "True while evaluate follows an operation in a contract clause, which
-   computes without overflow (nex.exact)."
+   computes without overflow (nex.exact). Each of its operands is one too,
+   or a name or literal: so its parent, in the clause, takes its exact value."
   false)
 
 (defn- exact-range
   "The result of an Integer operation whose results, computed without
    overflow, lie from LO to HI. Results outside the Integer range raise,
-   except in a contract, where they are values: nothing is known of the
-   result then, as the ranges here are of Integers."
+   except in a contract, where they are values: the range is then of those
+   values, with bounds outside the Integer range."
   [lo hi raises?]
   (let [overflows? (or (< lo MIN) (> hi MAX))]
     (if (and overflows? *in-contract*)
-      unknown
+      (result {:kind :int :lo lo :hi hi} raises?)
       (result (or (int-range lo hi) :none) (or raises? overflows?)))))
 
 (defn- divisor-parts
@@ -308,9 +320,17 @@
    divisor raises."
   [a b]
   (let [parts (divisor-parts b)
-        raises? (in-range? b 0)]
+        raises? (in-range? b 0)
+        beyond? #(or (< (:lo %) MIN) (> (:hi %) MAX))]
     (cond
       (empty? parts) (result :none true)
+      ;; An exact operand (exact-range): the remainder is no larger than
+      ;; the dividend, and has its sign.
+      (or (beyond? a) (beyond? b))
+      (result {:kind :int
+               :lo (if (neg? (:lo a)) (:lo a) 0)
+               :hi (if (pos? (:hi a)) (:hi a) 0)}
+              raises?)
       (and (singleton? a) (singleton? b))
       (result (let [r (rem (bigint (:lo a)) (bigint (:lo b)))] (int-range r r)) false)
       :else

@@ -18,10 +18,15 @@
    The evaluator must agree with the runtime exactly, or it would reject a
    program that works. It handles `Integer`, `Boolean` and `Char` constants
    only, and an operation that would raise at runtime (an overflow, a zero
-   divisor) is unknown rather than false."
+   divisor) is unknown rather than false. In a contract, arithmetic does not
+   overflow (nex.exact): a marked operation computes exactly there, and its
+   value, which may be a BigInteger, reaches only the marked arithmetic and
+   comparisons around it."
   (:require [clojure.string :as str]
+            [nex.exact :as exact]
             [nex.fmt :as fmt]
-            [nex.ranges :as ranges :refer [bound-name]]))
+            [nex.ranges :as ranges :refer [bound-name]]
+            [nex.types.runtime :as rt]))
 
 (def ^:private substitutable-types
   "The parameter types whose arguments the evaluator can hold. A parameter of
@@ -54,36 +59,65 @@
 
 (declare evaluate)
 
+(defn- exact-integers?
+  "Whether A and B are Integers a contract's exact arithmetic gives: Longs,
+   or BigIntegers too large for one."
+  [a b]
+  (and (or (instance? Long a) (instance? BigInteger a))
+       (or (instance? Long b) (instance? BigInteger b))))
+
+(defn- evaluate-exact
+  "Marked arithmetic or comparison OPERATOR on L and R (nex.exact): exactly,
+   on Integers. nil when it is not that, or the operation raises."
+  [operator l r]
+  (when (exact-integers? l r)
+    (case operator
+      "=" (= l r)
+      "/=" (not= l r)
+      "<" (< l r)
+      "<=" (<= l r)
+      ">" (> l r)
+      ">=" (>= l r)
+      ("+" "-" "*") (rt/exact-arithmetic operator l r)
+      ("/" "%") (when-not (zero? r) (rt/exact-arithmetic operator l r))
+      nil)))
+
+(defn- evaluate-plain
+  [operator l r]
+  (case operator
+    ;; A definite false on either side settles `and`, whatever the other
+    ;; side would do: the call fails either way.
+    "and" (cond (or (false? l) (false? r)) false
+                (and (true? l) (true? r)) true)
+    "or" (cond (or (true? l) (true? r)) true
+               (and (false? l) (false? r)) false)
+    "implies" (cond (or (false? l) (true? r)) true
+                    (and (true? l) (false? r)) false)
+    "=" (when (same-kind? l r) (= l r))
+    "/=" (when (same-kind? l r) (not= l r))
+    "<" (when (integers? l r) (< l r))
+    "<=" (when (integers? l r) (<= l r))
+    ">" (when (integers? l r) (> l r))
+    ">=" (when (integers? l r) (>= l r))
+    "+" (when (integers? l r) (exact (Math/addExact (long l) (long r))))
+    "-" (when (integers? l r) (exact (Math/subtractExact (long l) (long r))))
+    "*" (when (integers? l r) (exact (Math/multiplyExact (long l) (long r))))
+    ;; Truncating, as the runtime's div-long; MIN / -1 overflows.
+    "/" (when (and (integers? l r) (not (zero? r))
+                   (not (and (= l Long/MIN_VALUE) (= r -1))))
+          (quot l r))
+    ;; The dividend's sign, as the runtime's mod-long; MIN % -1 is 0.
+    "%" (when (and (integers? l r) (not (zero? r)))
+          (rem l r))
+    nil))
+
 (defn- evaluate-binary
-  [bindings {:keys [operator left right]}]
+  [bindings {:keys [operator left right] :as node}]
   (let [l (evaluate bindings left)
         r (evaluate bindings right)]
-    (case operator
-      ;; A definite false on either side settles `and`, whatever the other
-      ;; side would do: the call fails either way.
-      "and" (cond (or (false? l) (false? r)) false
-                  (and (true? l) (true? r)) true)
-      "or" (cond (or (true? l) (true? r)) true
-                 (and (false? l) (false? r)) false)
-      "implies" (cond (or (false? l) (true? r)) true
-                      (and (true? l) (false? r)) false)
-      "=" (when (same-kind? l r) (= l r))
-      "/=" (when (same-kind? l r) (not= l r))
-      "<" (when (integers? l r) (< l r))
-      "<=" (when (integers? l r) (<= l r))
-      ">" (when (integers? l r) (> l r))
-      ">=" (when (integers? l r) (>= l r))
-      "+" (when (integers? l r) (exact (Math/addExact (long l) (long r))))
-      "-" (when (integers? l r) (exact (Math/subtractExact (long l) (long r))))
-      "*" (when (integers? l r) (exact (Math/multiplyExact (long l) (long r))))
-      ;; Truncating, as the runtime's div-long; MIN / -1 overflows.
-      "/" (when (and (integers? l r) (not (zero? r))
-                     (not (and (= l Long/MIN_VALUE) (= r -1))))
-            (quot l r))
-      ;; The dividend's sign, as the runtime's mod-long; MIN % -1 is 0.
-      "%" (when (and (integers? l r) (not (zero? r)))
-            (rem l r))
-      nil)))
+    (if (and (exact/marked? node) (exact-integers? l r))
+      (evaluate-exact operator l r)
+      (evaluate-plain operator l r))))
 
 (defn evaluate
   "The value of NODE when BINDINGS (name -> constant) settle it: a Long, a
@@ -98,7 +132,9 @@
       (:identifier :call) (when-let [n (bound-name node)] (get bindings n))
       :unary (let [v (evaluate bindings (:expr node))]
                (case (:operator node)
-                 "-" (when (instance? Long v) (exact (Math/negateExact (long v))))
+                 "-" (cond
+                       (exact/marked? node) (when (exact-integers? v v) (rt/exact-negate v))
+                       (instance? Long v) (exact (Math/negateExact (long v))))
                  "not" (when (boolean? v) (not v))
                  nil))
       :binary (evaluate-binary bindings node)
