@@ -127,7 +127,7 @@ print(a ^ 3)         -- 74088
 
 `/` and `%` round toward zero, as `Integer`'s do, so `-7 / 2` is `-3` and `-7 % 2` is `-1`.
 
-Most features have a contract, so a mistake in using one shows where it is made. They run Java code, so `nex check` calls them only with `--allow-effects`.
+Most features have a contract, so a mistake in using one shows where it is made. `nex verify` follows a `Big_Integer` as the number it is, with each feature as what it computes, and each precondition as an obligation of the routine that calls the feature (see [Big integers](../cmd/verify.md#big-integers)). `nex check` calls the routines that use one. It tests the class itself only with `--allow-effects`, since its features run Java code.
 
 ### Methods
 

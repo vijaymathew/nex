@@ -8,6 +8,7 @@
             [nex.field-shadowing :as field-shadowing]
             [nex.fmt :as fmt]
             [nex.ghost :as ghost]
+            [nex.intern :as intern]
             [nex.redeclare :as redeclare]
             [nex.contracts :as contracts]
             [nex.static-contracts :as static-contracts]
@@ -256,10 +257,15 @@
   (when *effects*
     (swap! (:log *effects*) conj entry)))
 
+(def ^:dynamic *checking-source-file*
+  "The interned file whose class or function is being checked, or nil in the
+   entry file (see with-source-file)."
+  nil)
+
 (defn- note-routine-effect!
   "Add EFFECT to what the routine being checked does."
   [effect]
-  (when (and *effects* *current-routine*)
+  (when (and *effects* *current-routine* (not (intern/effect-free-library? *checking-source-file*)))
     (swap! (:notes *effects*) update *current-routine*
            #(merge-with into (or % {}) (select-keys effect [:changes :outside :calls])))))
 
@@ -713,8 +719,18 @@
          second)))
 
 (defn- function-class-defs
+  "The classes FUNCTIONS are checked as, each with its function's
+   :source-file (nex.intern stamps the function, not the class made for
+   it): so a function an interned file declares is checked as that file's
+   (with-source-file), as its classes are, and not as the entry file's,
+   whose routines nex verify proves and whose calls it checks."
   [functions]
-  (keep :class-def functions))
+  (keep (fn [f]
+          (when-let [c (:class-def f)]
+            (if-let [source (:source-file f)]
+              (assoc c :source-file source)
+              c)))
+        functions))
 
 (defn- ambiguous-class-names
   "Bare names that resolve to more than one distinct interned class, from the
@@ -1100,11 +1116,6 @@
    IdentityHashMap}. An entry is {:name n :type T} for a variable, or
    {:name m :type T :call? true :target-type T' :current-class C} for a
    call, keyed by where the name starts (see record-expression-type!)."
-  nil)
-
-(def ^:dynamic *checking-source-file*
-  "The interned file whose class or function is being checked, or nil in the
-   entry file (see with-source-file)."
   nil)
 
 (defn- with-source-file
@@ -3027,6 +3038,8 @@
                 :else opaque))]
       (walk condition))))
 
+(declare library-big-integer?)
+
 (defn- record-call-site!
   "For `nex verify` (*call-sites*), record a call in the entry file of
    CALLEE, a :function, :constructor or :method (KIND) of class
@@ -3037,7 +3050,15 @@
    say of the names it reads, and the conditions known here. :reached? is
    false where no state gets."
   [env callee kind callee-class receiver assertions params args]
-  (when (and *call-sites* (nil? *checking-source-file*) (seq assertions))
+  (when (and *call-sites* (nil? *checking-source-file*) (seq assertions)
+             ;; In a routine, nex.prove follows a feature of the library's
+             ;; Big_Integer as what it computes, each precondition an
+             ;; obligation of the routine's: all but from_java's, which
+             ;; asks what a Java object is.
+             (not (and *current-routine*
+                       (or (= "math.Big_Integer" callee-class)
+                           (library-big-integer? env callee-class))
+                       (not (str/ends-with? (str callee) ".from_java")))))
     (let [arguments (call-arguments env params args true)]
       (swap! *call-sites* conj
              {:callee callee
@@ -3820,6 +3841,19 @@
           (swap! *instances* assoc n {:base base :bindings (zipmap params ks)})
           [:ref n]))))))
 
+(defn library-big-integer?
+  "Whether T, an expanded type, is the class math/Big_Integer that ships
+   with Nex (lib/math/big_integer.nex), interned by that path: not a class
+   of that name of the program's own, nor one interned by its bare name,
+   whose features may compute anything."
+  [env t]
+  (and (= "Big_Integer" (if (map? t)
+                          (when (and (empty? (:type-args t)) (not (:detachable t))) (:base-type t))
+                          t))
+       (= "math.Big_Integer"
+          (try (:qualified-name (env-lookup-class env "Big_Integer"))
+               (catch clojure.lang.ExceptionInfo _ nil)))))
+
 (defn- prove-kind
   "The kind of value nex.prove follows a value of type T as: type-kind's,
    :char for a Char, [:array k] for an Array (not detachable) of a type of
@@ -3827,7 +3861,8 @@
    C, [:ref C :nil] when the type is detachable, `?C`. A Map (not
    detachable) whose keys are Integers, Booleans, Strings or Chars is
    [:map k v], with v the kind of its values when they are of one of those,
-   an array of them, or an attached object; a Set of them, [:set k]."
+   an array of them, or an attached object; a Set of them, [:set k]. The
+   library's Big_Integer is :big, but not as an array's element."
   [env t]
   (or (type-kind env t)
       (when (or (string? t) (map? t))
@@ -3836,6 +3871,9 @@
           (cond
             (= "Char" e) :char
             (= "Real" e) :real
+            ;; the library's math/Big_Integer: a Z3 integer, its features
+            ;; translated as what they compute (nex.prove, Big_Integer)
+            (library-big-integer? env e) :big
             ;; a function, [:fn arity result-kind], the kind nil when it
             ;; returns nothing or what is not followed
             (and (map? e) (= "Function" (:base-type e)) (not (:detachable e))
@@ -3861,7 +3899,7 @@
             (and (map? e) (= "Array" (:base-type e)) (not (:detachable e))
                  (= 1 (count (or (:type-args e) (:type-params e)))))
             (let [k (prove-kind env (first (or (:type-args e) (:type-params e))))]
-              (when (or (keyword? k) (and (vector? k) (= :tparam (first k)))) [:array k]))
+              (when (or (and (keyword? k) (not= :big k)) (and (vector? k) (= :tparam (first k)))) [:array k]))
             (and (map? e) (#{"Map" "Set"} (:base-type e)) (not (:detachable e)))
             (let [args (or (:type-args e) (:type-params e))
                   scalar? #{:int :bool :str :char}

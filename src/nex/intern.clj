@@ -13,6 +13,18 @@
             [nex.parser :as parser])
   (:import [clj_antlr ParseError]))
 
+(defn effect-free-library?
+  "Whether the routines of the interned file F (a path) change nothing and
+   read nothing from outside, whatever their Java code calls: the
+   library's math/Big_Integer (lib/math/big_integer.nex), whose objects
+   never change. Else its `equals`, `hash`, `compare` and `to_string`,
+   which the built-in collections and `print` call by themselves, would be
+   taken to change anything, and nex verify to know nothing an array holds
+   after any call in a program that interns it; nex check would not call
+   them."
+  [f]
+  (boolean (and f (str/ends-with? (str/replace (str f) "\\" "/") "/lib/math/big_integer.nex"))))
+
 (defn- lowercase-filename
   [class-name]
   (-> class-name str/lower-case))

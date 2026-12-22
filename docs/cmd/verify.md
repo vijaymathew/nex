@@ -640,9 +640,9 @@ returns. That it does return is shown by its variant (see
 [Recursion](#recursion)).
 
 A routine is proved when each of its parameters is an `Integer`, a
-`Boolean`, a `String`, a `Char`, a `Real`, an `Array` of one of these, or an object
-of one of the program's classes (see [Objects](#objects)), and it has no
-`rescue`. What `nex verify` does not follow yet is reported instead of
+`Boolean`, a `String`, a `Char`, a `Real`, an `Array` of one of these, a
+[`Big_Integer`](#big-integers), or an object of one of the program's
+classes (see [Objects](#objects)), and it has no `rescue`. What `nex verify` does not follow yet is reported instead of
 guessed at:
 
 - a field of a type not followed, or a feature call other than these: of
@@ -737,6 +737,64 @@ Z3 decides comparisons and sums quickly, but often gives up on a product
 or a quotient of two values; a map with `Real` keys and a set of `Real`s
 are not followed. In a call's precondition, a `Real` is still decided only
 by what is known of its range (see [What it proves](#what-it-proves)).
+
+### Big integers
+
+A `Big_Integer` of the library (`intern math/Big_Integer`) is followed as
+the number it is, with no limit on its size, and each of its features as
+what it computes: `+ - * / %` and their names, `negated`, `abs`, `sign`,
+`is_zero`, `compare`, `equals`, the comparisons, `fits_integer`,
+`to_integer`, `to_real`, `to_string`, and `from_integer` and
+`from_string` to make one. Of `gcd` and `bit_length`, only what their
+postconditions say is known.
+
+```nex
+intern math/Big_Integer
+
+function factorial(n: Integer): Big_Integer
+  require
+    not_negative: n >= 0 and n < 1000
+  do
+    result := create Big_Integer.from_integer(1)
+    from
+      let i := 1
+    invariant
+      positive: result.sign > 0
+      counted: i >= 1 and i <= n + 1
+    variant
+      n + 1 - i
+    until
+      i > n
+    do
+      result := result * create Big_Integer.from_integer(i)
+      i := i + 1
+    end
+  ensure
+    positive: result.sign > 0
+  end
+```
+
+Here every obligation is proved. A precondition of one of its features is
+an obligation of the routine that calls it, as dividing by zero is for an
+`Integer`: a divisor that is not zero for `/`, `%`, `quotient` and
+`remainder`; a value that fits for `to_integer`; digits for
+`from_string`; and, for `^` and `power`, an exponent that is not negative
+and a result of at most a million bits. The size of a power is known
+only for numbers written out, as in `2 ^ 64`, or a base of `-1`, `0` or
+`1`: so `x ^ 2` is unknown, and `x * x` is the way to write it. Where Z3
+finds that one may fail, `nex verify` runs the routine with a
+`Big_Integer` made from Z3's number:
+
+```text
+  half_of, line 3
+    line 5    FAILED  `(create Big_Integer.from_integer(n)) / (create Big_Integer.from_integer(d))` divides by a number other than 0
+              half_of(-984, 0) breaks it
+```
+
+A class of the program's own called `Big_Integer`, or one interned by its
+bare name, is an object like any other. A precondition about
+`Big_Integer`s, in a call of a routine that has one, is checked when the
+program runs: in the call, `nex verify` leaves it unknown.
 
 ### Arrays
 
@@ -1781,7 +1839,8 @@ holds.
 
 ## What is not verified
 
-- Calls in files that `FILE` interns. Verify those files on their own.
+- Routines and calls in files that `FILE` interns. Verify those files on
+  their own.
 - Calls through `super`, and calls of a function held in a variable.
 - Routines that take or return something `nex verify` does not follow yet,
   such as an array of arrays, and routines with a `rescue`. Calls inside

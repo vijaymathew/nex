@@ -80,7 +80,10 @@
 ;; Terms
 
 (def ^:private default-values
-  {:int "0" :bool "false" :str "\"\"" :char (smt/char-literal 0) :real "(_ +zero 11 53)"})
+  {:int "0" :bool "false" :str "\"\"" :char (smt/char-literal 0) :real "(_ +zero 11 53)"
+   ;; a Big_Integer has none: the type checker sees to it that one is
+   ;; assigned before it is read
+   :big "0"})
 
 (declare tparam fn-kind opt-kind none-of)
 
@@ -283,7 +286,8 @@
       :tparam (tparam-sort-name (second sort))
       :opt (str "|Opt:" (opt-tag (second sort)) "|")
       :fn "|Fn|")
-    ({:int "Int" :bool "Bool" :str "String" :char "String" :real "Float64" :lengths "(Array Int Int)" :nil "Int"} sort)))
+    ({:int "Int" :bool "Bool" :str "String" :char "String" :real "Float64" :lengths "(Array Int Int)" :nil "Int"
+      :big "Int"} sort)))
 
 (defn- value-facts
   "What holds of every value TERM of kind KIND: an Integer fits in 64 bits,
@@ -421,7 +425,7 @@
     (into {} (keep (fn [sym]
                      (let [o (get origins sym)]
                        (when (and (:loop o)
-                                  (#{:int :bool :str :char :real} (get decls (subs sym 1 (dec (count sym))))))
+                                  (#{:int :bool :str :char :real :big} (get decls (subs sym 1 (dec (count sym))))))
                          [(subs sym 1 (dec (count sym))) (select-keys o [:name :at])]))))
           (distinct (re-seq #"\|nex#\d+\|" term)))))
 
@@ -2436,6 +2440,144 @@
         (when (= :real (:sort v))
           (real-feature ctx node v as guard mode value))))))
 
+(declare literal-int)
+
+(def ^:private big-power-bits
+  "The most bits a Big_Integer's `power` may give: its precondition
+   not_too_large (lib/math/big_integer.nex)."
+  1000000)
+
+(defn- big-power-allowed?
+  "Whether Big_Integer's `power` accepts base A and exponent B, both
+   known: its preconditions not_negative, fits_java and not_too_large."
+  [a b]
+  (let [bits (.bitLength (.abs (biginteger a)))]
+    (and (>= b 0) (<= b Integer/MAX_VALUE)
+         (or (<= bits 1) (<= (* (bigint b) bits) big-power-bits)))))
+
+(defn- big-power
+  "`l ^ r`, or `l.power(r)`, of the Big_Integer L and the Integer R: an
+   exponent that is not negative, an obligation (:power), and one that
+   keeps the result within big-power-bits (:overflow :limit?), which only
+   a known base and exponent, or a base of -1, 0 or 1, can show. Its value
+   is written out for a known base and exponent, and as a product for a
+   known exponent up to 4; else a Big_Integer nothing is known of."
+  [ctx node l r guard mode]
+  (let [a (literal-int (:term l)) b (literal-int (:term r))
+        t (:term l) n (:term r)]
+    (check! ctx mode guard (str "(>= " n " 0)") {:kind :power :node node :requires #{"not_negative"}})
+    (check! ctx mode guard
+            (cond
+              (and a b) (if (big-power-allowed? a b) "true" "false")
+              (and a (<= -1 a 1)) (str "(<= " n " " Integer/MAX_VALUE ")")
+              ;; no bits at all: 0 * bit_length
+              (= 0 b) "true"
+              :else (:term (fresh! ctx :bool {:opaque node})))
+            {:kind :overflow :node node :limit? true :requires #{"fits_java" "not_too_large"}})
+    (cond
+      (and a b (big-power-allowed? a b) (<= (* (bigint b) (inc (.bitLength (.abs (biginteger a))))) 4096))
+      {:sort :big :term (smt/int-literal (.pow (biginteger a) (int b)))}
+      (and b (<= 0 b 4))
+      {:sort :big :term (if (zero? b) "1" (str "(* " (str/join " " (repeat b t)) ")"))}
+      (and a (<= -1 a 1))
+      {:sort :big :term (case (long a)
+                          0 (str "(ite (= " n " 0) 1 0)")
+                          1 "1"
+                          -1 (str "(ite (= (mod " n " 2) 0) 1 (- 1))"))}
+      :else (fresh! ctx :big {:opaque node}))))
+
+(defn- big-feature
+  "NODE, a call of a feature of V, a Big_Integer (lib/math/big_integer.nex),
+   as what it computes, on Z3's integers, which are exact as a Big_Integer
+   is: nil when it is not one followed. Where a precondition of the
+   feature may fail, an obligation: a divisor that is not zero
+   (:division), a value that fits in an Integer for `to_integer`
+   (:overflow), and `power`'s (big-power). METHOD, when given, is the
+   feature an operator NODE stands for."
+  ([ctx node v as guard mode] (big-feature ctx node (:method node) v as guard mode))
+  ([ctx node method v as guard mode]
+  (let [bad (some #(when (or (nil? (:sort %)) (:opaque %)) %) as)
+        [a] (map :term as)
+        t (:term v)
+        value (fn [sort term] (apply with-opaque {:sort sort :term term} v as))
+        divided (fn [op]
+                  (check! ctx mode guard (str "(not (= " a " 0))") {:kind :division :node node :exact? true
+                                                                     :requires #{"divisor_not_zero"}})
+                  (value :big (str "(" op " " t " " a ")")))]
+    (if bad
+      {:opaque (or (:opaque bad) node)}
+      (case [method (mapv :sort as)]
+        ["plus" [:big]] (value :big (str "(+ " t " " a ")"))
+        ["minus" [:big]] (value :big (str "(- " t " " a ")"))
+        ["times" [:big]] (value :big (str "(* " t " " a ")"))
+        ["quotient" [:big]] (divided "nex-div")
+        ["remainder" [:big]] (divided "nex-mod")
+        ["power" [:int]] (apply with-opaque (big-power ctx node v (first as) guard mode) v as)
+        ["negated" []] (value :big (str "(- " t ")"))
+        ["abs" []] (value :big (str "(abs " t ")"))
+        ["sign" []] (value :int (str "(ite (> " t " 0) 1 (ite (< " t " 0) (- 1) 0))"))
+        ["is_zero" []] (value :bool (str "(= " t " 0)"))
+        ["fits_integer" []] (value :bool (str "(int64 " t ")"))
+        ["to_integer" []] (do (check! ctx mode guard (str "(int64 " t ")") {:kind :overflow :node node
+                                                                            :requires #{"fits"}})
+                              (value :int t))
+        ;; rounded to the nearest double, ties to even, infinite past the
+        ;; largest, as BigInteger.doubleValue converts
+        ["to_real" []] (value :real (str "((_ to_fp 11 53) RNE (to_real " t "))"))
+        ;; its digits, however many: not nex-digit-count's, which stops at
+        ;; an Integer's 19
+        ["to_string" []]
+        (let [n (str "(abs " t ")")
+              d (made! ctx [:big-digits t]
+                       (fn []
+                         (let [d (:term (fresh! ctx :str nil))]
+                           (assume! ctx "true" (str "(and (= " d " (str.from_int " n "))"
+                                                    " (= (str.to_int " d ") " n "))"))
+                           d)))]
+          (value :str (str "(ite (>= " t " 0) " d " (str.++ \"-\" " d "))")))
+        ["compare" [:big]] (value :int (str "(ite (< " t " " a ") (- 1) (ite (= " t " " a ") 0 1))"))
+        ["equals" [:big]] (value :bool (str "(= " t " " a ")"))
+        ;; what is known of these, as their postconditions say
+        ["bit_length" []]
+        (value :int (made! ctx [:bit-length t]
+                           (fn []
+                             (let [b (:term (fresh! ctx :int {:opaque node}))]
+                               (assume! ctx "true" (str "(and (>= " b " 0) (= (= " b " 0) (= " t " 0)))"))
+                               b))))
+        ["gcd" [:big]]
+        (value :big (made! ctx [:gcd t a]
+                           (fn []
+                             (let [g (:term (fresh! ctx :big {:opaque node}))]
+                               (assume! ctx "true" (str "(and (>= " g " 0) (= (= " g " 0) (and (= " t " 0) (= " a " 0))))"))
+                               g))))
+        nil)))))
+
+(defn- big-create
+  "NODE, `create Big_Integer.c(...)`, its arguments translated to AS, as
+   the number it makes: `from_integer`'s argument; `from_string`'s value,
+   where the String is digits after an optional `-`, which its precondition
+   digits asks (an obligation, :callee-require); `from_java`'s, a
+   Big_Integer nothing is known of."
+  [ctx node as guard mode]
+  (let [[a] as
+        value (fn [term] (apply with-opaque {:sort :big :term term} as))]
+    (cond
+      (some #(or (nil? (:sort %)) (:opaque %)) as)
+      (if (= "from_java" (:constructor node))
+        (fresh! ctx :big {:opaque node})
+        {:opaque (or (some :opaque as) node)})
+      (and (= "from_integer" (:constructor node)) (= [:int] (mapv :sort as)))
+      (value (:term a))
+      (and (= "from_string" (:constructor node)) (= [:str] (mapv :sort as)))
+      (let [s (:term a)
+            digits (fn [x] (str "(str.in_re " x " (re.+ (re.range \"0\" \"9\")))"))
+            rest (str "(str.substr " s " 1 (- (str.len " s ") 1))")]
+        (check! ctx mode guard (str "(or " (digits s) " (and (str.prefixof \"-\" " s ") " (digits rest) "))")
+                {:kind :callee-require :node node :called "Big_Integer.from_string" :label "digits"
+                 :clause-text "is_integer_text(s)" :requires #{"digits"}})
+        (value (str "(ite (str.prefixof \"-\" " s ") (- (str.to_int " rest ")) (str.to_int " s "))")))
+      :else (fresh! ctx :big {:opaque node}))))
+
 (defn- fn-literal? [node]
   (and (map? node) (= :anonymous-function (:type node))))
 
@@ -2763,6 +2905,8 @@
           (string-feature ctx node s as guard mode)
           (#{:int :bool :char :real} (:sort s))
           (value-feature ctx node s as guard mode)
+          (= :big (:sort s))
+          (big-feature ctx node s as guard mode)
           (and k (followed? ctx k))
           (array-feature ctx node s k as guard mode)
           (and (collection? (:sort s)) (followed-collection? ctx (:sort s)))
@@ -2889,7 +3033,8 @@
               {:sort :bool :term (if (= "==" operator) eq (negate eq))}))
           ("<" "<=" ">" ">=")
           (cond
-            (= :int ls rs)
+            ;; a Big_Integer's, from its `compare`, by value
+            (or (= :int ls rs) (= :big ls rs))
             {:sort :bool :term (str "(" operator " " lt " " rt ")")}
             ;; false when either is NaN
             (= :real ls rs)
@@ -2909,6 +3054,9 @@
               (when-not (exact-value? node)
                 (check! ctx mode guard (str "(int64 " term ")") {:kind :overflow :node node}))
               {:sort :int :term term})
+            ;; a Big_Integer's `plus`, `minus` and `times` (`alias`): exact
+            (= :big ls rs)
+            {:sort :big :term (str "(" operator " " lt " " rt ")")}
             (and (= "+" operator) (= :str ls rs))
             {:sort :str :term (str "(str.++ " lt " " rt ")")}
             ;; rounded to the nearest double, ties to even; nothing raises
@@ -2916,6 +3064,8 @@
             {:sort :real :term (str "(" ({"+" "fp.add" "-" "fp.sub" "*" "fp.mul"} operator) " RNE " lt " " rt ")")}
             :else {:opaque node})
           ("/" "%")
+          (if (= :big ls rs)
+            (big-feature ctx node (if (= "/" operator) "quotient" "remainder") l [r] guard mode)
           (if (= :real ls rs)
             (if (= "/" operator)
               {:sort :real :term (str "(fp.div RNE " lt " " rt ")")}
@@ -2928,10 +3078,11 @@
                                  (when (and (= "/" operator) (not (exact-value? node)))
                                    (str "(int64 " term ")"))])
                       {:kind :division :node node :exact? (exact-value? node)})
-              {:sort :int :term term})))
+              {:sort :int :term term}))))
           "^"
           (cond
             (= :int ls rs) (power ctx node l r guard mode)
+            (and (= :big ls) (= :int rs)) (big-power ctx node l r guard mode)
             (some #{:real} [ls rs]) (fresh! ctx :real {:opaque node})
             :else {:opaque node})
           {:opaque node})))))
@@ -3019,6 +3170,9 @@
                     (assume! ctx guard (elements-in c len (keys-of ctx [:set ak] (:term e) node)))
                     (assume! ctx guard (str "(and (<= " m " " len ") (= (= " m " 0) (= " len " 0)))"))
                     e)
+                  ;; a Big_Integer (lib/math/big_integer.nex): the number made
+                  (= :big (node-kind ctx node))
+                  (big-create ctx node as guard mode)
                   :else
                 (if (and (= "Array" (:class-name node)) (= "filled" (:constructor node)) (= 2 (count as))
                          (= :int (:sort n)) (#{:int :bool :str :char :real} k) (followed? ctx k))

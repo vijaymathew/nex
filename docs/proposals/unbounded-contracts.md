@@ -434,6 +434,32 @@ One branch per step, off `main`.
 4. **`Big_Integer` in `nex verify`** (optional). Follow it as a Z3
    integer, so a routine computing with one can be proved.
 
+   *Done in step 4:* the type checker gives the library's class (interned
+   as `math/Big_Integer`, so its qualified name is `math.Big_Integer`) the
+   kind `:big`, a Z3 integer, but not as an array's element; a class of
+   that name of the program's own stays an object. nex.prove translates
+   each feature as what it computes (`gcd` and `bit_length` by their
+   postconditions only), the operators that stand for them, and
+   `from_integer` and `from_string`. A feature's precondition is an
+   obligation of the calling routine, and its call is left out of the
+   call sites, but for `from_java`'s, which asks what a Java object is;
+   top-level calls stay call sites. The size of a power is shown only for
+   a known base and exponent, a base of -1, 0 or 1, or an exponent of 0:
+   `bit_length` has no Z3 term. A run that confirms a failure makes a
+   `Big_Integer` parameter from Z3's digits, and counts a precondition
+   violation of the feature at that call, or at the operator (the
+   interpreter now notes an aliased operator's failure as the operator's).
+   Three bugs it exposed were fixed: the library's Java code was taken to
+   change anything (now exempt, in the type checker's effects and in
+   nex check's, by nex.intern/effect-free-library?), which made array
+   proofs fail in any program that interned it and kept `nex check` from
+   calling routines that used it; and a free function of an interned file
+   was checked as the entry file's (its class lacked the function's
+   :source-file), so nex verify proved it and checked its calls. A
+   precondition about Big_Integers is still left unknown at a call: the
+   call-site check (smt.clj) takes only constants and names as arguments,
+   and knows no facts of a Big_Integer.
+
 ## Testing plan
 
 - **Agreement with exact arithmetic.** Random expressions over `Integer`

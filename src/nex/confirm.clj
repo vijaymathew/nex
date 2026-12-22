@@ -55,6 +55,8 @@
     :bool {:t :bool :v (boolean v)}
     :real {:t :real :v (if (double? v) v 0.0)}
     :str {:t :str :v (if (string? v) v "")}
+    ;; the library's Big_Integer (nex.prove), made from its digits
+    :big {:t :fn :text (str "create Big_Integer.from_string(\"" (if (integer? v) v 0) "\")")}
     :char (let [cp (if (and (string? v) (= 1 (.codePointCount ^String v 0 (count v))))
                      (.codePointAt ^String v 0)
                      (int \a))]
@@ -171,10 +173,19 @@
   (and (some? a) (= a b)
        (= (:nex/name-pos (meta a)) (:nex/name-pos (meta b)))))
 
+(defn- big-feature-of
+  "The feature of Big_Integer whose precondition the obligation O is: the
+   one its node calls, or the one its operator or `create` stands for."
+  [{:keys [node]}]
+  (case (:type node)
+    :binary ({"/" "quotient" "%" "remainder" "^" "power"} (:operator node))
+    :create (:constructor node)
+    (:method node)))
+
 (defn breaks?
   "Whether RUN (run-function) breaks O, an obligation of a routine
    (nex.prove/obligations), at the place it is about."
-  [{:keys [kind node loop]} {:keys [outcome data notes]}]
+  [{:keys [kind node loop] :as o} {:keys [outcome data notes]}]
   (let [operation (:node (first-note notes :operation))
         a-loop (first-note notes :loop)
         contract (:contract-type data)
@@ -192,6 +203,14 @@
                         (same-node? loop (:node a-loop))))]
     (boolean
      (and (= :fail (:status outcome))
+          (if-let [labels (:requires o)]
+            ;; a feature of the library's Big_Integer, whose precondition
+            ;; it is (nex.prove/big-feature): broken where the call, or the
+            ;; operator that stands for it, fails it
+            (and (= "Precondition" contract)
+                 (contains? labels (:label data))
+                 (str/ends-with? (str (:routine data)) (str "Big_Integer." (big-feature-of o)))
+                 (or (innermost-call?) (same-node? node operation)))
           (case kind
             ;; an operator, or `abs` of the least Integer, a call: one where
             ;; no operator raised
@@ -228,7 +247,7 @@
             :recursion (and (= "Variant_Violation" (:builtin-kind data))
                             (:recursion? data)
                             (innermost-call?))
-            false)))))
+            false))))))
 
 (defn breaks-call?
   "Whether RUN (run-function) breaks the precondition clause CONDITION at

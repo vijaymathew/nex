@@ -35,6 +35,25 @@
   `to_string`. It is built on Java's `java.math.BigInteger`, and
   `from_java` and `to_java` cross between them inside `with "java"`. A
   contract never needs it.
+- **`nex verify` follows a `Big_Integer` as the number it is.** Each
+  feature of the library's `math/Big_Integer` is what it computes, on
+  exact integers, so `result = x * create Big_Integer.from_integer(4)` is
+  proved of `twice(twice(x))`. A precondition of a feature is an
+  obligation of the routine that calls it, as `/` of an `Integer` is: a
+  divisor that is not zero, a value that fits for `to_integer`, digits for
+  `from_string`, and a power's exponent and size. Where Z3 finds one may
+  fail, the routine is run with a `Big_Integer` made from Z3's number. The
+  size of a power is known only for numbers written out.
+- **`Big_Integer`'s Java code changes nothing.** Its `equals`, `hash`,
+  `compare` and `to_string`, which collections and `print` call by
+  themselves, were taken to change anything, so in a program that
+  interned it `nex verify` knew nothing of what an array held after any
+  call, and `nex check` called no routine that used it.
+- **`nex verify` leaves interned files' free functions alone.** It proved
+  them, and checked their calls, as if they were the program's own:
+  `shuffle` of `math/Random` appeared in the report of any program that
+  interned it. A type error in one is reported once, with its file, not
+  first without it.
 - **A class interned by path can read its own private fields on another
   object.** With `intern geo/Box`, a `Box` routine reading `other.v`, where
   `v` is private, was a type error, and the compiler then refused it. A
