@@ -1,0 +1,404 @@
+# Proposal: Unbounded integers in contracts, and `Big_Integer`
+
+Status: **draft**. Nothing is implemented yet. The choices it needed are
+made: see [Decisions](#decisions).
+
+## Summary
+
+Integer arithmetic written in a contract is exact: `+`, `-`, `*` and the
+others in a `require`, `ensure`, `invariant`, `variant` or `assert` work on
+mathematical integers, and never overflow. Code keeps its 64-bit `Integer`,
+which raises `Arithmetic_Overflow` as it does today.
+
+```nex
+function add(a, b: Integer): Integer
+  require
+    fits: Integer.MIN <= a + b and a + b <= Integer.MAX
+  do
+    result := a + b
+  ensure
+    sum: result = a + b
+  end
+```
+
+Today `fits` is wrong: `a + b` overflows while the precondition is checked,
+which is the very thing it is meant to rule out. With this proposal it says
+what it reads as, and `nex verify` proves the body's `a + b`.
+
+Separately, a library class `Big_Integer` (`intern math/Big_Integer`) gives
+programs integers of any size, for code that computes with them.
+
+## Background
+
+A contract states what is true. A precondition that guards against
+overflow has to talk about a value that may not fit, and in Nex today it
+cannot compute that value. This came up writing a small tutorial:
+
+```nex
+class MaxSum_Result
+feature
+  max: Integer
+  sum: Integer
+  ...
+invariant
+  -- "sum - max fits in an Integer", written so that it cannot overflow
+  difference_fits: (max >= 0 and sum >= Integer.MIN + max) or
+                   (max < 0 and sum <= Integer.MAX + max)
+end
+```
+
+The first attempt was `Integer.MIN > (sum - max)`, which can never hold,
+and whose own `sum - max` can overflow. The version above works, and
+`nex verify` proves it, but it takes a moment's thought to see that it
+means `Integer.MIN <= sum - max <= Integer.MAX`. Each new bound needs that
+thought again.
+
+Nex has two answers today, and neither is enough:
+
+- **`can_add`, `can_subtract` and `can_multiply`** on `Integer` say whether
+  an operation would overflow (SYNTAX.md, Math). They cover one operation:
+  "`a + b - c` fits" is not one call, and neither is "`a * b <= limit`".
+  `nex verify` does not follow them yet, so a precondition `a.can_add(b)`
+  does not prove the body's `a + b`.
+- **Writing the bound by hand**, as above: correct, but it is easy to get
+  wrong, and the mistake is itself an overflow.
+
+Other verifiers settled this the same way. GNAT, the Ada compiler SPARK
+uses, has an overflow mode, `Eliminated`, in which assertions are evaluated
+without overflow. OpenJML evaluates specifications in unbounded arithmetic by
+default, and JML has a `\bigint` type for them. Dafny's `int` is unbounded
+everywhere.
+
+## Rules
+
+### Where arithmetic is exact
+
+In the text of these clauses:
+
+- `require` and `ensure`, inherited ones too;
+- a class `invariant`;
+- a loop's `invariant` and `variant`, and a routine's `variant`;
+- `assert`, wherever it is;
+- the body of a `fn` written in one of these, wherever the `fn` is called.
+
+`old e` is evaluated as part of the clause it is in, so `old (a + b)` is
+exact too, and keeps the exact value until the clause reads it.
+
+Not in:
+
+- the body of a routine a clause calls: that is code;
+- a refinement type's predicate (`Integer where n: n > 0`): it is part of
+  the type, not a contract, and is checked as code where a value enters
+  the type (nex.walker). See [Decisions](#decisions).
+
+### Which operations
+
+On `Integer` operands, and on `Byte`, `Integer16` and `Integer32`, whose
+arithmetic already gives an `Integer`:
+
+- `+`, `-`, `*`, unary `-`: exact;
+- `/` and `%`: as today, truncating toward zero, and raising on a zero
+  divisor. `Integer.MIN / -1` is `Integer.MAX + 1`, and does not raise;
+- `abs`, `min` and `max`: exact, so `Integer.MIN.abs` is `Integer.MAX + 1`;
+- `<`, `<=`, `>`, `>=`, `=`, `/=`: compare the exact values;
+- `^`: exact, so `n ^ 2 <= limit` holds or fails as it reads. A negative
+  exponent raises, as today. A result too large to compute, more than a
+  million bits (`2 ^ n` for a large `n`), raises `Arithmetic_Overflow`.
+
+`Real` is unchanged: a `Real` is a double, in a contract as elsewhere. An
+exact value mixed with a `Real` (`a + b > 1.5`) becomes the double nearest
+to it.
+
+### Where an exact value may go
+
+An exact value may be:
+
+- an operand of the operations above;
+- a branch of a `when` expression;
+- what `old` keeps.
+
+Anywhere else, it must fit in an `Integer` again: as an argument of a
+call, the target of a feature that is not listed above (`(a + b).to_string`),
+an element of a collection literal, a bound of `|..|`, or, in the body of
+a `fn`, what is assigned to a variable or to `result` of type `Integer`. If
+it does not fit, `Arithmetic_Overflow` is raised there, as the operation
+would have raised it today. A clause never gives a routine an `Integer` that is not
+one.
+
+### What stays the same
+
+- **A clause that evaluates today gives the same answer.** Where nothing
+  overflows, exact and 64-bit arithmetic agree. Only clauses that raised
+  `Arithmetic_Overflow` change: they now give an answer, or raise later, at
+  a call that cannot take the value.
+- **Code is not touched.** A body's `a + b` still raises when it does not
+  fit, and `nex verify` still reports it.
+- **`--skip-contracts`** still removes `require`, `ensure` and invariants,
+  and `assert` still always runs.
+- **The type of `a + b` in a clause is `Integer`.** Nothing new is written,
+  and nothing new is checked by the type checker. The difference is only
+  in what the value may be while the clause is evaluated.
+- **No syntax changes**, so the editor modes need nothing.
+
+## Examples
+
+```nex
+function average(a, b: Integer): Integer
+  require
+    in_range: 0 <= a and 0 <= b
+  do
+    result := a + (b - a) / 2
+  ensure
+    between: result * 2 <= a + b + 1 and a + b <= result * 2 + 1
+  end
+```
+
+`result * 2` and `a + b + 1` may not fit in an `Integer`, and need not:
+the postcondition is about numbers.
+
+```nex
+function all_below(xs: Array[Integer], k, limit: Integer): Boolean
+  require
+    room: xs.all(fn (x: Integer): Boolean do result := x + k <= limit end)
+  do
+    ...
+  end
+```
+
+The `fn`'s body is part of the clause, so `x + k` is exact, as it would be
+in `across xs as x all x + k <= limit end`. Its `result` is a `Boolean`,
+so nothing is narrowed.
+
+```nex
+function scaled(n, factor: Integer): Integer
+  require
+    fits: Integer.MIN <= n * factor and n * factor <= Integer.MAX
+  do
+    result := n * factor
+  end
+```
+
+No `can_multiply`, no division to rearrange the bound.
+
+```nex
+function successor(n: Integer): Integer
+  require
+    room: n + 1 <= Integer.MAX
+  do
+    result := n + 1
+  end
+
+function is_even(n: Integer): Boolean
+  do
+    result := n % 2 = 0
+  end
+
+function next_even(n: Integer): Integer
+  require
+    odd: is_even(n + 1)
+  do
+    result := n + 1
+  end
+```
+
+In `successor`, `room` can be evaluated for every `n`: for `Integer.MAX`
+it is false, so the call fails its precondition, as it should. In the
+body, `n + 1` is code, and `room` proves it fits.
+
+In `next_even`, `n + 1` is given to `is_even`, which takes an `Integer`.
+For `n = Integer.MAX` it does not fit, and the precondition raises
+`Arithmetic_Overflow` at that call, as it does today.
+
+## The backends
+
+### Interpreter
+
+Contract clauses are evaluated by `check-assertions` (and the code for
+`assert`, `old` and variants). Evaluating a clause binds a flag in the
+context. With it set, the `Integer` operations above promote to a
+`BigInteger` when the result does not fit in a `long` (Clojure's `+'`,
+`-'`, `*'` do exactly that), and a value is narrowed back with a check at
+each place listed in [Where an exact value may
+go](#where-an-exact-value-may-go). A value that fits stays a `Long`, so
+most clauses never see a `BigInteger`. A `fn` made while the flag is set
+keeps it, and sets it again whenever it is called, inside the clause or
+later.
+
+### Compiled
+
+Clauses are lowered by `contract-assertion-ir` and `assertion-ir`
+(lower.clj). Lowering a clause sets the same flag in the lowering
+environment. A sub-expression with no `+`, `-`, `*`, unary `-`, `abs`,
+`/`, `%`, `^`, `min` or `max` in it compiles as today, to `long`s. The others
+compile to calls of runtime helpers that take and return `Object` (a
+`Long`, or a `BigInteger` when the value does not fit), and a comparison of
+two of them to a helper too. A value narrowed back to `long` goes through
+a helper that raises `Arithmetic_Overflow`. `old` of such an expression is
+kept in an `Object` slot. The body of a `fn` written in a clause is lowered
+with the flag set too, so the class it compiles to (lower.clj, closures)
+is exact wherever it is called.
+
+So a clause such as `0 <= i and i < items.length` costs what it costs
+today, and one with arithmetic pays for boxing. That cost is measured in
+step 1 (see [Testing plan](#testing-plan)).
+
+Both backends must agree before either ships: step 1 does both.
+
+## `nex verify`
+
+Z3's integers are already unbounded. Today a clause is given two kinds of
+facts about its arithmetic: where it is proved (an `ensure`), each
+operation is an obligation "fits in an Integer"; where it is assumed (a
+`require`, an invariant), the routine is known to have run only if nothing
+overflowed, so that is assumed. Both go:
+
+- an operation in a clause, or in the body of a `fn` written in one, is
+  the Z3 term it is, with no obligation and no assumption that it fits;
+- a value narrowed back to `Integer` (an argument, a feature's target)
+  becomes an obligation that it fits, where the clause is proved, and an
+  assumption where it is assumed;
+- `Integer.MIN / -1`, `abs` and `^` in a clause are no longer
+  obligations that the result fits. (Z3 is given a power only of two
+  numbers written out, as today; otherwise its value is unknown.)
+
+The range evaluator (ranges.clj) and the check of constant arguments
+(static_contracts.clj) evaluate preconditions too. In a clause they treat
+an operation as exact: today they mark one that may leave the `Integer`
+range as one that raises.
+
+`nex check` needs nothing of its own: it runs the program, on either
+backend.
+
+`can_add`, `can_subtract` and `can_multiply` are followed too, as the
+condition they stand for, so code that already uses them is proved.
+
+## `Big_Integer`
+
+A library class, `lib/math/big_integer.nex`, written in Nex around Java's
+`BigInteger`, for code that computes with integers of any size.
+
+```nex
+intern math/Big_Integer
+
+let f := create Big_Integer.from_integer(1)
+across 1 |..| 30 as i do
+  f := f * create Big_Integer.from_integer(i)
+end
+print(f)                       -- 265252859812191058636308480000000
+```
+
+Its features:
+
+- **Creating one:** `from_integer(n: Integer)`, `from_string(s: String)`
+  (digits, with or without a `-`; a precondition says so).
+- **Arithmetic**, each aliased to its operator: `plus` (`+`), `minus`
+  (`-`), `times` (`*`), `quotient` (`/`, truncating, like `Integer`'s),
+  `remainder` (`%`), `power(n: Integer)` (`^`, with `n >= 0`), `negated`,
+  `abs`. `quotient` and `remainder` require a divisor that is not zero.
+- **Comparing:** it inherits `Comparable`, so `<`, `<=`, `>`, `>=` work,
+  and `equals` and `hash` compare values.
+- **Converting:** `fits_integer: Boolean`, `to_integer: Integer` (requires
+  `fits_integer`), `to_real`, `to_string`.
+- **Other:** `sign`, `gcd`, `is_zero`.
+
+Each feature has a contract, so a program can use `nex check` with it.
+Combining a `Big_Integer` and an `Integer` takes a conversion
+(`a + create Big_Integer.from_integer(n)`), as operator aliases are
+consulted only where the operands are not numeric (SYNTAX.md, Operator
+Aliases).
+
+`nex verify` follows a `Big_Integer` as an object whose features it does not
+know: a call is judged by its contract, as any other. Following one as a
+Z3 integer is possible later, as the last step of the plan.
+
+Unbounded contract arithmetic and `Big_Integer` are separate. A contract
+never needs a `Big_Integer` to talk about a large value, and code never
+gets unbounded arithmetic without asking for it.
+
+## Alternatives
+
+- **`Big_Integer` alone, used in contracts.** Every clause about a bound
+  would convert each `Integer` first:
+  `create Big_Integer.from_integer(a) + create Big_Integer.from_integer(b)
+  <= ...`. That is harder to read than the hand-written bound it replaces.
+- **A type only for specifications**, like JML's `\bigint`, written where it
+  is wanted. More to learn, and the common case, `a + b <= Integer.MAX`, would
+  still overflow unless the reader knew to write something else.
+- **Unbounded `Integer` everywhere**, as in Dafny. It changes the meaning
+  and the speed of every program, and hides the overflow bugs `nex verify`
+  now finds in code.
+- **A switch, as in GNAT.** One meaning for a contract is simpler to teach,
+  and a switch would make a clause's answer depend on how the program was
+  run.
+- **Only `can_add` and friends, followed by `nex verify`.** Worth doing
+  anyway (it is part of step 2), but they do not compose.
+
+## Decisions
+
+1. **Contracts are exact, code is not.** Integer arithmetic in a contract
+   is unbounded; code keeps 64-bit `Integer`. Big numbers in code come from
+   a library class, `Big_Integer`, not a new built-in type.
+2. **`^` is exact in a clause**, up to a result that can be computed (a
+   million bits). The other choice was to keep it bounded, as in code; but
+   `n ^ 2 <= limit` is the case that most needs to be exact.
+3. **Refinement predicates are not contracts.** A refinement type's
+   predicate is part of the type: it is checked as code where a value
+   enters the type, and runs even under `--skip-contracts`. Its arithmetic
+   stays 64-bit.
+4. **A `fn` written in a clause is part of it.** Its body is exact, so
+   `xs.all(fn (x: Integer): Boolean do result := x + k <= limit end)`
+   means what `across xs as x all x + k <= limit end` means. It stays exact
+   if the `fn` is called after the clause, since it is the text that
+   decides, not when it runs.
+5. **The library class is `math/Big_Integer`**, next to `math/Random`.
+
+## Plan
+
+One branch per step, off `main`.
+
+1. **Exact arithmetic in clauses, both backends.** The runtime helpers
+   (types/runtime.clj), the interpreter's clause flag and narrowing, and the
+   compiled lowering. Tests: random clauses checked against a model with
+   exact arithmetic on both backends; narrowing at every place listed;
+   `^` up to its limit, and past it; `old`; a `fn` written in a clause,
+   called in it and after it; `--skip-contracts`; a clause that evaluates
+   today gives the same answer. Measure that clauses without arithmetic cost what they did, and
+   what boxing costs for those with it. Update SYNTAX.md (Math and
+   Contracts), the Definition of Nex (where it gives the meaning of a
+   contract and of `Integer` arithmetic), the book's chapters on contracts,
+   and CHANGELOG.md.
+2. **`nex verify`, the range evaluator and the constant check.** Drop the
+   overflow obligations and assumptions in clauses; add the narrowing
+   obligations; follow `can_add`, `can_subtract` and `can_multiply`.
+   Measure over `examples/` and `lib/` before and after, and expect only
+   overflow obligations in clauses to change. Until this step, `nex verify`
+   still reports those obligations: a run then does not break them, so they
+   stay unknown, never failed. Update docs/cmd/verify.md.
+3. **`Big_Integer`.** The class, its contracts, tests on both backends,
+   `nex check` on it, docs/ref/math.md and the library reference.
+4. **`Big_Integer` in `nex verify`** (optional). Follow it as a Z3
+   integer, so a routine computing with one can be proved.
+
+## Testing plan
+
+- **Agreement with exact arithmetic.** Random expressions over `Integer`
+  variables and literals near the limits, used as `require`, `ensure`,
+  invariant, variant and `assert`, compared with the same expression
+  computed with Clojure's unbounded integers, on both backends.
+- **No change where nothing overflows.** The same expressions, where no
+  operation overflows, give the same answer as on `main`.
+- **A `fn` in a clause.** Its body is exact when `all` or `any` calls it,
+  and when a call stored it and calls it later; a `fn` written in code is
+  not.
+- **Narrowing.** A large value given to a call, used as a feature's target,
+  put in a collection, used as a bound of `|..|`, or assigned in a `fn`'s
+  body, raises
+  `Arithmetic_Overflow`, on both backends, with the same message.
+- **Code is unchanged.** A body's overflow still raises; the full suite
+  passes.
+- **`nex verify`.** Every proof still holds when checked by running the
+  routine for each input in small ranges (the existing harness). Planted
+  bugs: an obligation left in a clause, a narrowing obligation dropped, an
+  operation in a body treated as exact.
+- **Speed.** Contract checking on a routine with arithmetic-free clauses,
+  and on one with arithmetic, compiled and interpreted, against `main`.
