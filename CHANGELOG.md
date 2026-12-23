@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **A literal of `nil` and values is detachable.** `[nil, "z"]` is an
+  `Array[?String]`; it was an error, "Array elements must have same
+  type". So is `["z", s]` for a `?String` `s`, which was an
+  `Array[String]` that could hold `nil`, since the literal took its first
+  element's type. The same holds for a `Set` literal and a `Map`
+  literal's keys and values: `{"a": nil, "b": 1}` is a
+  `Map[String, ?Integer]`, no longer a `Map[String, Any]`.
+- **A `?` in a type argument counts.** An `Array[?String]` passed as an
+  `Array[String]`, and so did a `Map[String, ?Integer]`, a
+  `Task[?String]` or a `Box[?String]` of the program's own, so a `nil`
+  element could be used as a `String`. Now type arguments must match,
+  `?` included, in both directions, as `Box[Dog]` and `Box[Animal]`
+  already had to. Narrowing a `?Array[?String]` with `/= nil` gives an
+  `Array[?String]`, and narrowing a `?Function(x: ?String): Integer`
+  gives a function that still takes `nil`; before, `let h := f` then
+  `h(nil)` was refused.
 - **A task's result may be detachable.** `let t: Task[?String] := spawn do
   result := s end`, with `s` a `?String`, was a type error ("`await` is
   not a feature of Any"): in a `spawn` body, `result` took no detachable

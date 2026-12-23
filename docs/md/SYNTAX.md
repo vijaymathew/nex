@@ -619,6 +619,11 @@ colors.add("yellow")            -- add to the end
 print(colors.length)            -- 4
 ```
 
+A literal's elements are of one type. With `nil` among them, it is the
+detachable type: `[nil, "z"]` is an `Array[?String]`, and so is
+`["z", s]` when `s` is a `?String`. The same holds for a `Set` literal and
+a `Map` literal's keys and values.
+
 ### Bytes: `Byte_Array`
 
 An `Array[Byte]` is a list of boxed values. For binary data, `intern data/Byte_Array` gives a
@@ -2317,7 +2322,11 @@ b.value -- 42
 Type arguments must match exactly: a `Box[Dog]` is not a `Box[Animal]`, even
 though a `Dog` is an `Animal`. Otherwise an `Animal` could be put into the
 `Box[Dog]` through it. The same holds for `Array`, `Map` and `Set`, and for
-`Any`: a `Box[Dog]` is not a `Box[Any]` either. Arguments left to inference
+`Any`: a `Box[Dog]` is not a `Box[Any]` either. A `?` is part of the
+argument, too: an `Array[?String]` is not an `Array[String]`, whose elements
+are never `nil`, nor the other way round, since `put(nil)` on the first
+would reach the second. Narrowing a `?Array[?String]` with `/= nil` gives
+an `Array[?String]`. Arguments left to inference
 fit what the context needs: `let xs: Array[Integer] := []`, and
 `let b: Box[Any] := create Box.make(5)` makes a `Box[Any]`.
 
