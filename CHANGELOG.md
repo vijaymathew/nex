@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A literal of `nil` and values is detachable.** `[nil, "z"]` is an
+  `Array[?String]`; it was an error, "Array elements must have same
+  type". So is `["z", s]` for a `?String` `s`, which was an
+  `Array[String]` that could hold `nil`, since the literal took its first
+  element's type. The same holds for a `Set` literal and a `Map`
+  literal's keys and values: `{"a": nil, "b": 1}` is a
+  `Map[String, ?Integer]`, no longer a `Map[String, Any]`.
 - **A `?` in a type argument counts.** An `Array[?String]` passed as an
   `Array[String]`, and so did a `Map[String, ?Integer]`, a
   `Task[?String]` or a `Box[?String]` of the program's own, so a `nil`

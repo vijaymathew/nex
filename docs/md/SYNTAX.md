@@ -619,6 +619,11 @@ colors.add("yellow")            -- add to the end
 print(colors.length)            -- 4
 ```
 
+A literal's elements are of one type. With `nil` among them, it is the
+detachable type: `[nil, "z"]` is an `Array[?String]`, and so is
+`["z", s]` when `s` is a `?String`. The same holds for a `Set` literal and
+a `Map` literal's keys and values.
+
 ### Bytes: `Byte_Array`
 
 An `Array[Byte]` is a list of boxed values. For binary data, `intern data/Byte_Array` gives a

@@ -7,9 +7,16 @@
    The checker removed every `?` inside a type along with its own
    (attachable-type), so all of these passed, and a nil element could be
    used as a String. Now only the type's own `?` goes: narrowing a
-   ?Array[?String] gives an Array[?String]."
+   ?Array[?String] gives an Array[?String].
+
+   A literal of `nil` and values, as [nil, \"z\"], is of the detachable
+   type, Array[?String]; it was an error (\"Array elements must have same
+   type\"). One of a ?String and a String, in either order, is an
+   Array[?String] too; it took the first element's type, so [\"z\", s]
+   was an Array[String] that could hold nil."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [nex.eval :as e]
             [nex.parser :as p]
             [nex.typechecker :as tc]))
 
@@ -104,3 +111,45 @@ end
             "let s: ?String := \"q\"\nlet t: Task[?String] := spawn do\n  result := s\nend\nlet r: ?String := t.await\nprint(r)\n"]]]
     (testing what
       (is (= [] (errors code))))))
+
+(defn- both
+  "Printed output lines of CODE, asserted identical on both backends."
+  [code]
+  (let [f (java.io.File/createTempFile "detachable_literal" ".nex")]
+    (try
+      (spit f code)
+      (let [run #(str/split-lines
+                  (str/trim-newline
+                   (with-out-str (e/eval-file (.getPath f) {:interpret? %}))))
+            compiled (run false)
+            interpreted (run true)]
+        (is (= compiled interpreted))
+        compiled)
+      (finally (.delete f)))))
+
+(deftest literals-of-nil-and-values-are-detachable
+  (doseq [[what code shown]
+          [["nil first" "let d := [nil, \"z\"]\nlet e: Array[?String] := d\nprint(e)\n" "[nil, \"z\"]"]
+           ["nil last" "let d := [\"z\", nil]\nlet e: Array[?String] := d\nprint(e)\n" "[\"z\", nil]"]
+           ["a ?String first" "let s: ?String := nil\nlet d := [s, \"z\"]\nlet e: Array[?String] := d\nprint(e)\n" "[nil, \"z\"]"]
+           ["Integers" "let d := [nil, 1, 2]\nlet e: Array[?Integer] := d\nprint(e)\n" "[nil, 1, 2]"]
+           ["a Set" "let t := #{nil, \"a\"}\nlet u: Set[?String] := t\nprint(u.size)\n" "2"]
+           ["a Map's values" "let m := {\"a\": nil, \"b\": 1}\nlet n: Map[String, ?Integer] := m\nprint(n.size)\n" "2"]]]
+    (testing what
+      (is (= [] (errors code)))
+      (is (= [shown] (both code))))))
+
+(deftest a-literal-that-may-hold-nil-is-not-attached
+  (doseq [[what code message]
+          [["nil last" "let d := [\"z\", nil]\nlet e: Array[String] := d\n"
+            "Cannot assign Array[?String] to variable 'e' of type Array[String]"]
+           ["a ?String last" "let s: ?String := nil\nlet d := [\"z\", s]\nlet e: Array[String] := d\n"
+            "Cannot assign Array[?String] to variable 'e' of type Array[String]"]
+           ["a Set" "let t := #{\"a\", nil}\nlet u: Set[String] := t\n"
+            "Cannot assign Set[?String] to variable 'u' of type Set[String]"]
+           ["still one type" "let d := [1, \"x\"]\n"
+            "Array elements must have same type, got Integer and String"]
+           ["still one type, beside nil" "let d := [nil, 1, \"x\"]\n"
+            "Array elements must have same type, got ?Integer and String"]]]
+    (testing what
+      (is (refused? code message)))))

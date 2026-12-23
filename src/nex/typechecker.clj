@@ -7154,6 +7154,33 @@
           (.put ^java.util.IdentityHashMap *node-kinds* expr k)))
       t)))
 
+(defn- literal-element-join
+  "The one type of a literal's elements of types A and B, or nil when they
+   have none. `nil` and a T are a ?T, and so are a ?T and a T, in either
+   order; types-equal? alone counts a ?T equal to a T, and kept whichever
+   came first, so [\"x\", s] for a ?String s was an Array[String]."
+  [env a b]
+  (let [na (normalize-type a)
+        nb (normalize-type b)]
+    (cond
+      (= na "Nil") (if (= nb "Nil") "Nil" (detachable-version nb))
+      (= nb "Nil") (detachable-version na)
+      :else
+      (let [d? (or (detachable-type? na) (detachable-type? nb))
+            aa (attachable-type na)]
+        (when (types-equal? env aa (attachable-type nb))
+          (if d? (detachable-version aa) aa))))))
+
+(defn- literal-elements-type
+  "The one type of a literal's elements of TYPES (literal-element-join),
+   or, for the first pair with none, (on-mismatch joined next)."
+  [env types on-mismatch]
+  (reduce (fn [acc t]
+            (or (literal-element-join env acc t)
+                (on-mismatch acc t)))
+          (first types)
+          (rest types)))
+
 (defn check-array-literal
   "Check the type of an array literal"
   [env {:keys [elements] :as expr}]
@@ -7167,16 +7194,16 @@
     (empty? elements)
     {:base-type "Array" :type-params [unknown-type-arg]}
     :else
-    (let [first-type (check-expression env (first elements))]
-      ;; Check all elements have same type
-      (doseq [elem (rest elements)]
-        (let [elem-type (check-expression env elem)]
-          (when-not (types-equal? env first-type elem-type)
-            (throw (ex-info "Array elements must have same type"
-                            {:error (type-error
-                                     (str "Array elements must have same type, got "
-                                          (display-type first-type) " and " (display-type elem-type)))})))))
-      {:base-type "Array" :type-params [first-type]})))
+    ;; All elements of one type, `nil` or a ?T beside a T making it a ?T.
+    (let [types (mapv #(check-expression env %) elements)]
+      {:base-type "Array"
+       :type-params [(literal-elements-type
+                      env types
+                      (fn [acc t]
+                        (throw (ex-info "Array elements must have same type"
+                                        {:error (type-error
+                                                 (str "Array elements must have same type, got "
+                                                      (display-type acc) " and " (display-type t)))}))))]})))
 
 (defn check-map-literal
   "Check the type of a map literal"
@@ -7187,19 +7214,15 @@
                               {:key-type (check-expression env key)
                                :value-type (check-expression env value)})
                             entries)
-          key-type (:key-type (first entry-types))
           value-types (mapv :value-type entry-types)]
-      (doseq [{current-key-type :key-type} entry-types]
-        (when-not (types-equal? env key-type current-key-type)
-          (throw (ex-info "Map entries must have consistent key types"
-                          {:error (type-error
-                                   "Map entries must have consistent key types")}))))
-      (let [value-type (reduce (fn [acc t]
-                                 (if (types-equal? env acc t)
-                                   acc
-                                   "Any"))
-                               (first value-types)
-                               (rest value-types))]
+      (let [key-type (literal-elements-type
+                      env (mapv :key-type entry-types)
+                      (fn [_ _]
+                        (throw (ex-info "Map entries must have consistent key types"
+                                        {:error (type-error
+                                                 "Map entries must have consistent key types")}))))
+            ;; Values of no one type make a Map[K, Any].
+            value-type (literal-elements-type env value-types (constantly "Any"))]
         {:base-type "Map" :type-params [key-type value-type]}))))
 
 (defn check-set-literal
@@ -7207,15 +7230,15 @@
   [env {:keys [elements] :as expr}]
   (if (empty? elements)
     {:base-type "Set" :type-params [unknown-type-arg]}
-    (let [first-type (check-expression env (first elements))]
-      (doseq [elem (rest elements)]
-        (let [elem-type (check-expression env elem)]
-          (when-not (types-equal? env first-type elem-type)
-            (throw (ex-info "Set elements must have same type"
-                            {:error (type-error
-                                     (str "Set elements must have same type, got "
-                                          (display-type first-type) " and " (display-type elem-type)))})))))
-      {:base-type "Set" :type-params [first-type]})))
+    (let [types (mapv #(check-expression env %) elements)]
+      {:base-type "Set"
+       :type-params [(literal-elements-type
+                      env types
+                      (fn [acc t]
+                        (throw (ex-info "Set elements must have same type"
+                                        {:error (type-error
+                                                 (str "Set elements must have same type, got "
+                                                      (display-type acc) " and " (display-type t)))}))))]})))
 
 (declare patch-anonymous-function-types set-anonymous-function-body record-inferred-lambda-types!
          check-expression-value)
