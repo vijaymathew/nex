@@ -178,10 +178,10 @@ function any(a, b: Integer): Integer
         (is (= [[:power :proved] [:ensure :proved]] (kinds (get found "exact"))))
         (is (= [[:power :proved]] (kinds (get found "largest_fits"))))
         (is (= [[:power :proved] [:overflow :failed]] (kinds (get found "just_over")))))
-      (testing "else what it gives is not followed, but a run may confirm it"
-        (is (= [[:power :failed] [:overflow :unknown]] (kinds (get found "any")))
+      (testing "else it is unfolded, and a run confirms the values Z3 finds"
+        (is (= [[:power :failed] [:overflow :failed]] (kinds (get found "any")))
             (mapv #(#'v/obligation-reason %) (get found "any")))
-        (is (re-find #"depends on `a \^ b`" (#'v/obligation-reason (second (get found "any")))))))))
+        (is (re-find #"breaks it" (#'v/obligation-reason (second (get found "any")))))))))
 
 (deftest a-quantifier-over-what-is-not-followed-checks-its-condition
   (with-z3 [path]

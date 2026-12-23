@@ -1,0 +1,49 @@
+-- The Fibonacci numbers, as a recursive function and as a loop. Every
+-- obligation of both is proved by `nex verify`. The bound `2 ^ n` in fib's
+-- postcondition shows that the sum in its body fits in an Integer, so fib
+-- can be used as a definition: the loop's invariant and postcondition say
+-- what it computes in terms of fib.
+
+function fib(n: Integer): Integer
+require
+  natural: n >= 0 and n <= 63
+variant
+  n
+do
+  if n < 2 then
+    result := n
+  else
+    result := fib(n - 2) + fib(n - 1)
+  end
+ensure
+  bounded: 0 <= result and result <= 2 ^ n
+end
+
+function fib_loop(n: Integer): Integer
+require
+  natural: n >= 0 and n <= 61
+do
+  let a := 0
+  let b := 1
+  from
+    let i := 0
+  invariant
+    counted: 0 <= i and i <= n
+    pair: a = fib(i) and b = fib(i + 1)
+  variant
+    n - i
+  until
+    i = n
+  do
+    let next := a + b
+    a := b
+    b := next
+    i := i + 1
+  end
+  result := a
+ensure
+  same: result = fib(n)
+end
+
+print(fib(12))
+print(fib_loop(12))

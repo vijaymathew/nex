@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **`nex verify` follows `b ^ e` whatever its exponent.** Of a base
+  written out, as `2 ^ n`, the value is known for each exponent that
+  fits, and the power grows with its exponent; it fits in an `Integer`
+  exactly when the exponent is at most the greatest that does (62 for
+  `2`). Of an exponent written out, as `x ^ 2`, it is a product. So a
+  postcondition such as `result <= 2 ^ n` can bound a recursive function,
+  and `fib` is proved in full (`examples/proofs/fibonacci.nex`). Before,
+  a power was known only of two numbers written out.
+
 ## 0.8.6 - 2026-12-22
 
 - **Arithmetic in contracts does not overflow.** In a `require`, `ensure`,
