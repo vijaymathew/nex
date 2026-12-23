@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **A call past its time limit stops.** `nex check`, and `nex verify`
+  when it runs a routine to confirm a failure, stop a call that runs past
+  its time limit. That worked only for a `from` loop. A recursion, an
+  `across ... all` or `some` over a large range, or a `rescue` that
+  retries went on running on a thread of its own, using a processor, for
+  the rest of the run. Now each routine call, each quantifier step and
+  each `rescue` stops once the limit has passed, interpreted and compiled.
+- **The chat example no longer loses a message.** In
+  `examples/contracts_at_work/06_chat`, a client's handler told the hub
+  that its client had joined, so a message sent straight after the accept
+  could reach the hub first and never be delivered. `accept_clients` now
+  registers each client before starting its handler. `checks.nex` gives a
+  read 10 seconds, so a missing message stops it with an error rather than
+  waiting for ever.
 - **`Big_Integer.ZERO`, `ONE`, `TWO` and `TEN`.** `math/Big_Integer` has
   the four constants Java's `BigInteger` has, so `result := Big_Integer.ONE`
   replaces `result := create Big_Integer.from_integer(1)`. Each is made

@@ -928,11 +928,28 @@
   [ctx]
   (:current-routine ctx))
 
+;; A tool that runs code with a time limit (nex.check, nex.confirm) stops it
+;; by interrupting its thread, in a context that is :interruptible?. The code
+;; notices at the top of each loop and quantifier iteration and of each
+;; routine call, so neither a loop nor a recursion outlives its time limit,
+;; and a `rescue` lets everything through once it is interrupted
+;; (eval-body-with-rescue).
+
+(defn- stop-if-interrupted
+  "Throw InterruptedException when CTX is :interruptible? and this thread
+   was interrupted (see above)."
+  [ctx]
+  (when (and (:interruptible? ctx) (.isInterrupted (Thread/currentThread)))
+    (throw (InterruptedException. "interrupted"))))
+
 (defn- with-recursion-variant
   "Run F, the body of CALLABLE, a routine whose context is CTX: with its
    variant, if it has one, checked against the one its cycle has in force,
-   and in force for the calls F makes (bi/variant-enter!)."
+   and in force for the calls F makes (bi/variant-enter!). Every routine's
+   body runs through here, so this is where a call stops once its thread is
+   interrupted (stop-if-interrupted)."
   [ctx callable f]
+  (stop-if-interrupted ctx)
   (if (and (:variant callable) (not (:skip-contracts? ctx)))
     (let [routine (ctx-routine ctx)
           value (eval-node ctx (:variant callable))
@@ -3455,9 +3472,14 @@
       (try
         (doseq [stmt body] (eval-node ctx stmt))
         (catch Exception e
-          ;; Don't catch retry markers from nested blocks
-          (if (and (instance? clojure.lang.ExceptionInfo e)
-                   (= :nex-retry (:type (ex-data e))))
+          ;; Don't catch retry markers from nested blocks, nor anything
+          ;; once the thread is interrupted: a `rescue` does not handle the
+          ;; interruption that stops code past its time limit, nor run, so
+          ;; it cannot `retry` for ever.
+          (if (or (and (instance? clojure.lang.ExceptionInfo e)
+                       (= :nex-retry (:type (ex-data e))))
+                  ;; The flag, not the exception: a call may have wrapped it.
+                  (and (:interruptible? ctx) (.isInterrupted (Thread/currentThread))))
             (throw e)
             ;; Real exception — run rescue
             (let [exc-value (rescue-exception-value ctx e)
@@ -3510,6 +3532,7 @@
                                  :args [] :from-across true}))
     (call "__quantifier_c__" "start")
     (loop []
+      (stop-if-interrupted ctx)
       (if (call "__quantifier_c__" "at_end")
         all?
         (let [body-env (make-env env)]
@@ -3676,10 +3699,7 @@
     (loop [last-result nil
            prev-variant nil
            iteration 0]
-      ;; A tool that runs code with a time limit (nex.check) stops it by
-      ;; interrupting its thread; only then is a loop asked to notice.
-      (when (and (:interruptible? ctx) (.isInterrupted (Thread/currentThread)))
-        (throw (InterruptedException. "interrupted")))
+      (stop-if-interrupted ctx)
       ;; Check invariant before iteration (if present)
       (when invariant
         (noting-failure ctx :loop node (if (zero? iteration) :entry :kept)

@@ -185,9 +185,9 @@ can still find different failures.
 By default the program runs compiled, as [`nex FILE`](run.md) runs it. It
 is compiled once, together with a small wrapper function for each kind of
 call the checker makes, so no call is compiled on its own. This build also
-lets each routine report when its precondition has held, and lets a loop
-be stopped when a call runs past `--timeout`. A program compiled any other
-way has neither.
+lets each routine report when its precondition has held, and lets a call
+that runs past `--timeout` be stopped, whether a loop or a recursion holds
+it up. A program compiled any other way has neither.
 
 `--interpret` runs the program on the tree-walking interpreter instead. Use
 it for a program the compiled backend does not support. Both find the same
