@@ -2086,7 +2086,7 @@
           (call-contract ctx node routine args v guard false))
         v)))))
 
-(declare this-of call* constant-value)
+(declare this-of call* constant-value constant-expression)
 
 (defn- call
   "NODE, a call with no target: of a free function, judged by its contract,
@@ -2766,7 +2766,7 @@
   (let [m (:method node)
         v (when (empty? as) (constant-value ctx c m))]
     (cond
-      (map? v) (apply with-opaque (expression ctx {:store {} :sorts {}} v guard :check) o as)
+      (map? v) (apply with-opaque (constant-expression ctx {:store {} :sorts {}} v guard :check) o as)
       (= :other v) {:opaque node}
       :else
     (if-let [[n k] (and (empty? as) (not (:has-parens node)) (field-of ctx c m))]
@@ -2792,7 +2792,7 @@
         (declared-field? ctx c name) {:opaque node}
         (constant-value ctx c name)
         (let [v (constant-value ctx c name)]
-          (if (map? v) (expression ctx st v guard mode) {:opaque node}))
+          (if (map? v) (constant-expression ctx st v guard mode) {:opaque node}))
         (and this (own-routine? ctx c name))
         (method-call ctx node c (:term this) name [] guard)))))
 
@@ -2800,12 +2800,28 @@
 
 (defn- constant-value
   "The value node of the constant N of class C or one it inherits from, when
-   it is a literal; :other when C has such a constant of another value; nil
+   it is a literal, or, of the library's Big_Integer, `from_integer` of one,
+   {:big value}; :other when C has such a constant of another value; nil
    when C has none."
   [ctx c n]
   (when-let [d (some #(when (contains? (get-in (:classes ctx) [% :constants]) n) %) (class-chain ctx c))]
-    (let [v (get-in (:classes ctx) [d :constants n])]
-      (if (#{:integer :boolean :string :char} (:type v)) v :other))))
+    (let [v (get-in (:classes ctx) [d :constants n])
+          [a & more] (:args v)]
+      (cond
+        (#{:integer :boolean :string :char} (:type v)) v
+        (and (get-in (:classes ctx) [d :big?])
+             (= :create (:type v)) (#{"Big_Integer" "math.Big_Integer"} (:class-name v))
+             (= "from_integer" (:constructor v))
+             (nil? more) (= :integer (:type a)) (integer? (:value a)))
+        {:big (:value a)}
+        :else :other))))
+
+(defn- constant-expression
+  "V, a constant's value as constant-value gives it, in state ST."
+  [ctx st v guard mode]
+  (if-let [n (:big v)]
+    {:sort :big :term (smt/int-literal n)}
+    (expression ctx st v guard mode)))
 
 (defn- call-with-target
   "NODE, a call with a target: of a constant of a class, `Account.LIMIT`,
@@ -2819,7 +2835,7 @@
                (contains? (:classes ctx) cname)
                (constant-value ctx cname (:method node)))]
     (cond
-      (map? v) (expression ctx st v guard mode)
+      (map? v) (constant-expression ctx st v guard mode)
       (= :other v) {:opaque node}
       :else
       (cond

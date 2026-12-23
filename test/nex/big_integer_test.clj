@@ -97,6 +97,17 @@ print(a = create Big_Integer.from_string(\"-123456789012345678901234567890\"))
 print(a.is_zero = false and (a - a).is_zero)
 print(is_integer_text(\"12a\"))"))))
 
+(deftest the-constants
+  (is (= ["0" "1" "2" "10" "true" "true" "false" "100"]
+         (both "print(Big_Integer.ZERO)
+print(Big_Integer.ONE)
+print(Big_Integer.TWO)
+print(Big_Integer.TEN)
+print(Big_Integer.ONE == Big_Integer.ONE)
+print(Big_Integer.ONE = create Big_Integer.from_integer(1))
+print(Big_Integer.ONE == create Big_Integer.from_integer(1))
+print(Big_Integer.TEN * Big_Integer.TEN)"))))
+
 (deftest integer-limits-and-rounding
   (testing "past the Integer limits, and back"
     (is (= ["9223372036854775808" "false" "-9223372036854775808" "true" "-9223372036854775808"]

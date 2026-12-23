@@ -64,6 +64,13 @@ create
   end
 
 feature
+  -- 0, 1, 2 and 10, made once for the whole run. A Big_Integer never
+  -- changes, so one can be shared.
+  ZERO = create Big_Integer.from_integer(0)
+  ONE = create Big_Integer.from_integer(1)
+  TWO = create Big_Integer.from_integer(2)
+  TEN = create Big_Integer.from_integer(10)
+
   -- This number plus OTHER.
   plus(other: Big_Integer): Big_Integer
     alias "+"
