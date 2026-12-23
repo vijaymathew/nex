@@ -606,8 +606,8 @@ contract, for every input its precondition allows. Each of these is an
   Each is an obligation even where a part of it is something `nex verify`
   does not follow, as in `100 / r.to_real.round`: it is then unknown, with
   that part as the reason, unless running the routine shows it failing.
-  Z3 is not given powers, so whether `a ^ b` fits is known only for two
-  numbers written out, as `2 ^ 10`. In a contract, a power fits when it has
+  A power's obligation is that its exponent is at most the greatest that
+  fits (see [Powers](#powers)). In a contract, a power fits when it has
   at most a million bits, and the obligation says so;
 - each `assert`;
 - each clause of the `ensure`, where the body ends. Its arithmetic does not
@@ -738,6 +738,50 @@ or a quotient of two values; a map with `Real` keys and a set of `Real`s
 are not followed. In a call's precondition, a `Real` is still decided only
 by what is known of its range (see [What it proves](#what-it-proves)).
 
+### Powers
+
+`b ^ e` is followed whatever its exponent. With a base written out, as in
+`2 ^ n`, its value is known for each exponent that fits, and so is that it
+is 1 for an exponent of 0, `b` times the power before for the others, and,
+for a base above 1, more than its exponent and larger for a larger one. It
+fits in an `Integer` exactly when the exponent is at most the greatest
+that does: 62 for `2`, 63 for `-2`, 18 for `10`. A base of `-1`, `0` or
+`1` always fits. With an exponent written out, up to 8, it is a product:
+`x ^ 3` is `x * x * x`. With neither, it is the base times the power
+before, as far as an exponent of 8.
+
+So a bound such as `2 ^ n` can be written in a contract, where it is
+exact, and proved by induction:
+
+```nex
+function fib(n: Integer): Integer
+require
+  natural: n >= 0 and n <= 63
+variant
+  n
+do
+  if n < 2 then
+    result := n
+  else
+    result := fib(n - 2) + fib(n - 1)
+  end
+ensure
+  bounded: 0 <= result and result <= 2 ^ n
+end
+```
+
+Every obligation is proved: the two recursive calls give at most
+`2 ^ (n - 2) + 2 ^ (n - 1)`, which is at most `2 ^ n`, and for `n` up to
+63 it fits. Without `bounded`, the sum in the body is unknown, since
+nothing says what `fib` returns. With it, `fib` can be used as a
+definition (see [Functions as definitions](#functions-as-definitions)):
+`examples/proofs/fibonacci.nex` proves a loop computes it.
+
+`^` binds as `*` does and groups to the left, so `2 * 2 ^ n` is
+`4 ^ n`: write `2 * (2 ^ n)`. In a call's precondition, a power is
+still decided only by what is known of its range (see
+[What it proves](#what-it-proves)).
+
 ### Big integers
 
 A `Big_Integer` of the library (`intern math/Big_Integer`) is followed as
@@ -781,7 +825,8 @@ an obligation of the routine that calls it, as dividing by zero is for an
 `from_string`; and, for `^` and `power`, an exponent that is not negative
 and a result of at most a million bits. The size of a power is known
 only for numbers written out, as in `2 ^ 64`, or a base of `-1`, `0` or
-`1`: so `x ^ 2` is unknown, and `x * x` is the way to write it. Where Z3
+`1`: so, unlike an `Integer`'s, a `Big_Integer`'s `x ^ 2` is unknown, and
+`x * x` is the way to write it. Where Z3
 finds that one may fail, `nex verify` runs the routine with a
 `Big_Integer` made from Z3's number:
 

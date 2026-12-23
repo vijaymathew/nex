@@ -83,7 +83,11 @@
     "(define-fun nex-div ((x Int) (y Int)) Int"
     "  (ite (= (>= x 0) (> y 0)) (div (abs x) (abs y)) (- (div (abs x) (abs y)))))"
     ;; the sign of x
-    "(define-fun nex-mod ((x Int) (y Int)) Int (- x (* y (nex-div x y))))"]))
+    "(define-fun nex-mod ((x Int) (y Int)) Int (- x (* y (nex-div x y))))"
+    ;; `b ^ e`, known only by the facts nex.prove gives of each power
+    ;; (power-term): it is not defined here, since Z3 does badly with a
+    ;; recursive definition
+    "(declare-fun nex-pow (Int Int) Int)"]))
 
 (def ^:private conversions
   "What a query that converts between Integers and Strings begins with,

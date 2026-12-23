@@ -2925,35 +2925,135 @@
       (when-let [v (and (re-matches #"\d+" term) (bigint term))]
         (when (<= v Long/MAX_VALUE) (long v))))))
 
+(defn- int64-power-limit
+  "The greatest e for which B ^ e fits in an Integer, |B| >= 2. Every
+   smaller e >= 0 fits too: |B ^ e| grows with e."
+  [b]
+  (loop [e 0 p (biginteger 1)]
+    (let [p' (.multiply p (biginteger b))]
+      (if (<= Long/MIN_VALUE p' Long/MAX_VALUE) (recur (inc e) p') e))))
+
+(def ^:private exact-power-limit
+  "The greatest e for which B ^ e has at most rt/exact-power-bits bits,
+   |B| >= 2: what `^` in a contract computes (rt/exact-arithmetic)."
+  (memoize
+   (fn [b]
+     (let [base (.abs (biginteger b))
+           bits #(.bitLength (.pow base (int %)))
+           limit rt/exact-power-bits
+           guess (long (/ (dec limit) (/ (Math/log (.doubleValue base)) (Math/log 2.0))))]
+       (loop [e guess]
+         (cond (> (bits e) limit) (recur (dec e))
+               (<= (bits (inc e)) limit) (recur (inc e))
+               :else e))))))
+
+(def ^:private max-written-exponent
+  "The greatest exponent written out as a product (`x ^ 3` as `x * x * x`)."
+  8)
+
+(defn- power-term!
+  "The term of B ^ E, B an Integer literal with |B| >= 2 and E a term, made
+   once in a routine, with what is known of it, which holds of every power,
+   so is assumed everywhere: it is 1 for E <= 0 (a negative exponent
+   raises, so is never used) and B times the power before for E >= 1; for
+   each E from 0 to one past the greatest that fits in an Integer, its
+   value; for B > 1, that it is more than E, and grows with E, against each
+   other power of B in the routine. With UNFOLD?, the power before is made
+   too, with all of these but its own power before: Z3 is not asked to
+   unfold the definition, and one step is what a proof by induction needs."
+  ([ctx b e] (power-term! ctx b e true))
+  ([ctx b e unfold?]
+   (let [p (str "(nex-pow " (smt/int-literal b) " " e ")")]
+     (when-not (get @(:made ctx) [:power b e])
+       (swap! (:made ctx) assoc [:power b e] p)
+       (let [k (inc (int64-power-limit b))
+             table (reduce (fn [else i]
+                             (str "(ite (= " e " " i ") " (smt/int-literal (.pow (biginteger b) (int i))) " " else ")"))
+                           (smt/int-literal (.pow (biginteger b) (int k)))
+                           (range (dec k) -1 -1))]
+         (assume! ctx "true" (str "(=> (<= " e " 0) (= " p " 1))"))
+         (assume! ctx "true" (str "(=> (and (<= 0 " e ") (<= " e " " k ")) (= " p " " table "))"))
+         (when (> b 1)
+           (assume! ctx "true" (str "(> " p " " e ")"))
+           (doseq [[e' p'] (get @(:made ctx) [:powers b])]
+             (assume! ctx "true" (str "(=> (and (<= 0 " e' ") (< " e' " " e ")) (< " p' " " p "))"))
+             (assume! ctx "true" (str "(=> (and (<= 0 " e ") (< " e " " e' ")) (< " p " " p' "))")))
+           (swap! (:made ctx) update [:powers b] (fnil conj []) [e p]))
+         (when unfold?
+           (let [before (power-term! ctx b (str "(- " e " 1)") false)]
+             (assume! ctx "true" (str "(=> (>= " e " 1) (= " p " (* " (smt/int-literal b) " " before ")))"))))))
+     p)))
+
 (defn- power
   "`l ^ r` on Integers. It raises for a negative exponent, an obligation of
-   its own, and for a result that does not fit: Z3 is not given powers, so
-   but for two literals that one stays unknown, with the operation as the
-   reason (a run can still confirm it), and the value is an Integer nothing
-   is known of. An exact one (exact-value?) fits when it has at most
-   rt/exact-power-bits bits: the obligation says so (:limit?)."
+   its own, and for a result that does not fit, another. Of two literals,
+   the value is computed. Of a literal base and any exponent, it is
+   power-term!'s, and it fits exactly when the exponent is at most the
+   greatest that fits; of a base of -1, 0 or 1, it is written out. Of an
+   exponent written out up to max-written-exponent, it is a product. Of
+   any other, it is nex-pow of the two, which is 1 or the base times the
+   power before, unfolded max-written-exponent times, and whether it fits
+   is asked of that. An exact one
+   (exact-value?) fits when it has at most rt/exact-power-bits bits: the
+   obligation says so (:limit?), and of a base nothing is known of but that
+   it is an Integer, asks for an exponent small enough that no Integer's
+   power is too large."
   [ctx node l r guard mode]
   (let [a (literal-int (:term l)) b (literal-int (:term r))
+        lt (:term l) e (:term r)
         exact? (exact-value? node)
+        ;; the base, when it is not an exact value: within an Integer
+        int-base? (not (exact/producer? (:left node)))
         v (when (and a b (>= b 0))
             (try (if exact?
                    (rt/exact-arithmetic "^" a b)
                    (rt/nex-int-pow a b))
-                 (catch Exception _ ::overflows)))]
-    (check! ctx mode guard (str "(>= " (:term r) " 0)") {:kind :power :node node})
+                 (catch Exception _ ::overflows)))
+        fits! (fn [goal] (check! ctx mode guard goal {:kind :overflow :node node :limit? exact?}))]
+    (check! ctx mode guard (str "(>= " e " 0)") {:kind :power :node node})
     (cond
       (= ::overflows v)
-      (do (check! ctx mode guard "false" {:kind :overflow :node node :limit? exact?})
+      (do (fits! "false")
           (fresh! ctx :int {:opaque node}))
       ;; an exact one too long to write out: an Integer nothing is known of
       (and (some? v) (> (.bitLength (biginteger v)) 4096))
       (fresh! ctx :int nil)
       (some? v)
       {:sort :int :term (smt/int-literal v)}
+      ;; -1, 0 or 1 to any exponent that is not negative
+      (and a (<= -1 a 1))
+      {:sort :int :term (case (long a)
+                          1 "1"
+                          0 (str "(ite (= " e " 0) 1 0)")
+                          -1 (str "(ite (= (mod " e " 2) 0) 1 (- 1))"))}
+      a
+      (do (fits! (str "(or (< " e " 0) (<= " e " "
+                      (if exact? (exact-power-limit a) (int64-power-limit a)) "))"))
+          {:sort :int :term (power-term! ctx a e)})
+      (and b (<= 0 b max-written-exponent))
+      (let [term (if (zero? b) "1" (str "(* " (str/join " " (repeat b lt)) ")"))]
+        (cond
+          (not exact?) (fits! (str "(int64 " term ")"))
+          int-base? nil
+          :else (fits! (:term (fresh! ctx :bool {:opaque node}))))
+        {:sort :int :term (if (= 1 b) lt term)})
       :else
-      (do (check! ctx mode guard (:term (fresh! ctx :bool {:opaque node}))
-                  {:kind :overflow :node node :limit? exact?})
-          (fresh! ctx :int {:opaque node})))))
+      (let [p (str "(nex-pow " lt " " e ")")]
+        ;; unfolded as far as an exponent written out is a product
+        (when-not (get @(:made ctx) [:power lt e])
+          (swap! (:made ctx) assoc [:power lt e] p)
+          (doseq [j (range (+ 2 max-written-exponent))
+                  :let [ej (if (zero? j) e (str "(- " e " " j ")"))
+                        pj (str "(nex-pow " lt " " ej ")")]]
+            (assume! ctx "true" (str "(=> (<= " ej " 0) (= " pj " 1))"))
+            (when (<= j max-written-exponent)
+              (assume! ctx "true" (str "(=> (>= " ej " 1) (= " pj " (* " lt " (nex-pow " lt " (- " e " " (inc j) ")))))")))))
+        (cond
+          (not exact?) (fits! (str "(int64 " p ")"))
+          int-base? (fits! (str "(or (< " e " 0) (<= (abs " lt ") 1) (<= " e " "
+                                (quot (dec rt/exact-power-bits) 63) "))"))
+          :else (fits! (:term (fresh! ctx :bool {:opaque node}))))
+        {:sort :int :term p}))))
 
 (defn- binary
   [ctx st {:keys [operator left right] :as node} guard mode]
