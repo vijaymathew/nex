@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`Big_Integer.ZERO`, `ONE`, `TWO` and `TEN`.** `math/Big_Integer` has
+  the four constants Java's `BigInteger` has, so `result := Big_Integer.ONE`
+  replaces `result := create Big_Integer.from_integer(1)`. Each is made
+  once for the whole run. `nex verify` reads each as the number it is.
 - **`nex verify` follows `b ^ e` whatever its exponent.** Of a base
   written out, as `2 ^ n`, the value is known for each exponent that
   fits, and the power grows with its exponent; it fits in an `Integer`

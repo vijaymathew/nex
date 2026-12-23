@@ -505,6 +505,103 @@ end
           (is (not= :proved (:result (first (:obligations p))))))
         (finally (.delete f))))))
 
+(deftest the-constants-are-their-numbers
+  (with-z3 [path]
+    (let [found (proofs "function doubled(x: Big_Integer): Big_Integer
+do
+  result := x * Big_Integer.TWO
+ensure
+  twice: result = x + x
+end
+
+function factorial(n: Integer): Big_Integer
+  require
+    small: n >= 0 and n < 100
+  do
+    result := Big_Integer.ONE
+    from
+      let i := 1
+    invariant
+      positive: result > Big_Integer.ZERO
+      counted: 1 <= i and i <= n + 1
+    variant
+      n + 1 - i
+    until
+      i > n
+    do
+      result := result * create Big_Integer.from_integer(i)
+      i := i + 1
+    end
+  ensure
+    positive: result > Big_Integer.ZERO
+  end
+
+function numbers(): Big_Integer
+do
+  result := Big_Integer.TEN
+ensure
+  ten: result.to_integer = 10
+  zero: Big_Integer.ZERO.is_zero
+  sum: Big_Integer.ONE + Big_Integer.ONE = Big_Integer.TWO
+  made: Big_Integer.TWO * Big_Integer.TWO * Big_Integer.TWO + Big_Integer.TWO = result
+end
+
+function wrong(): Big_Integer
+do
+  result := Big_Integer.TEN
+ensure
+  wrong: result = Big_Integer.ONE + Big_Integer.TEN
+end
+
+function same_object(): Boolean
+do
+  result := create Big_Integer.from_integer(1) == Big_Integer.ONE
+ensure
+  claimed: result
+end
+
+function same_constant(): Boolean
+do
+  result := Big_Integer.ONE == Big_Integer.ONE
+ensure
+  claimed: result
+end
+" path)]
+      (doseq [n ["doubled" "factorial" "numbers"]]
+        (is (all-proved? (get found n)) [n (results (get found n))]))
+      (is (confirmed? (first (:obligations (get found "wrong")))) (results (get found "wrong")))
+      (testing "== asks for the same object, which a constant equal to a new one is not"
+        (is (confirmed? (first (:obligations (get found "same_object")))) (results (get found "same_object")))
+        (is (= [[:ensure :unknown]] (results (get found "same_constant"))))))))
+
+(deftest constants-of-a-class-of-its-name-are-not-numbers
+  (with-z3 [path]
+    (let [f (java.io.File/createTempFile "own_big_constants" ".nex")]
+      (try
+        (spit f "class Big_Integer
+  create
+    from_integer(k: Integer)
+    do
+    end
+  feature
+    ZERO = create Big_Integer.from_integer(0)
+    ONE = create Big_Integer.from_integer(1)
+end
+
+function same(): Boolean
+do
+  result := Big_Integer.ZERO = Big_Integer.ONE
+ensure
+  bad: not result
+end
+")
+        (let [prep (e/prepare-file (.getPath f) {:call-sites? true})
+              p (first (filter #(= "same" (:name (:routine %)))
+                               (v/prove-routines (:routines prep) path nil
+                                                 (#'v/context (or (:purity prep) {}) (:effects prep)))))]
+          (is (not= :proved (:result (first (:obligations p)))) (results p)))
+        (finally (.delete f))))))
+
 (deftest nex-check-calls-what-uses-it
   (let [f (java.io.File/createTempFile "check_big" ".nex")]
     (try

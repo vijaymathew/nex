@@ -12951,6 +12951,9 @@
               :let [cd (env-lookup-class env n)]
               :when cd]
           [n {:followed? (contains? names n)
+              ;; the library's Big_Integer, whose constants nex.prove reads
+              ;; as the numbers they make
+              :big? (library-big-integer? env n)
               :type-params (mapv :name (:generic-params cd))
               ;; a generic parent given type arguments, as that instance,
               ;; `Int_Box inherit Box[Integer]`; of the class's own type

@@ -114,6 +114,19 @@ let b := create Big_Integer.from_string("-123456789012345678901234567890")
 
 `from_string` takes decimal digits, after an optional `-`, and nothing else: no `+`, spaces or `_`. `is_integer_text(s)` tells whether a string qualifies. `from_java` takes a `java.math.BigInteger` that a call inside `with "java"` returned.
 
+### Constants
+
+`Big_Integer.ZERO`, `Big_Integer.ONE`, `Big_Integer.TWO` and `Big_Integer.TEN` are 0, 1, 2 and 10, each made once for the whole run. A `Big_Integer` never changes, so they can be shared freely:
+
+```nex
+let f := Big_Integer.ONE
+across 1 |..| 30 as i do
+  f := f * create Big_Integer.from_integer(i)
+end
+```
+
+`=` compares values, so `Big_Integer.ONE = create Big_Integer.from_integer(1)` is true. `==` asks for the same object, so `Big_Integer.ONE == create Big_Integer.from_integer(1)` is false.
+
 ### Operators
 
 `+`, `-`, `*`, `/`, `%` and `^` are the features `plus`, `minus`, `times`, `quotient`, `remainder` and `power`. `<`, `<=`, `>` and `>=` come from `Comparable`, and `=` compares values. Both operands must be `Big_Integer`s, except the exponent of `^`, which is an `Integer`:
@@ -121,6 +134,7 @@ let b := create Big_Integer.from_string("-123456789012345678901234567890")
 ```nex
 let one := create Big_Integer.from_integer(1)
 print(a + one)       -- 43
+print(a + Big_Integer.ONE)  -- 43
 print(a + 1)         -- type error: `plus` takes a Big_Integer
 print(a ^ 3)         -- 74088
 ```

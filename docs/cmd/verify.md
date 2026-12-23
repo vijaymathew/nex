@@ -788,8 +788,9 @@ A `Big_Integer` of the library (`intern math/Big_Integer`) is followed as
 the number it is, with no limit on its size, and each of its features as
 what it computes: `+ - * / %` and their names, `negated`, `abs`, `sign`,
 `is_zero`, `compare`, `equals`, the comparisons, `fits_integer`,
-`to_integer`, `to_real`, `to_string`, and `from_integer` and
-`from_string` to make one. Of `gcd` and `bit_length`, only what their
+`to_integer`, `to_real`, `to_string`, `from_integer` and `from_string` to
+make one, and the constants `ZERO`, `ONE`, `TWO` and `TEN`. `==`, which
+asks for the same object, is not followed. Of `gcd` and `bit_length`, only what their
 postconditions say is known.
 
 ```nex
