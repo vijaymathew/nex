@@ -2317,7 +2317,11 @@ b.value -- 42
 Type arguments must match exactly: a `Box[Dog]` is not a `Box[Animal]`, even
 though a `Dog` is an `Animal`. Otherwise an `Animal` could be put into the
 `Box[Dog]` through it. The same holds for `Array`, `Map` and `Set`, and for
-`Any`: a `Box[Dog]` is not a `Box[Any]` either. Arguments left to inference
+`Any`: a `Box[Dog]` is not a `Box[Any]` either. A `?` is part of the
+argument, too: an `Array[?String]` is not an `Array[String]`, whose elements
+are never `nil`, nor the other way round, since `put(nil)` on the first
+would reach the second. Narrowing a `?Array[?String]` with `/= nil` gives
+an `Array[?String]`. Arguments left to inference
 fit what the context needs: `let xs: Array[Integer] := []`, and
 `let b: Box[Any] := create Box.make(5)` makes a `Box[Any]`.
 

@@ -1233,14 +1233,15 @@
    type — e.g. attachable-type of ?Integer's {:base-type \"Integer\"
    :detachable true} is the string \"Integer\", not {:base-type \"Integer\"},
    which is-numeric-type?/is-comparable-type? (plain string equality checks)
-   would not recognize as numeric/comparable."
+   would not recognize as numeric/comparable.
+
+   Only the type's own `?` goes: an Array[?String] narrowed from a
+   ?Array[?String] still holds nil elements, and a Function(x: ?Dog) may
+   still be passed nil."
   [t]
   (let [n (normalize-type t)]
     (if (map? n)
-      (let [m (cond-> (dissoc n :detachable)
-                (:type-params n) (update :type-params #(mapv attachable-type %))
-                (:param-types n) (update :param-types #(mapv (fn [p] (update p :type attachable-type)) %))
-                (:return-type n) (update :return-type attachable-type))]
+      (let [m (dissoc n :detachable)]
         (if (and (= (keys m) [:base-type]) (string? (:base-type m)))
           (:base-type m)
           m))
@@ -1604,12 +1605,14 @@
         args #(or (:type-params %) (:type-args %))]
     (cond
       (or (= na unknown-type-arg) (= nb unknown-type-arg)) true
+      ;; Array[?String] is not an Array[String], whose elements are never
+      ;; nil, nor the other way round, whose `put(nil)` the first refuses.
+      (not= (detachable-type? na) (detachable-type? nb)) false
       (or (= na "Any") (= nb "Any")) (= na nb)
       (and (map? na) (map? nb)
            (not= "Function" (:base-type na))
            (not= "Function" (:base-type nb)))
-      (and (= (boolean (:detachable na)) (boolean (:detachable nb)))
-           (types-equal? env (:base-type na) (:base-type nb))
+      (and (types-equal? env (:base-type na) (:base-type nb))
            (= (count (args na)) (count (args nb)))
            (every? true? (map #(type-args-match? env %1 %2) (args na) (args nb))))
       :else (types-equal? env na nb))))
@@ -1780,14 +1783,10 @@
 (declare narrows-any?)
 
 (defn- attachable-outer-type
-  "attachable-type, except that a Function signature only loses its own `?`:
-   its parameter and return types keep theirs, since `Function(x: ?Dog)` and
-   `Function(x: Dog)` are different types (the first may be passed nil)."
+  "attachable-type: a type without its own `?`, its arguments, parameter and
+   return types keeping theirs."
   [t]
-  (let [n (normalize-type t)]
-    (if (and (map? n) (= "Function" (:base-type n)) (:param-types n))
-      (dissoc n :detachable)
-      (attachable-type n))))
+  (attachable-type t))
 
 (defn types-compatible?
   "Check if two types are compatible (including inheritance)."
