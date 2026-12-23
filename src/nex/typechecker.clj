@@ -4608,6 +4608,15 @@
         (= current "Void")
         (env-set! env "__spawn_result_type__" value-type)
 
+        ;; `nil` on one path and a String on another, in either order: a
+        ;; ?String.
+        (and (= current "Nil") (not= value-type "Nil"))
+        (env-set! env "__spawn_result_type__" (detachable-version value-type))
+
+        (= value-type "Nil")
+        (when-not (detachable-type? (normalize-type current))
+          (env-set! env "__spawn_result_type__" (detachable-version current)))
+
         (types-compatible? env value-type current)
         nil
 
@@ -4623,7 +4632,9 @@
 (defn check-spawn
   [env {:keys [body]}]
   (let [spawn-env (narrowing-barrier-env env)]
-    (env-add-var spawn-env "result" "Any")
+    ;; Anything may be assigned, a detachable value too: the task's type
+    ;; comes from what is (maybe-update-spawn-result!).
+    (env-add-var spawn-env "result" {:base-type "Any" :detachable true})
     (env-add-var spawn-env "__spawn_result_type__" "Void")
     (check-missing-call-parens! spawn-env body)
     (doseq [stmt body]

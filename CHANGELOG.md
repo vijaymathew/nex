@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **A task's result may be detachable.** `let t: Task[?String] := spawn do
+  result := s end`, with `s` a `?String`, was a type error ("`await` is
+  not a feature of Any"): in a `spawn` body, `result` took no detachable
+  value. It now takes any, and the task is a `Task[?String]`. A body that
+  assigns `nil` on one path and a `String` on another, in either order, is
+  a `Task[?String]` too. The chat example's `checks.nex` reads with one.
 - **A call past its time limit stops.** `nex check`, and `nex verify`
   when it runs a routine to confirm a failure, stop a call that runs past
   its time limit. That worked only for a `from` loop. A recursion, an

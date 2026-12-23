@@ -688,6 +688,19 @@ print(t.await)                    -- 3
 print(t.is_done)                  -- true (after completion)
 ```
 
+The result may be detachable. A body that assigns `nil` on one path and a
+`String` on another is a `Task[?String]`, and so is one that assigns a
+`?String`:
+
+```nex
+let name: ?String := nil
+let n: Task[?String] := spawn do
+  result := name
+end
+
+print(n.await)                    -- nil
+```
+
 If the spawn body does not assign `result`, the type is plain `Task`:
 
 ```nex
