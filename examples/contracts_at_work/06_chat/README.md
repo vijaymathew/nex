@@ -53,3 +53,12 @@ blocked inside `read_line()` on it, surfacing as an unhandled `Error:
 Stream closed`. Still handled with a `rescue` around the reader's read,
 treating a closed-out-from-under-it read the same as an ordinary
 disconnect.
+
+A race, also fixed: each client's handler used to tell the hub that its
+client had joined, from inside its own task. A message another client sent
+straight after the accept could then reach the hub first, and the new
+client never received it; `checks.nex` waited for that message for ever.
+`accept_clients` now sends the join itself, before it starts the handler,
+so the hub has every accepted client before any message that follows.
+`checks.nex` also reads with a 10-second limit, so a message that never
+comes stops it with an error.

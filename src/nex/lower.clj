@@ -275,10 +275,12 @@
 
 ;; True while compiling a program for `nex check` (nex.check.compiled): each
 ;; routine and constructor then tells the runtime, once its precondition has
-;; held, that it was entered (check-entered-stmts), and each `from` loop
-;; stops when its thread is interrupted (lower-loop-stmt), so a call that
-;; does not return can be stopped. Every other build emits neither. Bound
-;; around the whole compile by its caller.
+;; held, that it was entered (check-entered-stmts), and stops when its
+;; thread is interrupted on entering each routine, in each `from` loop
+;; iteration (lower-loop-stmt) and each `rescue` (check-interrupt-stmts),
+;; so a call that does not return, by a loop or by a recursion, can be
+;; stopped. Every other build emits none of this. Bound around the whole
+;; compile by its caller.
 (def ^:dynamic *check-hooks?* false)
 
 ;; Whether the program has a routine with a variant (docs/proposals/
@@ -295,17 +297,29 @@
    (some #(and (map? %) (#{:function :method :constructor} (:type %)) (:variant %))
          (tree-seq coll? seq [(:functions program) (:classes program)]))))
 
+(defn- check-interrupt-stmts
+  "Under *check-hooks?*, the statement that stops the code, by throwing,
+   once its thread is interrupted. Otherwise none."
+  []
+  (if *check-hooks?*
+    [(ir/pop-node (ir/call-runtime-node "check-interrupt" [] "Any"
+                                        (ir/object-jvm-type "java/lang/Object")))]
+    []))
+
 (defn- check-entered-stmts
-  "Under *check-hooks?*, the statement telling the runtime that ROUTINE
-   (\"Class.name\", or a free function's name) was entered: its
-   precondition held. Otherwise none."
+  "Under *check-hooks?*, the statements that stop the routine once its
+   thread is interrupted (check-interrupt-stmts), so a recursion does not
+   outlive its time limit, and tell the runtime that ROUTINE (\"Class.name\",
+   or a free function's name) was entered: its precondition held.
+   Otherwise none."
   [routine]
   (if (and *check-hooks?* routine)
-    [(ir/pop-node (ir/call-runtime-node "check-entered"
-                                        [(ir/const-node routine "String"
-                                                        (ir/object-jvm-type "java/lang/String"))]
-                                        "Any"
-                                        (ir/object-jvm-type "java/lang/Object")))]
+    (conj (check-interrupt-stmts)
+          (ir/pop-node (ir/call-runtime-node "check-entered"
+                                             [(ir/const-node routine "String"
+                                                             (ir/object-jvm-type "java/lang/String"))]
+                                             "Any"
+                                             (ir/object-jvm-type "java/lang/Object"))))
     []))
 
 ;; The free functions a whole-file compile calls directly, by the name a call
@@ -1944,6 +1958,8 @@
             rescue-env0 (assoc (scoped-child-env env2) :retry-allowed? true)
             [rescue-env1 exception-local] (env-add-local rescue-env0 "exception" "Any")
             [rescue-env2 lowered-rescue] (lower-statements rescue-env1 rescue)
+            ;; Under nex check, a rescue lets an interruption through.
+            lowered-rescue (into (check-interrupt-stmts) lowered-rescue)
             final-env (scoped-env env-after-body rescue-env2)]
         [final-env
          (-> local-init-stmts
@@ -7987,6 +8003,8 @@
           rescue-env0 (assoc (scoped-child-env env-after-body) :retry-allowed? true)
           [rescue-env1 exception-local] (env-add-local rescue-env0 "exception" "Any")
           [rescue-env2 lowered-rescue] (lower-statements rescue-env1 rescue)
+          ;; Under nex check, a rescue lets an interruption through.
+          lowered-rescue (into (check-interrupt-stmts) lowered-rescue)
           final-env (scoped-env env-after-body rescue-env2)]
       [final-env
        (if (or (seq local-init-stmts) (seq mark-stmts))
@@ -8504,10 +8522,7 @@
         test-ir (lower-expression env-with-variant (:until stmt))
         [env-after-body lowered-body] (lower-statements env-with-variant (:body stmt))
         [env-after-body invariant-end-stmts] (contract-assertions-ir env-after-body :invariant (:invariant stmt))
-        interrupt-stmts (if *check-hooks?*
-                          [(ir/pop-node (ir/call-runtime-node "check-interrupt" [] "Any"
-                                                              (ir/object-jvm-type "java/lang/Object")))]
-                          [])
+        interrupt-stmts (check-interrupt-stmts)
         loop-body (vec (concat interrupt-stmts variant-prefix lowered-body invariant-end-stmts))]
     [(scoped-env env env-after-body)
      (ir/block-node

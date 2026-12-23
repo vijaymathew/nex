@@ -63,20 +63,39 @@ bob.send_line("bob")
 let handlers: Array[Task] := accept_task.await()
 c.check("two handlers spawned", "2", "" + handlers.length)
 
+-- Each read waits in a task of its own, for at most 10 seconds, so a
+-- message that never comes stops the checks instead of waiting for ever.
+-- The task gives "" at the end of the stream; await gives nil on a timeout.
 alice.send_line("hello from alice")
-let bob_received: ?String := bob.read_line()
+let bob_read: Task[String] := spawn do
+  let line: ?String := bob.read_line()
+  result := ""
+  if line /= nil then
+    result := line
+  end
+end
+let bob_received: ?String := bob_read.await(10000)
 if bob_received /= nil then
   c.check("bob receives alice's message", "alice: hello from alice", bob_received)
 else
-  c.check("bob receives a message", "true", "false")
+  -- The read still waits, and closing the socket would wait for it.
+  raise "bob received nothing within 10 seconds"
 end
 
 bob.send_line("hi alice")
-let alice_received: ?String := alice.read_line()
+let alice_read: Task[String] := spawn do
+  let line: ?String := alice.read_line()
+  result := ""
+  if line /= nil then
+    result := line
+  end
+end
+let alice_received: ?String := alice_read.await(10000)
 if alice_received /= nil then
   c.check("alice receives bob's message", "bob: hi alice", alice_received)
 else
-  c.check("alice receives a message", "true", "false")
+  -- The read still waits, and closing the socket would wait for it.
+  raise "alice received nothing within 10 seconds"
 end
 
 alice.close()

@@ -2252,7 +2252,9 @@
 ;;
 ;; A program compiled for checking (nex.lower/*check-hooks?*) calls
 ;; check-entered in every routine and constructor once its precondition has
-;; held, and check-interrupt on each iteration of a `from` loop.
+;; held, and check-interrupt there, on each iteration of a `from` loop and
+;; at the start of each `rescue`, so a loop or a recursion stops once the
+;; checker's time limit has passed.
 
 (def ^ThreadLocal check-entered-hook
   "Per thread, a function the checker sets, called with the name of each
@@ -2266,7 +2268,7 @@
   nil)
 
 (defn check-interrupt
-  "Stop the loop calling this, by throwing, once its thread is interrupted:
+  "Stop the code calling this, by throwing, once its thread is interrupted:
    the checker's time limit for one call has passed."
   []
   (when (.isInterrupted (Thread/currentThread))

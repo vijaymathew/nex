@@ -73,8 +73,9 @@ class Chat_Server
   create
     make() do end
   feature
+    -- Forwards SOCK's lines to the hub until the client disconnects. The
+    -- client has already joined (see accept_clients).
     handle_client(sock: Tcp_Socket, name: String, events: Channel[Hub_Event]) do
-      events.send(create Client_Joined.make(sock))
       let protocol: Chat_Protocol := create Chat_Protocol.make()
       let running: Boolean := true
       from
@@ -112,6 +113,12 @@ class Chat_Server
           if name_line /= nil then
             name := name_line
           end
+          -- Joined here, before its handler starts: the hub then has every
+          -- accepted client before any message a client sends afterwards.
+          -- Sent by the handler, a join could arrive after a message
+          -- another client sent once the accept was done, and the new
+          -- client would miss it.
+          events.send(create Client_Joined.make(client))
           let h: Task := spawn do
             this.handle_client(client, name, events)
           end

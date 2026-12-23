@@ -224,8 +224,8 @@
 
 (defn run-with-timeout
   "Call F on a fresh thread with a deep stack; its value, or what it threw.
-   Past TIMEOUT-MS the thread is interrupted, which stops a loop (an
-   interpreted one, or a compiled one built for checking); {:timeout? true}
+   Past TIMEOUT-MS the thread is interrupted, which stops a loop or a
+   recursion (interpreted, or compiled for checking); {:timeout? true}
    then. F runs alone (conc/call-alone) when *alone?*: no other task can use
    a channel it is given, so a channel operation that would wait does not."
   [f timeout-ms]
