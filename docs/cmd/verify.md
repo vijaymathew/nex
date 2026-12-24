@@ -50,11 +50,12 @@ report.nex: 3 calls with preconditions
             whole is count, which can be any Integer here; Z3 finds it fails when count is -992, and report([], 0, -992, 0) breaks it
 
   line 21   pick(items, i)         in_range: i < items.length
-            nothing here shows that i < items.length holds; an `if` or a `require` that checks it would prove the call
+            nothing here shows that i < items.length holds; an `if` or a `require` that checks it would prove the call; Z3 finds it fails when i is 0, items.length is 0; report([], 0, 0, 0) stops first on another failure: Precondition violation: whole_positive
 
 A proof assumes that the routine making the call was itself called with
-its precondition met. That is checked when the program runs, but not
-under --skip-contracts.
+its precondition met, and that a routine a precondition calls meets its
+postcondition. Both are checked when the program runs, but not under
+--skip-contracts.
 
 report.nex: 2 routines, 3 obligations
   proved   1
@@ -591,6 +592,16 @@ a `Boolean`, a `String` or a `Real`, is read into the precondition too,
 as `s.length` above. When it reads something that may change, it is read
 again when the precondition is, so only where evaluating the call's
 target and arguments changes nothing.
+
+What a routine's postcondition says of its result is known of each call
+of it, where its precondition holds: a query `count` that ensures `result
+>= 0` proves a call that requires `0 <= b.count`, and `v2.decide(tier,
+risk)`, whose postcondition lists the three strings it may return,
+proves a call that requires `value /= ""`. Only the routine's own
+postcondition is used, not one it inherits, and a clause that reads `old`
+or says something of an object result is left out. This relies on the
+postcondition holding, which is checked when the program runs, but not
+under `--skip-contracts`.
 
 When Z3 finds values that break the precondition, the reason names a
 call's value as it is written: *Z3 finds it fails when b.size is 2*. When

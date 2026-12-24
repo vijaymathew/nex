@@ -1300,8 +1300,9 @@
     (when (pos? (get counts :proved 0))
       (println)
       (println "A proof assumes that the routine making the call was itself called with")
-      (println "its precondition met. That is checked when the program runs, but not")
-      (println "under --skip-contracts."))
+      (println "its precondition met, and that a routine a precondition calls meets its")
+      (println "postcondition. Both are checked when the program runs, but not under")
+      (println "--skip-contracts."))
     (when-let [note (and (pos? (get counts :unknown 0)) (z3-note z3-status))]
       (println)
       (println note)))))

@@ -1,7 +1,7 @@
 # Proposal: Calls in preconditions, at a call
 
-Status: **in progress**. Steps 1 to 3 are done: see [Plan](#plan).
-Decision 1 is made; Decision 2 is open.
+Status: **done**. Steps 1 to 4 are done: see [Plan](#plan). Both
+decisions are made.
 
 ## Summary
 
@@ -307,7 +307,7 @@ end
 
    With (a), a precondition read at the call is one level deep: a call in
    it of a routine with a precondition of its own is treated as under (b).
-2. **A query's postcondition as facts.** A routine's `ensure` says what a
+2. **A query's postcondition as facts.** *Decided: yes, as step 4.* A routine's `ensure` says what a
    call of it gives (`ensure result >= 0`). It could be added as a fact
    about each unknown value of that routine. That is true where
    postconditions are checked, and not under `--skip-contracts`, as the
@@ -406,6 +406,25 @@ One branch per step, off `main`.
    `dot([1.0, 2.0, 3.0], [4.0, 5.0, 6.0])`) and `zeros(fp.x.length)`
    against `n >= 0`.
 4. **A query's postcondition as facts** (optional, Decision 2).
+
+   *Done in step 4:* call-kinds reads a routine's own postcondition at
+   the call (`:ensures`), as in-caller-terms reads its precondition, with
+   `result` a parameter whose argument is the call itself; a clause with
+   `old`, or about an object result, is left opaque. smt.clj
+   `postcondition-facts!` adds each clause it can translate as a fact,
+   `precondition => postcondition`, for each call it translates, but not
+   for a call inside a postcondition, so a recursive one cannot loop. The
+   report's note now says the proofs rely on postconditions holding. Tests
+   in test/nex/calls_in_conditions_test.clj: three calls proved, all
+   unknown at step 3 (a query of an object, a function whose postcondition
+   holds where its precondition does, a query of the caller's own object),
+   and one left unknown (a postcondition used without its precondition
+   would prove it). Two planted bugs of two are caught. Over examples/
+   and lib/, 5 more clauses are proved, 755 of 1,608, none lost: the five
+   in examples/beyond_code/studio_6 whose argument is a `decide` that
+   ensures one of three non-empty results. The unknown comparisons left
+   there mostly need what a command leaves (`q.size` after two
+   `enqueue`s), which no step here gives.
 
 ## Testing plan
 

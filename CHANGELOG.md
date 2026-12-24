@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **`nex verify` uses a query's postcondition at a call.** What a
+  routine's own `ensure` says of its result is known of each call of it
+  in a precondition, where the routine's precondition holds. So a query
+  `count` that ensures `result >= 0` proves a call that requires `0 <=
+  b.count`. In examples/beyond_code/studio_6, five calls whose argument
+  is `v2.decide(tier, risk_score)`, which ensures one of three non-empty
+  results, are now proved against `value /= ""`. The report's note says
+  that the proofs rely on postconditions holding, which is not checked
+  under `--skip-contracts`. Step 4 of docs/proposals/calls-in-conditions.md.
+
 - **`nex verify` knows lengths and literals.** A collection's `length`
   or `size` is never below 0, and `is_empty` is a length of 0. An array,
   set or map literal of constants and names is read into a precondition:

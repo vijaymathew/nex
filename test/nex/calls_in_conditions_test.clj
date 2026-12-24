@@ -633,3 +633,102 @@ end
 " path)]
       (is (= :failed result) reason)
       (is (re-find #"f\(\[-?\d+" reason) reason))))
+
+;; ---------------------------------------------------------------------------
+;; Step 4: a query's postcondition as facts
+
+(def ^:private bag
+  "class Bag
+feature
+  items: Array[Integer]
+  count: Integer
+  do
+    result := items.length
+  ensure
+    non_negative: result >= 0
+  end
+  take(n: Integer)
+  require
+    enough: n <= count
+  do
+  end
+  drain
+  do
+    take(0)
+  end
+create
+  make
+  do
+    items := []
+  end
+end
+")
+
+(deftest a-query-gives-what-its-postcondition-says
+  (with-z3 [path]
+    (testing "a query of an object"
+      (is (= :proved (last (clause-results (str bag "
+function g(b: Bag): Integer
+require
+  some: 0 <= b.count
+do
+  result := 0
+end
+
+function f(b: Bag): Integer
+do
+  result := g(b)
+end
+") path)))))
+    (testing "a function, where its precondition holds"
+      ;; the call of double is a call site too: proved, inside the `if`
+      (is (= [:proved :proved] (results "function double(n: Integer): Integer
+require
+  small: n.abs < 1000
+do
+  result := n * 2
+ensure
+  twice: result = n * 2
+end
+
+function need(x: Integer): Integer
+require
+  heavy: x > 10
+do
+  result := x
+end
+
+function f(k: Integer): Integer
+do
+  if k > 5 and k < 100 then
+    result := need(double(k))
+  end
+end
+" path))))
+    (testing "a query of the caller's own object"
+      (is (= :proved (last (clause-results bag path)))))))
+
+(deftest a-postcondition-holds-only-where-its-precondition-does
+  (with-z3 [path]
+    ;; the last call is f's
+    (is (= :unknown (last (results "function weird(n: Integer): Integer
+require
+  positive: n > 0
+do
+  result := 0
+ensure
+  positive: n > 0
+end
+
+function g(k: Integer): Integer
+require
+  either: k > 0 or weird(k) = 0
+do
+  result := 0
+end
+
+function f(k: Integer): Integer
+do
+  result := g(k)
+end
+" path))))))

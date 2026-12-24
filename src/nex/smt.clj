@@ -370,6 +370,30 @@
                 (map-indexed (fn [i e] (str "(= (" (symbol-for g) " " x " " i ") " (:term e) ")")) elements))))
     (t :obj x nil)))
 
+(declare translate)
+
+(defn- postcondition-facts!
+  "Note in CTX's :state, as facts, the postcondition of the call INFO
+   (nex.typechecker/call-kinds' :ensures, read at the call, `result` as
+   the call): each clause holds where its precondition does, since a
+   routine whose precondition holds is taken to return (Decision 1), and
+   it returns only where its postcondition holds (Decision 2). A clause
+   this cannot translate is left out, and so are all when the precondition
+   cannot be. Not for a call in a postcondition (:in-ensure?): a routine's
+   own postcondition may call it again."
+  [ctx {:keys [ensures requires has-require?]}]
+  (when (and (seq ensures) (not (:in-ensure? ctx)) (not has-require?))
+    (let [c (assoc ctx :in-ensure? true :fact? true :depth 1)
+          rs (map #(translate c (:condition %)) requires)]
+      (when (every? #(= :bool (:sort %)) rs)
+        (doseq [{:keys [condition]} ensures
+                :let [e (translate c condition)]
+                :when (= :bool (:sort e))]
+          (vswap! (:state ctx) update :defs conj
+                  (if (seq rs)
+                    (str "(=> " (conj-all (map :term rs)) " " (:term e) ")")
+                    (:term e))))))))
+
 (defn- unknown-value
   "NODE, a call or a name this does not follow otherwise, as a value Z3
    does not know (docs/proposals/calls-in-conditions.md): from CTX's
@@ -457,6 +481,7 @@
                   :int (vswap! (:state ctx) update :defs conj (str "(int64 " term ")"))
                   :str (vswap! (:state ctx) update :defs conj (string-length-limit term))
                   nil))
+              (postcondition-facts! ctx info)
               ;; what is known of a collection's length
               (when (= :builtin how)
                 (case (:method info)

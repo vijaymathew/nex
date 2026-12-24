@@ -4397,27 +4397,43 @@
          acc (volatile! {})
          kind-of #(unknown-kind env %)
          fn-name (fn [cls m argc k] (str cls "." m "/" argc ":" (name k)))
+         ;; A routine's precondition and its own postcondition, read at
+         ;; the call: in the postcondition, `result` is the call NODE.
          with-contract
-         (fn [info assertions params receiver args declaring]
+         (fn [info assertions params receiver args declaring node ensures ensure-params return-type]
            (if (pos? depth)
              (assoc info :has-require? (boolean (seq assertions)))
-             (let [rs (mapv (fn [{:keys [condition]}]
-                              {:condition (in-caller-terms env declaring receiver params args condition true)})
-                            assertions)]
-               (doseq [{:keys [condition]} rs]
+             (let [read (fn [ps as c] (in-caller-terms env declaring receiver ps as c true))
+                   rs (mapv (fn [{:keys [condition]}] {:condition (read params args condition)})
+                            assertions)
+                   es (when (and node (seq ensures))
+                        (mapv (fn [{:keys [condition]}]
+                                {:condition (read (conj (vec ensure-params) {:name "result" :type return-type})
+                                                  (conj (vec args) node)
+                                                  condition)})
+                              ensures))]
+               (doseq [{:keys [condition]} (concat rs es)]
                  (let [inner (call-kinds env condition (inc depth))]
                    (vswap! acc #(merge inner %))))
-               (assoc info :requires rs))))
+               (cond-> (assoc info :requires rs)
+                 (seq es) (assoc :ensures es)))))
+         ;; a routine's own postcondition: [clauses params]
+         own-ensure
+         (fn [declaring m argc]
+           (when-let [r (own-routine env declaring m argc)]
+             [(:ensure r) (:params r)]))
          ;; a routine of the current object, called bare
-         own-routine
-         (fn [m args]
+         this-routine
+         (fn [m args node]
            (when-let [sig (and current-class (lookup-class-method env current-class m (count args) current-class))]
              (when-let [k (kind-of (:return-type sig))]
-               (let [{:keys [assertions params]} (method-call-contract env (:declaring-class sig) m (count args))]
+               (let [declaring (:declaring-class sig)
+                     {:keys [assertions params]} (method-call-contract env declaring m (count args))
+                     [ensures ensure-params] (own-ensure declaring m (count args))]
                  (with-contract {:kind k :how :routine :this? true
                                  :fn (fn-name current-class m (count args) k)
                                  :effect (dispatch-effect env current-class m)}
-                   assertions params ::bare args (:declaring-class sig))))))
+                   assertions params ::bare args declaring node ensures ensure-params (:return-type sig))))))
          name-info
          (fn [n]
            (if-let [t (or (env-lookup-var env n)
@@ -4432,11 +4448,11 @@
                    ;; for a run of a function: the array's length and
                    ;; elements Z3 finds
                    elements (assoc :array-of elements))))
-             (or (own-routine n [])
+             (or (this-routine n [] {:type :identifier :name n})
                  (when-let [t (env-lookup-global env n)]
                    (when-let [k (kind-of t)] {:kind k :how :name})))))
          call-info
-         (fn [{:keys [target method args]}]
+         (fn [{:keys [target method args] :as node}]
            (let [argc (count args)
                  tnode (if (string? target) {:type :identifier :name target} target)
                  literal (get literal-bases (:type tnode))
@@ -4472,20 +4488,24 @@
                  {:kind k :how :field :fn (fn-name b method argc k)}
                  :else
                  (when-let [sig (lookup-class-method env b method argc)]
-                   (let [{:keys [assertions params]} (method-call-contract env (:declaring-class sig) method argc)]
+                   (let [declaring (:declaring-class sig)
+                         {:keys [assertions params]} (method-call-contract env declaring method argc)
+                         [ensures ensure-params] (own-ensure declaring method argc)]
                      (with-contract {:kind k :how :routine :fn (fn-name b method argc k) :effect (:effect ft)}
-                       assertions params (call-receiver env target) args (:declaring-class sig))))))))
+                       assertions params (call-receiver env target) args declaring
+                       node ensures ensure-params (:type ft))))))))
          bare-info
-         (fn [{:keys [method args]}]
+         (fn [{:keys [method args] :as node}]
            (let [argc (count args)]
              (if (free-function-call? env method argc)
                (when-let [f (free-function-member env method argc)]
-                 (when-let [k (kind-of (function-return-type env method argc))]
-                   (with-contract {:kind k :how :function :name method
-                                   :fn (str "fn:" method "/" argc ":" (name k))
-                                   :effect {:calls #{[:function method]}}}
-                     (:require f) (:params f) nil args nil)))
-               (own-routine method args))))
+                 (let [rt (function-return-type env method argc)]
+                   (when-let [k (kind-of rt)]
+                     (with-contract {:kind k :how :function :name method
+                                     :fn (str "fn:" method "/" argc ":" (name k))
+                                     :effect {:calls #{[:function method]}}}
+                       (:require f) (:params f) nil args nil node (:ensure f) (:params f) rt))))
+               (this-routine method args node))))
          info (fn [n]
                 (try
                   (cond
