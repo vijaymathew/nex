@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.7 - 2026-12-24
+
 - **A literal of `nil` and values is detachable.** `[nil, "z"]` is an
   `Array[?String]`; it was an error, "Array elements must have same
   type". So is `["z", s]` for a `?String` `s`, which was an
