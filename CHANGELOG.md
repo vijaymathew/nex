@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **The REPL names the mistake in a definition it cannot compile.** With
+  type checking off (the default), a function or class whose body read
+  an undefined name failed with "Unable to infer expression type during
+  lowering". It now shows the type checker's error, such as `Type error
+  at line 1, column 100: Undefined variable: x`, as it does with
+  `:typecheck on`.
+
 - **`nex verify` uses a query's postcondition at a call.** What a
   routine's own `ensure` says of its result is known of each call of it
   in a precondition, where the routine's precondition holds. So a query

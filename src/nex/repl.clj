@@ -1949,6 +1949,23 @@
     (sync-interpreter-back-into-compiled-session! exec-ctx ast source-id)
     exec-ctx))
 
+(defn- throw-type-errors-of-failed-definition!
+  "For a class or function definition, `ast`, that the compiled backend
+   could not compile, with type checking off: when the type checker finds
+   errors in it, print them and throw, as with type checking on. The
+   compiler's own message (\"Unable to infer expression type during
+   lowering\" for an undefined name) says nothing of the program; the
+   checker's names the mistake and where it is. A definition the checker
+   accepts, or one it fails on, is left to the compiler's message."
+  [exec-ctx ast source-id]
+  (when (and (not @*type-checking-enabled*) (checkable-repl-input? ast))
+    (when-let [result (try (check-repl-input exec-ctx ast source-id)
+                           (catch Throwable _ nil))]
+      (when-not (:success result)
+        (doseq [line (tc/format-type-errors result)]
+          (println line))
+        (throw (ex-info "Type checking failed" {:errors (:errors result)}))))))
+
 (defn- eval-compiled-candidate!
   "Try the experimental compiled path for a narrow expression-shaped
    `:program` input. On success, print its output/result and return.
@@ -1964,7 +1981,9 @@
                (catch clojure.lang.ExceptionInfo e
                  (if (fallback-eligible-compiled-error? e declaring?)
                    nil
-                   (throw e)))))]
+                   (do (when declaring?
+                         (throw-type-errors-of-failed-definition! exec-ctx ast source-id))
+                       (throw e))))))]
     (do
       (reset! *compiled-repl-session* session)
       (let [{:keys [var-types]} (compiled-repl/sync-session->interpreter! session exec-ctx)]
