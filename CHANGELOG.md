@@ -2,6 +2,57 @@
 
 ## Unreleased
 
+- **The REPL names the mistake in a definition it cannot compile.** With
+  type checking off (the default), a function or class whose body read
+  an undefined name failed with "Unable to infer expression type during
+  lowering". It now shows the type checker's error, such as `Type error
+  at line 1, column 100: Undefined variable: x`, as it does with
+  `:typecheck on`.
+
+- **`nex verify` uses a query's postcondition at a call.** What a
+  routine's own `ensure` says of its result is known of each call of it
+  in a precondition, where the routine's precondition holds. So a query
+  `count` that ensures `result >= 0` proves a call that requires `0 <=
+  b.count`. In examples/beyond_code/studio_6, five calls whose argument
+  is `v2.decide(tier, risk_score)`, which ensures one of three non-empty
+  results, are now proved against `value /= ""`. The report's note says
+  that the proofs rely on postconditions holding, which is not checked
+  under `--skip-contracts`. Step 4 of docs/proposals/calls-in-conditions.md.
+
+- **`nex verify` knows lengths and literals.** A collection's `length`
+  or `size` is never below 0, and `is_empty` is a length of 0. An array,
+  set or map literal of constants and names is read into a precondition:
+  an array literal's length and elements are known, so `sum_seq([1, 2, 3,
+  4, 5], 0, 3)` is proved against `hi <= s.length`. `get` of an `Array`
+  in a precondition is followed, with its position within the array. An
+  argument that reads something that may change, such as `s.length` in
+  `part(s, 0, s.length)`, is read in too, where the call's arguments
+  change nothing. And a run of what Z3 finds is given the array Z3 found,
+  not an empty one. Step 3 of docs/proposals/calls-in-conditions.md.
+
+- **`nex verify` reasons about the calls in a precondition.** A call it
+  did not follow, such as `b.size`, `s.length` or `weight(k)`, made the
+  clause "not a condition nex verify understands", unless the code had
+  checked that very clause. Now Z3 takes each such call as a value it does
+  not know, the same for the same call of the same values. So inside `if
+  b.size > 3 then`, a call that requires `3 <= b.size` is proved. Only
+  conditions that still hold at the call count, and a call in the
+  precondition must change nothing; one that runs code is taken to raise
+  nothing when its own precondition holds, which Z3 must show. A reason
+  names Z3's value of a call as it is written: "Z3 finds it fails when
+  b.size is 2". Step 2 of docs/proposals/calls-in-conditions.md.
+
+- **`nex verify` reads an array or object argument into a precondition.**
+  A call such as `sum_seq(s, lo + 1, hi)`, in a routine that requires
+  `0 <= lo and lo <= hi and hi <= s.length`, was unknown, "not a condition
+  nex verify understands: `s.length`", unless the precondition was split
+  into clauses. When an argument is an expression, Z3 reads the
+  precondition with each parameter replaced by its argument, but only
+  `Integer`, `Boolean` and `String` parameters were given theirs. Now a
+  parameter of any type whose argument is a name or a constant is too, so
+  what the code checked of `s` counts. Step 1 of
+  docs/proposals/calls-in-conditions.md.
+
 ## 0.8.7 - 2026-12-24
 
 - **A literal of `nil` and values is detachable.** `[nil, "z"]` is an

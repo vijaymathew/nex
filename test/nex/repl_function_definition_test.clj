@@ -62,3 +62,21 @@
       (is (str/includes? bad-assign "Cannot assign ?String to variable 's' of type String") bad-assign))
     (testing "an override someone wrote is still checked"
       (is (str/includes? user-class "changes the return type from Any to ?String") user-class))))
+
+(deftest a-definition-that-cannot-compile-shows-its-type-errors
+  ;; With type checking off, a definition the compiled backend could not
+  ;; compile showed the compiler's "Unable to infer expression type during
+  ;; lowering" for an undefined name. It now shows what the checker finds.
+  (let [[d1 d2 r2 d3 d4]
+        (session false
+                 ["function put0(op, a, b, c: Integer): Integer do result := ((a * 0x10 + b) * 0x10 + op) * 0x10000 + x end"
+                  "function put0(op, a, b, c: Integer): Integer do result := ((a * 0x10 + b) * 0x10 + op) * 0x10000 + c end"
+                  "put0(1, 2, 3, 4)"
+                  "class P feature f: Integer do result := zz end end"
+                  "function g(n: Integer): Integer do result := n.nope end"])]
+    (is (str/includes? d1 "Undefined variable: x") d1)
+    (is (not (str/includes? d1 "lowering")) d1)
+    (is (not (str/includes? d2 "Error")) d2)
+    (is (str/includes? r2 "36765700") r2)
+    (is (str/includes? d3 "Undefined variable: zz") d3)
+    (is (str/includes? d4 "`nope` is not a feature of Integer") d4)))

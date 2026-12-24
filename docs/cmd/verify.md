@@ -50,11 +50,12 @@ report.nex: 3 calls with preconditions
             whole is count, which can be any Integer here; Z3 finds it fails when count is -992, and report([], 0, -992, 0) breaks it
 
   line 21   pick(items, i)         in_range: i < items.length
-            nothing here shows that i < items.length holds; an `if` or a `require` that checks it would prove the call
+            nothing here shows that i < items.length holds; an `if` or a `require` that checks it would prove the call; Z3 finds it fails when i is 0, items.length is 0; report([], 0, 0, 0) stops first on another failure: Precondition violation: whole_positive
 
 A proof assumes that the routine making the call was itself called with
-its precondition met. That is checked when the program runs, but not
-under --skip-contracts.
+its precondition met, and that a routine a precondition calls meets its
+postcondition. Both are checked when the program runs, but not under
+--skip-contracts.
 
 report.nex: 2 routines, 3 obligations
   proved   1
@@ -541,6 +542,72 @@ contract does not overflow (see [Arithmetic in
 contracts](../md/SYNTAX.md#arithmetic-in-contracts)), so `a + b <=
 Integer.MAX` is no obligation. A condition with a part it cannot be given is not asked; a
 known condition with one is left out of what Z3 is told.
+
+Z3 reads the precondition at the call, with each parameter replaced by
+its argument. An argument that is a name or a constant is read as it is,
+whatever its type, so a condition checked about it counts. In a routine
+that requires `lo < hi and hi <= s.length`, the call `part(s, lo + 1,
+hi)` of a routine that requires `lo <= hi and hi <= s.length` is proved:
+`hi <= s.length` is known of the same `s`. Any other argument was
+evaluated once, before the precondition, so nothing known of the
+expression is known of it: `part(make(hi), lo + 1, hi)` is not proved by
+a check of `hi <= make(hi).length`.
+
+A call in the precondition that `nex verify` does not otherwise follow,
+such as `b.size`, `s.length` or `weight(k)`, is a value Z3 does not
+know, but the same call of the same values is one value. So what the code
+checked of it counts, whatever form the check takes: inside `if b.size > 3
+then`, the call `take(b, 3)` of a routine that requires `n <= b.size` is
+proved. What was checked counts only while it still holds, as above: a
+check of `b.size` stops counting where `b` may change. And an object is
+known only by its name, so a check of `a.size` says nothing of `b.size`:
+`a` and `b` may be two objects.
+
+Such a call must give an `Integer`, a `Boolean`, a `String` or an object,
+not a value that may be `nil`. It must change nothing and read nothing
+outside the program, and a free function must be pure, so that each call
+gives one answer. Checking the precondition runs it, which must raise
+nothing. A field or a constant never raises, nor do `length` or `size`,
+`is_empty`, `contains` and `contains_key` of a collection, nor a call that a condition
+still holding here already made. Any other routine is taken to raise
+nothing when its own precondition holds, and Z3 must show that it does.
+Only that one level is read: a call in that precondition must be one of
+those that never raise, or have no precondition of its own. When
+evaluating the call's target or arguments may change something, Z3 is not
+asked about any of this.
+
+A collection's `length` (an `Array`'s) or `size` (a `Map`'s or a `Set`'s)
+is never below 0, and `is_empty` is a length of 0, so a call
+`part(s, 0, s.length)` of a routine that requires `0 <= lo and lo <= hi and
+hi <= s.length` is proved. An array, set or map literal of constants and
+names is read into the precondition as it is: an array literal's length
+and elements are known, so `part([1, 2, 3, 4, 5], 0, 3)` is proved. A set
+or map literal's size is at most its number of elements or entries, since
+they may repeat, and at least 1 when it has any. `get` of an `Array` is a
+value Z3 does not know, and Z3 must show that the position is within the
+array.
+
+An argument that is an expression, of a parameter that is an `Integer`,
+a `Boolean`, a `String` or a `Real`, is read into the precondition too,
+as `s.length` above. When it reads something that may change, it is read
+again when the precondition is, so only where evaluating the call's
+target and arguments changes nothing.
+
+What a routine's postcondition says of its result is known of each call
+of it, where its precondition holds: a query `count` that ensures `result
+>= 0` proves a call that requires `0 <= b.count`, and `v2.decide(tier,
+risk)`, whose postcondition lists the three strings it may return,
+proves a call that requires `value /= ""`. Only the routine's own
+postcondition is used, not one it inherits, and a clause that reads `old`
+or says something of an object result is left out. This relies on the
+postcondition holding, which is checked when the program runs, but not
+under `--skip-contracts`.
+
+When Z3 finds values that break the precondition, the reason names a
+call's value as it is written: *Z3 finds it fails when b.size is 2*. When
+the call is in a function with an `Array` parameter, the run that checks
+those values (see [Running what Z3 finds](#running-what-z3-finds)) is
+given the array Z3 found.
 
 When Z3 finds values for which the call fails, the reason says so:
 *Z3 finds it fails when a is 5, b is 3*. Such values may be impossible in
