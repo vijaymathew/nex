@@ -732,3 +732,245 @@ do
   result := g(k)
 end
 " path))))))
+
+(deftest postconditions-with-lengths
+  (with-z3 [path]
+    ;; clamp's lower and upper clauses together keep the position within
+    ;; the array; its own call is proved from `s.length > 0`
+    (is (= [:proved :proved] (results "function clamp(x, lo, hi: Integer): Integer
+require
+  ordered: lo <= hi
+do
+  result := x
+  if result < lo then result := lo end
+  if result > hi then result := hi end
+ensure
+  above: result >= lo
+  below: result <= hi
+end
+
+function pick(s: Array[Integer], i: Integer): Integer
+require
+  in_range: 0 <= i and i < s.length
+do
+  result := s.get(i)
+end
+
+function safe_pick(s: Array[Integer], i: Integer): Integer
+do
+  if s.length > 0 then
+    result := pick(s, clamp(i, 0, s.length - 1))
+  end
+end
+" path)))))
+
+(def ^:private counter
+  "class Counter
+feature
+  n: Integer
+  value: Integer
+  do
+    result := n
+  ensure
+    same: result = old n
+    bounded: result <= 10
+  end
+  bump: Integer
+  require
+    room: n < 10
+  do
+    n := n + 1
+    result := n
+  ensure
+    positive: result > 0
+  end
+create
+  make
+  do
+    n := 0
+  end
+invariant
+  in_range: 0 <= n and n <= 10
+end
+
+function need(x: Integer): Integer
+require
+  small: x <= 10
+  big: x > 5
+  positive: x > 0
+do
+  result := x
+end
+")
+
+(deftest which-clauses-of-a-postcondition-are-used
+  (with-z3 [path]
+    (testing "a clause that reads `old` is left out, the others are used"
+      ;; need's clauses: small (bounded gives it), big (only `same`,
+      ;; with `old`, would give it), positive (likewise)
+      (is (= [:proved :unknown :unknown]
+             (mapv #(if (vector? %) (first %) %)
+                   (clause-results (str counter "
+function f(c: Counter): Integer
+do
+  if c.n > 5 then
+    result := need(c.value)
+  end
+end
+") path)))))
+    (testing "a query that changes something is not used, whatever it ensures"
+      ;; need's clauses, then bump's own room; positive, the third, is
+      ;; what bump's postcondition would give
+      (is (= :unknown (nth (mapv #(if (vector? %) (first %) %)
+                                 (clause-results (str counter "
+function f(c: Counter): Integer
+do
+  if c.n < 3 then
+    result := need(c.bump)
+  end
+end
+") path))
+                           2))))
+    (testing "nor a query that changes something, called by the precondition"
+      ;; bump's room holds and it ensures result > 0, but each call of it
+      ;; gives another value. The calls: bump's in g's precondition, then
+      ;; f's of g
+      (is (= :unknown (last (results (str counter "
+function g(c: Counter): Integer
+require
+  ok: c.bump > 0
+do
+  result := 0
+end
+
+function f(c: Counter): Integer
+do
+  if c.n < 3 then
+    result := g(c)
+  end
+end
+") path)))))))
+
+(deftest a-recursive-postcondition
+  (with-z3 [path]
+    ;; sum_to's postcondition calls sum_to: it is read once, not again
+    ;; inside itself
+    (is (= :proved (last (results "function sum_to(n: Integer): Integer
+require
+  natural: n >= 0
+do
+  if n > 0 then
+    result := n + sum_to(n - 1)
+  end
+ensure
+  non_negative: result >= 0
+  step: n = 0 or result = n + sum_to(n - 1)
+end
+
+function need(x: Integer): Integer
+require
+  natural: x >= 0
+do
+  result := x
+end
+
+function f(k: Integer): Integer
+do
+  if k >= 0 and k < 100 then
+    result := need(sum_to(k))
+  end
+end
+" path))))))
+
+(def ^:private shapes
+  "class Shape
+feature
+  sides: Integer
+  do
+    result := 3
+  ensure
+    polygon: result >= 3
+  end
+end
+
+class Square
+inherit Shape
+feature
+  sides: Integer
+  do
+    result := 4
+  end
+end
+
+function need(x: Integer): Integer
+require
+  polygon: x >= 3
+do
+  result := x
+end
+")
+
+(deftest an-inherited-postcondition
+  (with-z3 [path]
+    (testing "the routine's own, of the class the target's type names"
+      (is (= [:proved] (results (str shapes "
+function f(s: Shape): Integer
+do
+  result := need(s.sides)
+end
+") path))))
+    (testing "not one a redefinition inherits: Square's sides has none of its own"
+      (is (= [:unknown] (results (str shapes "
+function f(s: Square): Integer
+do
+  result := need(s.sides)
+end
+") path))))))
+
+(deftest the-report-says-what-a-proof-relies-on
+  (with-z3 [path]
+    (let [r (tc/type-check (p/ast (str shapes "
+function f(s: Shape): Integer
+do
+  result := need(s.sides)
+end
+")) {:call-sites? true})
+          calls (v/verify-call-sites (:call-sites r) (:purity r) (:effects r) path)
+          out (with-out-str (v/print-report "shapes.nex" calls false))]
+      (is (= [:proved] (mapv :result calls)))
+      (is (re-find #"a routine a precondition calls meets its\s+postcondition" out)))))
+
+(deftest a-clause-about-an-object-result-is-left-out
+  (with-z3 [path]
+    ;; first's `result.size > 0` would prove it, but its result is a call,
+    ;; and only names and constants are read into an object parameter
+    (is (= [:unknown] (results "class Box
+feature
+  size: Integer
+  inner: Box
+  first: Box
+  do
+    result := inner
+  ensure
+    full: result.size > 0
+  end
+create
+  make(k: Integer, other: Box)
+  do
+    size := k
+    inner := other
+  end
+end
+
+function need(x: Integer): Integer
+require
+  heavy: x > 0
+do
+  result := x
+end
+
+function f(b: Box): Integer
+do
+  result := need(b.first.size)
+end
+" path)))))

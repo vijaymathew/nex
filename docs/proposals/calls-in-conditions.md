@@ -419,7 +419,19 @@ One branch per step, off `main`.
    unknown at step 3 (a query of an object, a function whose postcondition
    holds where its precondition does, a query of the caller's own object),
    and one left unknown (a postcondition used without its precondition
-   would prove it). Two planted bugs of two are caught. Over examples/
+   would prove it). More tests then: clamp's two clauses keeping a
+   position within an array; a clause with `old` left out while the
+   others are used; a query that changes something not used, as an
+   argument or called by the precondition; a postcondition that calls
+   its own routine, read once; the postcondition of the class the
+   target's type names used, and a redefinition's inherited one not; a
+   clause about an object result left out, since a call is not read into
+   an object parameter; and the report's note. Eight planted bugs of
+   eight are caught: a postcondition without its precondition, one read
+   inside its own, `old` read as the value now (in in-caller-terms, which
+   makes `old` opaque), only the first clause, a free function's or a
+   method's not read, `result` as the wrong argument, and a query that
+   changes something followed. Over examples/
    and lib/, 5 more clauses are proved, 755 of 1,608, none lost: the five
    in examples/beyond_code/studio_6 whose argument is a `decide` that
    ensures one of three non-empty results. The unknown comparisons left
