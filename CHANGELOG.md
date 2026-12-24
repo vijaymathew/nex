@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **`nex verify` knows lengths and literals.** A collection's `length`
+  or `size` is never below 0, and `is_empty` is a length of 0. An array,
+  set or map literal of constants and names is read into a precondition:
+  an array literal's length and elements are known, so `sum_seq([1, 2, 3,
+  4, 5], 0, 3)` is proved against `hi <= s.length`. `get` of an `Array`
+  in a precondition is followed, with its position within the array. An
+  argument that reads something that may change, such as `s.length` in
+  `part(s, 0, s.length)`, is read in too, where the call's arguments
+  change nothing. And a run of what Z3 finds is given the array Z3 found,
+  not an empty one. Step 3 of docs/proposals/calls-in-conditions.md.
+
 - **`nex verify` reasons about the calls in a precondition.** A call it
   did not follow, such as `b.size`, `s.length` or `weight(k)`, made the
   clause "not a condition nex verify understands", unless the code had

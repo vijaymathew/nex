@@ -361,7 +361,7 @@
     (let [{:keys [changes outside notes]} ctx]
       (into {} (filter (fn [[_ {:keys [how effect name]}]]
                          (case how
-                           (:name :field :builtin) true
+                           (:name :field :builtin :get :literal) true
                            :routine (and (nil? (effect-reason effect :changes changes notes))
                                          (nil? (effect-reason effect :outside outside notes)))
                            :function (boolean ((:pure? ctx) name))

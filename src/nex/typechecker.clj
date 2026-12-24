@@ -2964,6 +2964,16 @@
   (cond
     (#{:integer :boolean :char :string :real :nil} (:type arg)) arg
     (ranges/bound-name arg) {:type :identifier :name (ranges/bound-name arg)}
+    ;; a literal of constants and names: one made again holds the same
+    (#{:array-literal :set-literal} (:type arg))
+    (let [es (mapv readable-argument (:elements arg))]
+      (when (every? some? es) (assoc arg :elements es)))
+    (= :map-literal (:type arg))
+    (let [es (mapv (fn [{:keys [key value] :as e}]
+                     (let [k (readable-argument key) v (readable-argument value)]
+                       (when (and k v) (assoc e :key k :value v))))
+                   (:entries arg))]
+      (when (every? some? es) (assoc arg :entries es)))
     :else nil))
 
 (defn- in-caller-terms
@@ -2995,11 +3005,13 @@
         argument (fn [p]
                    (let [arg (get by-param p)]
                      (or (readable-argument arg)
-                         ;; With EXPRESSIONS?, an argument of a value
-                         ;; parameter that reads only values: evaluating
-                         ;; it again gives what it gave.
-                         (when (and expressions? (value-param? p) (map? arg)
-                                    (some? (value-condition-functions env arg)))
+                         ;; With EXPRESSIONS?, any argument of a value
+                         ;; parameter. Evaluating it again gives what it
+                         ;; gave when it reads only values; when it reads
+                         ;; state, nex verify reads it so only where the
+                         ;; target and arguments change nothing
+                         ;; (nex.verify/goal-calls).
+                         (when (and expressions? (value-param? p) (map? arg))
                            arg))))
         ;; the variables of the quantifiers being walked, renamed to names
         ;; no argument can have
@@ -4321,7 +4333,10 @@
 (def ^:private never-raising-builtins
   "Features of the built-in collections that call-kinds reads as values
    nex verify does not know: none of them raises."
-  #{"length" "is_empty" "contains" "has_key"})
+  #{"length" "size" "is_empty" "contains" "contains_key"})
+
+(def ^:private literal-bases
+  {:array-literal "Array" :set-literal "Set" :map-literal "Map"})
 
 (defn- unknown-kind
   "The kind of a value of type T that nex verify may take as one it does
@@ -4362,8 +4377,12 @@
    h}: K the kind of its value (unknown-kind); H :name, for a variable, a
    field or a constant read by its name (and `this`), :field, for a field
    or a constant of an object, :builtin, for a feature of a built-in
-   collection that raises nothing, :routine, for a routine of a class, or
-   :function, for a free function. A call also has :fn, the function it
+   collection that raises nothing, :get, for an Array's `get`, :literal,
+   for an array, set or map literal, :routine, for a routine of a class,
+   or :function, for a free function. A built-in has :base, its type, and
+   :method, an Array's `length` and a Map's or Set's `size` both
+   `length`; a literal, :base. An Array name has :array-of, the kind of
+   its elements, when they are values. A call also has :fn, the function it
    applies, named by the class it is a feature of, its name, its number
    of arguments and K; :this?, when it is a routine of the current object
    called bare; and, for a routine or a function, :effect, what calling it
@@ -4405,7 +4424,14 @@
                           (when current-class
                             (or (lookup-class-field env current-class n)
                                 (:field-type (lookup-class-constant env current-class n)))))]
-             (when-let [k (kind-of t)] {:kind k :how :name})
+             (when-let [k (kind-of t)]
+               (let [elements (when (and (= :obj k) (= "Array" (base-of (expand-type-aliases env t))))
+                                (let [e (try (cursor-item-type env t) (catch Exception _ nil))]
+                                  (#{:int :bool :str} (some->> e (kind-of)))))]
+                 (cond-> {:kind k :how :name}
+                   ;; for a run of a function: the array's length and
+                   ;; elements Z3 finds
+                   elements (assoc :array-of elements))))
              (or (own-routine n [])
                  (when-let [t (env-lookup-global env n)]
                    (when-let [k (kind-of t)] {:kind k :how :name})))))
@@ -4413,16 +4439,34 @@
          (fn [{:keys [target method args]}]
            (let [argc (count args)
                  tnode (if (string? target) {:type :identifier :name target} target)
-                 tt (some->> (state-condition-type env tnode) :type
-                             (expand-type-aliases env) attachable-type)
-                 b (base-of tt)
-                 ft (when (string? b) (feature-type env tt method argc))
+                 literal (get literal-bases (:type tnode))
+                 tt (when-not literal
+                      (some->> (state-condition-type env tnode) :type
+                               (expand-type-aliases env) attachable-type))
+                 b (or literal (base-of tt))
+                 ft (cond
+                      literal (case [method argc]
+                                ["length" 0] (when (= "Array" literal) {:type "Integer"})
+                                ["size" 0] (when (not= "Array" literal) {:type "Integer"})
+                                ["is_empty" 0] {:type "Boolean"}
+                                ["get" 1] (when (= "Array" literal)
+                                            (some->> (first (:elements tnode)) (state-condition-type env)))
+                                nil)
+                      (string? b) (feature-type env tt method argc))
                  k (some-> ft :type kind-of)]
              (when (and k (string? b) (not (contains? value-types b)))
                (cond
                  (contains? collection-types b)
-                 (when (contains? never-raising-builtins method)
-                   {:kind k :how :builtin :fn (fn-name b method argc k)})
+                 (cond
+                   ;; an Array's `length`, a Map's or a Set's `size`: one
+                   ;; length, whichever feature reads it
+                   (and (#{"length" "size"} method) (zero? argc))
+                   {:kind k :how :builtin :base b :method "length" :fn (fn-name b "length" 0 k)}
+                   (contains? never-raising-builtins method)
+                   {:kind k :how :builtin :base b :method method :fn (fn-name b method argc k)}
+                   ;; raises unless the position is within the array
+                   (and (= "Array" b) (= ["get" 1] [method argc]))
+                   {:kind k :how :get :base b :method method :fn (fn-name b method argc k)})
                  (and (zero? argc) (or (lookup-class-field env b method)
                                        (lookup-class-constant env b method)))
                  {:kind k :how :field :fn (fn-name b method argc k)}
@@ -4446,6 +4490,7 @@
                 (try
                   (cond
                     (= :this (:type n)) (when current-class {:kind :obj :how :name})
+                    (contains? literal-bases (:type n)) {:kind :obj :how :literal :base (literal-bases (:type n))}
                     (some? (ranges/bound-name n)) (name-info (ranges/bound-name n))
                     (= :call (:type n)) (if (some? (:target n)) (call-info n) (bare-info n))
                     :else nil)

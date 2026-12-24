@@ -566,8 +566,8 @@ Such a call must give an `Integer`, a `Boolean`, a `String` or an object,
 not a value that may be `nil`. It must change nothing and read nothing
 outside the program, and a free function must be pure, so that each call
 gives one answer. Checking the precondition runs it, which must raise
-nothing. A field or a constant never raises, nor do `length`, `is_empty`,
-`contains` and `has_key` of a collection, nor a call that a condition
+nothing. A field or a constant never raises, nor do `length` or `size`,
+`is_empty`, `contains` and `contains_key` of a collection, nor a call that a condition
 still holding here already made. Any other routine is taken to raise
 nothing when its own precondition holds, and Z3 must show that it does.
 Only that one level is read: a call in that precondition must be one of
@@ -575,8 +575,28 @@ those that never raise, or have no precondition of its own. When
 evaluating the call's target or arguments may change something, Z3 is not
 asked about any of this.
 
+A collection's `length` (an `Array`'s) or `size` (a `Map`'s or a `Set`'s)
+is never below 0, and `is_empty` is a length of 0, so a call
+`part(s, 0, s.length)` of a routine that requires `0 <= lo and lo <= hi and
+hi <= s.length` is proved. An array, set or map literal of constants and
+names is read into the precondition as it is: an array literal's length
+and elements are known, so `part([1, 2, 3, 4, 5], 0, 3)` is proved. A set
+or map literal's size is at most its number of elements or entries, since
+they may repeat, and at least 1 when it has any. `get` of an `Array` is a
+value Z3 does not know, and Z3 must show that the position is within the
+array.
+
+An argument that is an expression, of a parameter that is an `Integer`,
+a `Boolean`, a `String` or a `Real`, is read into the precondition too,
+as `s.length` above. When it reads something that may change, it is read
+again when the precondition is, so only where evaluating the call's
+target and arguments changes nothing.
+
 When Z3 finds values that break the precondition, the reason names a
-call's value as it is written: *Z3 finds it fails when b.size is 2*.
+call's value as it is written: *Z3 finds it fails when b.size is 2*. When
+the call is in a function with an `Array` parameter, the run that checks
+those values (see [Running what Z3 finds](#running-what-z3-finds)) is
+given the array Z3 found.
 
 When Z3 finds values for which the call fails, the reason says so:
 *Z3 finds it fails when a is 5, b is 3*. Such values may be impossible in

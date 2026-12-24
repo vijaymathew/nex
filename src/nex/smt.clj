@@ -330,6 +330,46 @@
                                (= :int sort) (update :defs conj (str "(int64 " x ")"))
                                (= :str sort) (update :defs conj (string-length-limit x))))))))
 
+(def ^:private max-collection-length
+  "The most elements a Nex collection holds: a Java array's limit."
+  Integer/MAX_VALUE)
+
+(defn- literal-value
+  "NODE, an array, set or map literal with condition-key KEY, as a new
+   object whose length is known: an array's, its number of elements, each
+   known too when they are values; a set's or a map's, at most that, since
+   its elements or keys may repeat, and at least 1 when it has any."
+  [ctx key node {:keys [base]}]
+  (let [n (or (get-in @(:state ctx) [:literals key])
+              (let [n (str "#literal" (count (:literals @(:state ctx))))]
+                (vswap! (:state ctx) assoc-in [:literals key] n)
+                n))
+        x (symbol-for n)
+        f (str base ".length/0:int")
+        len (str "(" (symbol-for f) " " x ")")
+        parts (if (= :map-literal (:type node)) (map :key (:entries node)) (:elements node))
+        count* (count parts)
+        elements (when (= :array-literal (:type node)) (mapv #(translate ctx %) (:elements node)))
+        element-sort (when (and (seq elements) (every? some? elements)
+                                (apply = (map :sort elements))
+                                (#{:int :bool :str} (:sort (first elements))))
+                       (:sort (first elements)))]
+    (vswap! (:state ctx) (fn [st]
+                           (-> st
+                               (assoc-in [:consts n] :obj)
+                               (assoc-in [:funs f] [["Obj"] "Int"]))))
+    (vswap! (:state ctx) update :defs into
+            (cond
+              (= :array-literal (:type node)) [(str "(= " len " " count* ")")]
+              (zero? count*) [(str "(= " len " 0)")]
+              :else [(str "(<= 1 " len ")") (str "(<= " len " " count* ")")]))
+    (when element-sort
+      (let [g (str "Array.get/1:" (name element-sort))]
+        (vswap! (:state ctx) assoc-in [:funs g] [["Obj" "Int"] (fun-sort-name element-sort)])
+        (vswap! (:state ctx) update :defs into
+                (map-indexed (fn [i e] (str "(= (" (symbol-for g) " " x " " i ") " (:term e) ")")) elements))))
+    (t :obj x nil)))
+
 (defn- unknown-value
   "NODE, a call or a name this does not follow otherwise, as a value Z3
    does not know (docs/proposals/calls-in-conditions.md): from CTX's
@@ -350,10 +390,16 @@
         {:keys [kind how text] :as info} (get (:calls ctx) key)
         sort-name #(get fun-sort-name %)]
     (when (and info (:state ctx))
-      (if (= :name how)
+      (case how
+        :name
         (when-let [n (if (= :this (:type node)) "this" (ranges/bound-name node))]
           (declare-const! ctx n kind)
+          (when-let [k (:array-of info)]
+            (vswap! (:state ctx) assoc-in [:arrays n] k))
           (t kind (symbol-for n) nil))
+        :literal
+        (literal-value ctx key node info)
+        ;; a call
         (let [this (when (:this? info)
                      (declare-const! ctx "this" :obj)
                      (t :obj (symbol-for "this") nil))
@@ -364,9 +410,18 @@
                                (translate ctx (if (string? tn) {:type :identifier :name tn} tn))))
               args (mapv #(translate ctx %) (:args node))
               parts (if (or this (some? (:target node))) (cons target args) args)
+              length-of (fn [target]
+                          (let [f (str (:base info) ".length/0:int")]
+                            (vswap! (:state ctx) assoc-in [:funs f] [["Obj"] "Int"])
+                            (str "(" (symbol-for f) " " (:term target) ")")))
               own-safe (cond
                          (:fact? ctx) nil
                          (#{:field :builtin} how) nil
+                         (contains? (:returned ctx) key) nil
+                         ;; `get`: the position is within the array
+                         (= :get how) (when (and target (first args))
+                                        (str "(and (<= 0 " (:term (first args)) ") (< " (:term (first args))
+                                             " " (length-of target) "))"))
                          (contains? (:returned ctx) key) nil
                          (:has-require? info) ::refused
                          (seq (:requires info))
@@ -402,6 +457,14 @@
                   :int (vswap! (:state ctx) update :defs conj (str "(int64 " term ")"))
                   :str (vswap! (:state ctx) update :defs conj (string-length-limit term))
                   nil))
+              ;; what is known of a collection's length
+              (when (= :builtin how)
+                (case (:method info)
+                  "length" (vswap! (:state ctx) update :defs conj
+                                   (str "(<= 0 " term ")") (str "(<= " term " " max-collection-length ")"))
+                  "is_empty" (vswap! (:state ctx) update :defs conj
+                                     (str "(= " term " (= " (length-of target) " 0))"))
+                  nil))
               (t kind term (conj-all (concat (map :safe parts) [own-safe]))))))))))
 
 (defn translate
@@ -429,7 +492,7 @@
                   (t :str lit nil)))
       :char (when-let [lit (char-literal (:value node))]
               (t :char lit nil))
-      :this (unknown-value ctx node)
+      (:this :array-literal :set-literal :map-literal) (unknown-value ctx node)
       (:identifier :call)
       (or
       (if-let [target (ranges/length-target node)]
@@ -529,6 +592,36 @@
   [term]
   (set (map second (re-seq #"\|([^|]*)\|" term))))
 
+(def ^:private shown-elements
+  "How many of an array's elements Z3 is asked for, as nex.prove asks:
+   a run can only be given an array that short."
+  8)
+
+(defn- array-values!
+  "For each array name in STATE (unknown-value's :arrays), its length and
+   first elements as constants named as nex.prove names them (`s#length`,
+   `s#0`), so that a run of a function (nex.confirm) can be given the
+   array Z3 found; and in :small, what keeps them small for one."
+  [state]
+  (doseq [[n k] (sort-by key (:arrays @state))]
+    (let [x (symbol-for n)
+          len (str n "#length")
+          g (str "Array.get/1:" (name k))]
+      (vswap! state (fn [st]
+                      (-> st
+                          (assoc-in [:consts len] :int)
+                          (assoc-in [:funs "Array.length/0:int"] [["Obj"] "Int"])
+                          (assoc-in [:funs g] [["Obj" "Int"] (fun-sort-name k)])
+                          (update :defs conj (str "(= " (symbol-for len) " (" (symbol-for "Array.length/0:int") " " x "))"))
+                          (update :small (fnil conj []) (str "(<= " (symbol-for len) " " shown-elements ")")))))
+      (doseq [i (range shown-elements)
+              :let [e (str n "#" i)]]
+        (vswap! state (fn [st]
+                        (cond-> (-> st
+                                    (assoc-in [:consts e] k)
+                                    (update :defs conj (str "(= " (symbol-for e) " (" (symbol-for g) " " x " " i "))")))
+                          (= :int k) (update :small conj (str "(<= (- 1000) " (symbol-for e) " 1000)")))))))))
+
 (defn query
   "The SMT-LIB query, without the preamble, that GOAL (a Nex condition)
    holds and raises nothing, where each name in RANGES has a value in its
@@ -553,7 +646,8 @@
                                    (conj-all [(:safe f) (if v (:term f) (str "(not " (:term f) ")"))]))))
                              (sort-by pr-str facts)))
             goal-term (conj-all [(:safe g) (:term g)])
-            {:keys [consts funs defs]} @state
+            _ (array-values! state)
+            {:keys [consts funs defs small]} @state
             ;; a name of the ranges keeps its own sort
             all-sorts (merge consts sorts)
             read (into (symbols-in goal-term) (mapcat symbols-in (concat fact-terms defs)))
@@ -563,6 +657,8 @@
                          (some (fn [[args result]] (some #{"Obj"} (cons result args))) (vals funs)))]
         {:names (vec names)
          :shown (vec (sort (filter (symbols-in goal-term) names)))
+         ;; what keeps an array's values small, for a run (nex.verify)
+         :small (vec small)
          :script (str/join
                   "\n"
                   (concat

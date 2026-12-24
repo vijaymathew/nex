@@ -4,6 +4,8 @@
    constant or a name is given it, whatever its type, when the precondition
    is read with each parameter replaced by its argument."
   (:require [clojure.test :refer [deftest is testing]]
+            [nex.confirm :as confirm]
+            [nex.eval :as e]
             [nex.parser :as p]
             [nex.typechecker :as tc]
             [nex.verify :as v]
@@ -456,3 +458,178 @@ end
 ") path)]
         (is (= :unknown result))
         (is (re-find #"Z3 finds it fails when b.size is" reason) reason)))))
+
+;; ---------------------------------------------------------------------------
+;; Step 3: lengths, literals and `get`
+
+(def ^:private first-positive
+  "function first_positive(s: Array[Integer]): Integer
+require
+  positive: s.get(0) > 0
+do
+  result := s.get(0)
+end
+")
+
+(def ^:private at-most-one
+  "function at_most_one(t: Set[Integer]): Integer
+require
+  two: t.size = 2
+do
+  result := 0
+end
+")
+
+(deftest lengths-literals-and-get
+  (with-z3 [path]
+    (testing "a literal's length"
+      (is (= [:proved] (results (str part "print(part([1, 2, 3, 4, 5], 0, 3))\n") path))))
+    (testing "a length is never below 0"
+      (is (= [:proved] (results (str part "
+function total(s: Array[Integer]): Integer
+do
+  result := part(s, 0, s.length)
+end
+") path))))
+    (testing "is_empty is a length of 0"
+      (is (= [:proved] (results (str part "
+function f(s: Array[Integer]): Integer
+do
+  if not s.is_empty then
+    result := part(s, 0, 1)
+  end
+end
+") path))))
+    (testing "get within the array"
+      (is (= :proved (last (clause-results "function g(s: Array[Integer], i: Integer): Integer
+require
+  same: s.get(i) = s.get(i)
+do
+  result := 0
+end
+
+function f(s: Array[Integer], i: Integer): Integer
+require
+  within: 0 <= i and i < s.length
+do
+  result := g(s, i)
+end
+" path)))))
+    (testing "a literal's elements"
+      (is (= [:proved] (results (str first-positive "print(first_positive([3, 1]))\n") path))))
+    (testing "a set or a map literal with elements has some"
+      (is (= [:proved :proved] (results "function some(t: Set[Integer]): Integer
+require
+  any: t.size >= 1
+do
+  result := 0
+end
+
+function keys(m: Map[String, Integer]): Integer
+require
+  any: not m.is_empty
+do
+  result := 0
+end
+
+print(some(#{1, 1}))
+print(keys({\"a\": 1, \"a\": 2}))
+" path))))))
+
+(deftest what-is-not-known-of-lengths-and-literals
+  (with-z3 [path]
+    (testing "get with nothing known of the position"
+      (is (= :unknown (first (last (clause-results "function g(s: Array[Integer], i: Integer): Integer
+require
+  same: s.get(i) = s.get(i)
+do
+  result := 0
+end
+
+function f(s: Array[Integer], i: Integer): Integer
+do
+  result := g(s, i)
+end
+" path))))))
+    (testing "a length may be 0"
+      (is (= [:unknown] (results "function g(s: Array[Integer]): Integer
+require
+  some: s.length >= 1
+do
+  result := 0
+end
+
+function f(s: Array[Integer]): Integer
+do
+  result := g(s)
+end
+" path))))
+    (testing "a literal too short"
+      (is (= [:unknown] (results (str part "print(part([1, 2], 0, 3))\n") path))))
+    (testing "an argument that reads what a later argument changes"
+      (is (= [:unknown] (results "function shrink(s: Array[Integer]): Integer
+do
+  s.remove(0)
+  result := 0
+end
+
+function part3(s: Array[Integer], hi, extra: Integer): Integer
+require
+  fits: hi <= s.length
+do
+  result := 0
+end
+
+function f(s: Array[Integer]): Integer
+require
+  some: s.length > 0
+do
+  result := part3(s, s.length, shrink(s))
+end
+" path))))
+    (testing "a literal's element that breaks it"
+      (is (= [:unknown] (results (str first-positive "print(first_positive([0, 1]))\n") path))))
+    (testing "a set literal's elements may repeat"
+      (is (= [:unknown] (results (str at-most-one "print(at_most_one(#{1, 1}))\n") path))))
+    (testing "a literal of an expression is not read in"
+      (is (= [:unknown] (results (str box first-positive "
+function f(b: Box): Integer
+do
+  if b.size > 0 then
+    result := first_positive([b.size])
+  end
+end
+") path))))))
+
+(defn- run-results
+  "The result of each call in CODE, written to a file and verified as nex
+   verify does, Z3 at Z3-PATH and runs of what it finds included, each
+   with its reason when not proved."
+  [code z3-path]
+  (let [f (java.io.File/createTempFile "calls" ".nex")]
+    (try
+      (spit f code)
+      (let [{:keys [call-sites purity effects routines] :as prep} (e/prepare-file (.getPath f) {:call-sites? true})
+            runner (confirm/runner prep routines)]
+        (vec (for [c (v/verify-call-sites call-sites purity effects z3-path runner)
+                   o (:clauses c)]
+               [(:result o) (v/reason-text o)])))
+      (finally (.delete f)))))
+
+(deftest a-run-is-given-the-array-z3-found
+  (with-z3 [path]
+    ;; An empty array does not break it: only the one Z3 found does.
+    (let [[[result reason]] (run-results "function g(s: Array[Integer]): Integer
+require
+  first_positive: s.length > 0 implies s.get(0) > 0
+do
+  result := 0
+end
+
+function f(s: Array[Integer]): Integer
+do
+  result := g(s)
+end
+" path)]
+      (is (= :failed result) reason)
+      (is (re-find #"f\(\[-?\d+" reason) reason))))

@@ -1,6 +1,6 @@
 # Proposal: Calls in preconditions, at a call
 
-Status: **in progress**. Steps 1 and 2 are done: see [Plan](#plan).
+Status: **in progress**. Steps 1 to 3 are done: see [Plan](#plan).
 Decision 1 is made; Decision 2 is open.
 
 ## Summary
@@ -366,7 +366,8 @@ One branch per step, off `main`.
    value of a call named by its text; `=` of objects is not translated,
    since it may call `equals`. An argument that is an expression is read
    in only for a value parameter, and only when it reads values alone.
-   The built-ins read are `length`, `is_empty`, `contains` and `has_key`.
+   The built-ins read are `length`, `size`, `is_empty`, `contains` and
+   `contains_key`.
    When Z3 finds values, the reason no longer says *not a condition nex
    verify understands*. Tests in test/nex/calls_in_conditions_test.clj:
    seven calls proved, all unknown before (a field, the caller's own
@@ -380,6 +381,30 @@ One branch per step, off `main`.
    free function are given to a run (confirm.clj) as Z3 found them: the
    unknown lengths and elements are named as nex.prove names them
    (`s#length`, `s#0`), so that `array-argument` can read them.
+
+   *Done in step 3:* a collection literal of constants and names is a
+   readable argument (typechecker.clj `readable-argument`); call-kinds
+   records literals (`:literal`), an Array's `get` (`:get`), and a
+   collection's length as one function, `B.length`, whether an Array's
+   `length` or a Map's or Set's `size` reads it (Maps and Sets have
+   `size`, and a Map `contains_key`: step 2's list named `has_key`, which
+   does not exist). smt.clj `literal-value` makes a literal a new object
+   with its length, and an array literal's elements of value type; a
+   length is at least 0 and at most a Java array's limit; `is_empty` is a
+   length of 0; `get`'s safe part is its position within the array.
+   `array-values!` names an Array name's length and first eight elements
+   as nex.prove does, with what keeps them small, so a run is given the
+   array Z3 found. One change from step 2: an argument of a value
+   parameter is read in whatever it reads, as `s.length` in `part(s, 0,
+   s.length)`, since goal-calls already lets the clause read state only
+   where the target and arguments change nothing. Tests in
+   test/nex/calls_in_conditions_test.clj: six calls proved and a run
+   that fails with Z3's array, all unknown at step 2, and seven left
+   unknown. Eight planted bugs of eight are caught. Over examples/ and
+   lib/, 15 more clauses are proved, 750 of 1,608, and none is lost: the
+   lengths of literal arrays (`average([2.0, 4.0, 9.0])`,
+   `dot([1.0, 2.0, 3.0], [4.0, 5.0, 6.0])`) and `zeros(fp.x.length)`
+   against `n >= 0`.
 4. **A query's postcondition as facts** (optional, Decision 2).
 
 ## Testing plan
