@@ -128,6 +128,12 @@
    that a call site knows where it is."
   nil)
 
+(def ^:dynamic *call-start*
+  "While *call-sites* and *effects* are on, where the log of effects had got
+   to when the innermost call or `create` began to be checked: what its
+   target and arguments do is logged after it."
+  nil)
+
 ;; Purity, for `nex verify`'s known conditions (docs/proposals/
 ;; static-contracts.md, Known conditions). A free function called with
 ;; values only (numbers, characters, Booleans, strings) gives the same
@@ -2946,7 +2952,8 @@
   (some->> (call-arguments env params args false)
            (into {} (keep (fn [[n a]] (when (:known? a) [n (dissoc a :known?)]))))))
 
-(declare known-conditions condition-names value-condition-functions state-condition-type log-position free-function-call?)
+(declare known-conditions condition-names value-condition-functions state-condition-type log-position free-function-call?
+         call-kinds)
 
 (defn- readable-argument
   "ARG, an argument of a call, as a precondition read at the call may read
@@ -2970,8 +2977,11 @@
    object does not exist yet, they are left unknown (::opaque), as are the
    parameters whose argument is anything else (evaluated once, before the
    precondition), and anything else."
-  [env callee-class receiver params args condition]
+  ([env callee-class receiver params args condition]
+   (in-caller-terms env callee-class receiver params args condition false))
+  ([env callee-class receiver params args condition expressions?]
   (let [by-param (zipmap (map :name params) args)
+        value-param? (into #{} (keep #(when (range-kind env (:type %)) (:name %))) params)
         opaque {:type ::opaque}
         own? (fn [m] (and callee-class
                           (or (some? (lookup-class-method env callee-class m))
@@ -2982,7 +2992,15 @@
                         (= ::bare receiver) n
                         (string? receiver) {:type :call :target receiver :method m :args args}
                         :else opaque))
-        argument (fn [p] (readable-argument (get by-param p)))
+        argument (fn [p]
+                   (let [arg (get by-param p)]
+                     (or (readable-argument arg)
+                         ;; With EXPRESSIONS?, an argument of a value
+                         ;; parameter that reads only values: evaluating
+                         ;; it again gives what it gave.
+                         (when (and expressions? (value-param? p) (map? arg)
+                                    (some? (value-condition-functions env arg)))
+                           arg))))
         ;; the variables of the quantifiers being walked, renamed to names
         ;; no argument can have
         bound (volatile! #{})
@@ -3031,7 +3049,7 @@
                       t' (cond
                            (and (string? t) (contains? @bound t)) t
                            (and (string? t) (contains? by-param t))
-                           (when-let [a (argument t)] (when (= :identifier (:type a)) (:name a)))
+                           (when-let [a (argument t)] (if (= :identifier (:type a)) (:name a) a))
                            (and (string? t) (own? t))
                            (let [r (on-receiver t t [])] (when-not (= opaque r) r))
                            (string? t) nil
@@ -3041,7 +3059,7 @@
                     opaque
                     (assoc n :target t' :args (mapv walk (:args n)))))
                 :else opaque))]
-      (walk condition))))
+      (walk condition)))))
 
 (declare library-big-integer?)
 
@@ -3087,11 +3105,19 @@
                                                (when-let [a (readable-argument arg)] [name a])))
                                     (map vector params args))
               :in-caller-terms (mapv (fn [{:keys [condition]}]
-                                       (let [c (in-caller-terms env callee-class receiver params args condition)]
+                                       (let [c (in-caller-terms env callee-class receiver params args condition)
+                                             ;; for Z3: an argument that reads only values
+                                             ;; is read in as it is too
+                                             w (in-caller-terms env callee-class receiver params args condition true)]
                                          {:condition c
+                                          :with-arguments w
+                                          ;; for Z3, what each call and object
+                                          ;; in them is (call-kinds)
+                                          :kinds (when *effects* (merge (call-kinds env w) (call-kinds env c)))
                                           :ranges (or (range-env env (condition-names c) true) {})
                                           ;; for Z3, the names the known conditions read too
                                           :fact-ranges (or (range-env env (distinct (concat (condition-names c)
+                                                                                            (condition-names w)
                                                                                             (mapcat condition-names args)
                                                                                             (mapcat :names (vals (known-conditions env)))))
                                                                       true)
@@ -3102,6 +3128,10 @@
                                           :state (when *effects* (state-condition-type env c))}))
                                      assertions)
               :known (known-conditions env)
+              ;; Where the call's target and arguments began to be
+              ;; evaluated: a precondition that reads state again reads
+              ;; what they may have changed.
+              :arguments-since *call-start*
               :position (when *effects* (log-position))}))))
 
 (defn- check-constant-arguments!
@@ -4286,6 +4316,157 @@
            (catch clojure.lang.ExceptionInfo e
              (if (::unfollowed (ex-data e)) nil (throw e)))))))
 
+(declare function-type?)
+
+(def ^:private never-raising-builtins
+  "Features of the built-in collections that call-kinds reads as values
+   nex verify does not know: none of them raises."
+  #{"length" "is_empty" "contains" "has_key"})
+
+(defn- unknown-kind
+  "The kind of a value of type T that nex verify may take as one it does
+   not know (call-kinds): :int, :bool or :str for an Integer, a Boolean or
+   a String, :obj for an object of a class of the program or of a built-in
+   collection; nil for anything else, and for a value that may be nil."
+  [env t]
+  (when (and (or (string? t) (map? t))
+             (not (detachable-type? (normalize-type t)))
+             (not (function-type? t)))
+    (or (type-kind env t)
+        (let [b (base-of (expand-type-aliases env t))]
+          (when (and (string? b)
+                     (not (function-type? b))
+                     (or (contains? collection-types b)
+                         (and (not (builtin-type? b))
+                              (not (contains? value-types b))
+                              (some? (try (env-lookup-class env b) (catch Exception _ nil))))))
+            :obj)))))
+
+(defn- free-function-member
+  "The member that holds free function NAME with ARITY parameters, with
+   its :params and :require, or nil."
+  [env name arity]
+  (let [t (or (env-lookup-var env name) (env-lookup-global env name))
+        base (if (map? t) (:base-type t) t)
+        class-def (when (string? base) (env-lookup-class env base))]
+    (some #(when (and (= :method (:type %))
+                      (= (str "call" arity) (:name %))
+                      (= name (:function-name %)))
+             %)
+          (when class-def (feature-members class-def)))))
+
+(defn- call-kinds
+  "{condition-key info} for each call and each name in condition NODE, read
+   here, that a query of nex verify may take as a value it does not know
+   (docs/proposals/calls-in-conditions.md, step 2). INFO is {:kind k :how
+   h}: K the kind of its value (unknown-kind); H :name, for a variable, a
+   field or a constant read by its name (and `this`), :field, for a field
+   or a constant of an object, :builtin, for a feature of a built-in
+   collection that raises nothing, :routine, for a routine of a class, or
+   :function, for a free function. A call also has :fn, the function it
+   applies, named by the class it is a feature of, its name, its number
+   of arguments and K; :this?, when it is a routine of the current object
+   called bare; and, for a routine or a function, :effect, what calling it
+   may do, :name, for a function, and :requires, its precondition read at
+   the call (in-caller-terms), as [{:condition c}]. The calls and names
+   of those are in the map too, but their own preconditions are not read
+   (DEPTH 1 and on): they have :has-require? instead. A part this cannot
+   type is left out."
+  ([env node] (call-kinds env node 0))
+  ([env node depth]
+   (let [current-class (env-lookup-var env "__current_class__")
+         acc (volatile! {})
+         kind-of #(unknown-kind env %)
+         fn-name (fn [cls m argc k] (str cls "." m "/" argc ":" (name k)))
+         with-contract
+         (fn [info assertions params receiver args declaring]
+           (if (pos? depth)
+             (assoc info :has-require? (boolean (seq assertions)))
+             (let [rs (mapv (fn [{:keys [condition]}]
+                              {:condition (in-caller-terms env declaring receiver params args condition true)})
+                            assertions)]
+               (doseq [{:keys [condition]} rs]
+                 (let [inner (call-kinds env condition (inc depth))]
+                   (vswap! acc #(merge inner %))))
+               (assoc info :requires rs))))
+         ;; a routine of the current object, called bare
+         own-routine
+         (fn [m args]
+           (when-let [sig (and current-class (lookup-class-method env current-class m (count args) current-class))]
+             (when-let [k (kind-of (:return-type sig))]
+               (let [{:keys [assertions params]} (method-call-contract env (:declaring-class sig) m (count args))]
+                 (with-contract {:kind k :how :routine :this? true
+                                 :fn (fn-name current-class m (count args) k)
+                                 :effect (dispatch-effect env current-class m)}
+                   assertions params ::bare args (:declaring-class sig))))))
+         name-info
+         (fn [n]
+           (if-let [t (or (env-lookup-var env n)
+                          (when current-class
+                            (or (lookup-class-field env current-class n)
+                                (:field-type (lookup-class-constant env current-class n)))))]
+             (when-let [k (kind-of t)] {:kind k :how :name})
+             (or (own-routine n [])
+                 (when-let [t (env-lookup-global env n)]
+                   (when-let [k (kind-of t)] {:kind k :how :name})))))
+         call-info
+         (fn [{:keys [target method args]}]
+           (let [argc (count args)
+                 tnode (if (string? target) {:type :identifier :name target} target)
+                 tt (some->> (state-condition-type env tnode) :type
+                             (expand-type-aliases env) attachable-type)
+                 b (base-of tt)
+                 ft (when (string? b) (feature-type env tt method argc))
+                 k (some-> ft :type kind-of)]
+             (when (and k (string? b) (not (contains? value-types b)))
+               (cond
+                 (contains? collection-types b)
+                 (when (contains? never-raising-builtins method)
+                   {:kind k :how :builtin :fn (fn-name b method argc k)})
+                 (and (zero? argc) (or (lookup-class-field env b method)
+                                       (lookup-class-constant env b method)))
+                 {:kind k :how :field :fn (fn-name b method argc k)}
+                 :else
+                 (when-let [sig (lookup-class-method env b method argc)]
+                   (let [{:keys [assertions params]} (method-call-contract env (:declaring-class sig) method argc)]
+                     (with-contract {:kind k :how :routine :fn (fn-name b method argc k) :effect (:effect ft)}
+                       assertions params (call-receiver env target) args (:declaring-class sig))))))))
+         bare-info
+         (fn [{:keys [method args]}]
+           (let [argc (count args)]
+             (if (free-function-call? env method argc)
+               (when-let [f (free-function-member env method argc)]
+                 (when-let [k (kind-of (function-return-type env method argc))]
+                   (with-contract {:kind k :how :function :name method
+                                   :fn (str "fn:" method "/" argc ":" (name k))
+                                   :effect {:calls #{[:function method]}}}
+                     (:require f) (:params f) nil args nil)))
+               (own-routine method args))))
+         info (fn [n]
+                (try
+                  (cond
+                    (= :this (:type n)) (when current-class {:kind :obj :how :name})
+                    (some? (ranges/bound-name n)) (name-info (ranges/bound-name n))
+                    (= :call (:type n)) (if (some? (:target n)) (call-info n) (bare-info n))
+                    :else nil)
+                  (catch clojure.lang.ExceptionInfo _ nil)))]
+     (letfn [(walk [n]
+               (cond
+                 (map? n)
+                 ;; a quantifier's variable is bound in it: nothing there
+                 ;; is read as it is here
+                 (when-not (= :quantifier (:type n))
+                   (when-let [i (info n)]
+                     (vswap! acc assoc (ranges/condition-key n) i))
+                   (when (and (= :call (:type n)) (string? (:target n)))
+                     (when-let [i (info {:type :identifier :name (:target n)})]
+                       (vswap! acc assoc {:type :identifier :name (:target n)} i)))
+                   (doseq [v (vals n)] (walk v)))
+                 (sequential? n) (doseq [x n] (walk x))
+                 :else nil))]
+       (walk node))
+     @acc)))
+
 (defn- condition-parts
   "[part value] for CONDITION known to give POLARITY, and for each part that
    then has a known value: both sides of a true `and`, and so on."
@@ -4311,7 +4492,8 @@
     (doseq [[part value] (condition-parts condition polarity)]
       (if-let [functions (value-condition-functions env part)]
         (swap! (:conditions env) assoc (ranges/condition-key part)
-               {:value value :names (condition-names part) :functions functions})
+               {:value value :names (condition-names part) :functions functions
+                :kinds (when *effects* (call-kinds env part))})
         ;; A state condition: it also stops holding where something may
         ;; change (nex.verify reads the log from :since on).
         (when *effects*
@@ -4319,7 +4501,8 @@
             (when (= "Boolean" (base-of (attachable-type type)))
               (swap! (:conditions env) assoc (ranges/condition-key part)
                      {:value value :names (condition-names part)
-                      :state? true :effect effect :since (log-position)}))))))))
+                      :state? true :effect effect :since (log-position)
+                      :kinds (call-kinds env part)}))))))))
 
 (defn- known-conditions
   "The known conditions ENV sees, {condition-key {:value :functions}}: those
@@ -4332,7 +4515,7 @@
       (let [acc (reduce (fn [acc [k c]]
                           (if (or (contains? acc k) (some bound (:names c)))
                             acc
-                            (assoc acc k (select-keys c [:value :functions :state? :effect :since :names]))))
+                            (assoc acc k (select-keys c [:value :functions :state? :effect :since :names :kinds]))))
                         acc
                         (some-> (:conditions e) deref))]
         (if (some? (some-> (:narrowing-barrier e) deref))
@@ -7671,7 +7854,9 @@
                 _ (when (and *effects* (= :spawn (:type expr)))
                     (reset! (:spawn? *effects*) true))
                 t (if (and *call-sites* (#{:call :create} (:type expr)))
-                    (binding [*call-node* expr] (handler env expr))
+                    (binding [*call-node* expr
+                              *call-start* (when *effects* (log-position))]
+                      (handler env expr))
                     (handler env expr))
                 _ (when (and *effects* (#{:call :create} (:type expr)))
                     (record-call-effect! env expr))]

@@ -337,26 +337,87 @@
               :else node))]
     (sub condition)))
 
+(declare source)
+
+(defn- with-texts
+  "KINDS (nex.typechecker/call-kinds), each with its :text, as written."
+  [kinds]
+  (into {} (map (fn [[k info]] [k (assoc info :text (source k))])) kinds))
+
+(defn- goal-calls
+  "Of KINDS (nex.typechecker/call-kinds), those of a clause to prove at a
+   call at POSITION, whose target and arguments began to be evaluated at
+   SINCE in the log, that Z3 may take as values it does not know
+   (docs/proposals/calls-in-conditions.md): each must give one value, so
+   change nothing and read nothing outside the program, or, for a free
+   function, be pure. None when nothing is known of what may change, when
+   something may change at any time, or when the target or an argument
+   may have changed what the clause reads: it reads it again, after
+   them."
+  [ctx kinds since position]
+  (when (and (seq kinds) (:effects ctx) since position
+             (not (:spawn? ctx)) (not (:implicit ctx))
+             (nil? (what-changed ctx since position)))
+    (let [{:keys [changes outside notes]} ctx]
+      (into {} (filter (fn [[_ {:keys [how effect name]}]]
+                         (case how
+                           (:name :field :builtin) true
+                           :routine (and (nil? (effect-reason effect :changes changes notes))
+                                         (nil? (effect-reason effect :outside outside notes)))
+                           :function (boolean ((:pure? ctx) name))
+                           false)))
+            kinds))))
+
+(defn- evaluated-calls
+  "The condition-keys of the calls known condition KEY surely evaluated,
+   when it gave its value: not those of the side of an `and`, `or` or
+   `implies`, or of a branch of a `when`, that may not have run."
+  [key]
+  (letfn [(walk [n]
+            (cond
+              (map? n)
+              (case (:type n)
+                :binary (if (#{"and" "or" "implies"} (:operator n)) (walk (:left n)) (concat (walk (:left n)) (walk (:right n))))
+                :when (walk (:condition n))
+                :quantifier nil
+                :call (cons (ranges/condition-key n) (mapcat walk (cons (:target n) (:args n))))
+                (mapcat walk (vals n)))
+              (sequential? n) (mapcat walk n)
+              :else nil))]
+    (set (walk key))))
+
 (defn z3-query
   "PROVED, an obligation prove left unknown, as a query for Z3
    (nex.smt/query), with the ranges of the caller's names and the
    conditions known there that hold as facts. The clause is read in the
    caller's terms (in-caller-terms), or else with each parameter replaced
-   by its argument (a value's, or one of argument-nodes); failing both, in the callee's terms, with the ranges
-   of the arguments. nil when it cannot be translated."
-  [{:keys [in-caller-terms known position arguments argument-nodes condition]} ctx]
+   by its argument: as the type checker read it (:with-arguments), or else
+   a value's, or one of argument-nodes; failing all, in the callee's terms,
+   with the ranges of the arguments. A call it does not follow otherwise is
+   a value Z3 does not know (nex.smt/unknown-value), in a fact as in the
+   clause read the type checker's way, as goal-calls allows. nil when it
+   cannot be translated."
+  [{:keys [in-caller-terms known position arguments argument-nodes condition arguments-since]} ctx]
   (let [kept (known-values ctx known (or position 0) false)
-        in-caller (fn [goal]
+        fact-calls (with-texts (apply merge (keep #(:kinds (get known %)) (keys kept))))
+        calls (with-texts (goal-calls ctx (:kinds in-caller-terms) arguments-since position))
+        returned (into #{} (mapcat evaluated-calls) (keys kept))
+        in-caller (fn [goal calls]
                     (when (and in-caller-terms goal)
                       (smt/query {:ranges (or (:fact-ranges in-caller-terms) (:ranges in-caller-terms))
                                   :goal goal
                                   :facts kept
-                                  :known kept})))]
-    (or (in-caller (:condition in-caller-terms))
+                                  :known kept
+                                  :calls calls
+                                  :fact-calls fact-calls
+                                  :returned returned})))]
+    (or (in-caller (:condition in-caller-terms) calls)
+        (in-caller (:with-arguments in-caller-terms) calls)
         ;; a parameter of any type whose argument is a constant or a
         ;; name has it, beside the values' own
         (in-caller (with-arguments condition (merge (update-vals argument-nodes (fn [n] {:node n}))
-                                                    arguments)))
+                                                    arguments))
+                   nil)
         (smt/query {:ranges (update-vals arguments :range) :goal condition}))))
 
 (defn- asked-of-z3?
@@ -916,7 +977,11 @@
                                     " was checked and is false)")
                                (seq read) (str " (" values ")"))
                              ", so the call works only if the object's class accepts more")
-      :unsupported (describe-part (:part reason) params)
+      ;; Z3 found values, so it followed the condition: the part ranges
+      ;; could not is no reason
+      :unsupported (if (seq model)
+                     (if (seq read) values "the values here are not enough to decide it")
+                     (describe-part (:part reason) params))
       :impure (str (if (:checked? reason) "it was checked here, but " "")
                    (:function reason) " may not give the same answer twice: it "
                    (:because reason))
@@ -1288,11 +1353,13 @@
   "Usage: nex verify <file.nex> [options]
 
 Shows which calls in the file meet their callee's precondition for every
-input, without running the program. Experimental: so far it follows only
-Integer, Boolean and String arguments, using what `require` and `if` say of
+input, without running the program. Experimental. It follows Integer,
+Boolean, String and Real arguments, using what `require` and `if` say of
 them. What it cannot prove that way it asks Z3, when Z3 is found: in
-NEX_Z3, in Nex's own folder, or on the PATH. With Z3, it also checks the
-body of each routine against its contract.
+NEX_Z3, in Nex's own folder, or on the PATH. Z3 also reasons about the
+calls a precondition makes, such as `b.size` or `s.length`, with what the
+code checked of them. With Z3, it also checks the body of each routine
+against its contract.
 
 Each call, and each obligation of a routine, is proved, unknown (with the
 reason), or failed: a call can never meet its precondition, or running the

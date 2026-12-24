@@ -1,7 +1,7 @@
 # Proposal: Calls in preconditions, at a call
 
-Status: **draft**. Nothing is implemented yet. Decisions are still open:
-see [Decisions](#decisions).
+Status: **in progress**. Steps 1 and 2 are done: see [Plan](#plan).
+Decision 1 is made; Decision 2 is open.
 
 ## Summary
 
@@ -289,7 +289,8 @@ end
 
 ## Decisions
 
-1. **When a call in the condition to prove raises nothing.** Calls that
+1. **When a call in the condition to prove raises nothing.** *Decided:
+   (a).* Calls that
    read a field or a constant never raise, nor do `length` and `is_empty`.
    A call that appears in a fact at the call returned there, and nothing
    it reads has changed. Other calls run code. Either:
@@ -347,6 +348,34 @@ One branch per step, off `main`.
    (What it proves, Why a call is unknown), `nex verify --help` (it says
    only Integer, Boolean and String arguments are followed) and
    CHANGELOG.md.
+
+   *Done in step 2:* typechecker.clj `call-kinds` gives each call and
+   name of a condition its kind, how it reads (`:name`, `:field`,
+   `:builtin`, `:routine`, `:function`), its function and its effect,
+   and, for a routine or a function, its precondition read at the call
+   (in-caller-terms), one level deep. It is recorded with each known
+   condition (`:kinds`), with each clause of a call (`:kinds`, and the
+   clause read with value expressions as arguments, `:with-arguments`),
+   and where the call's target and arguments began in the log
+   (`:arguments-since`, from `*call-start*`). verify.clj `goal-calls`
+   keeps, of a clause's, the calls that change nothing and read nothing
+   outside the program, and the pure functions, and none when something
+   may change at any time or the target or an argument may have changed
+   something; `evaluated-calls` gives the calls a kept fact surely ran.
+   smt.clj `unknown-value` translates them, objects as a sort `Obj`, each
+   value of a call named by its text; `=` of objects is not translated,
+   since it may call `equals`. An argument that is an expression is read
+   in only for a value parameter, and only when it reads values alone.
+   The built-ins read are `length`, `is_empty`, `contains` and `has_key`.
+   When Z3 finds values, the reason no longer says *not a condition nex
+   verify understands*. Tests in test/nex/calls_in_conditions_test.clj:
+   seven calls proved, all unknown before (a field, the caller's own
+   object, a pure function, a call through a call, equal arguments, an
+   array's length, a precondition read at the call), and nine left
+   unknown. Eight planted bugs of eight are caught. Over examples/ and
+   lib/ no call changes: the unknown comparisons there need what a
+   command leaves (`q.size` after two `enqueue`s), a literal's length
+   (step 3), or a postcondition (step 4).
 3. **Lengths, literals and `get`.** The facts above. Array parameters of a
    free function are given to a run (confirm.clj) as Z3 found them: the
    unknown lengths and elements are named as nex.prove names them

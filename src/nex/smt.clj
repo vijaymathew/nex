@@ -225,7 +225,9 @@
                           (implies (if (= "or" operator) (str "(not " lt ")") lt) (:safe r))])))
 
           ("=" "/=")
-          (when (= ls rs)
+          ;; not objects: `=` of two objects may call `equals`, which an
+          ;; object of a query (unknown-value) does not follow
+          (when (and (= ls rs) (not= :obj ls))
             (let [eq (str "(= " lt " " rt ")")]
               (t :bool (if (= "=" operator) eq (str "(not " eq ")"))
                  (conj-all [(:safe l) (:safe r)]))))
@@ -309,11 +311,106 @@
       [:char "to_integer" []] (t :int (str "(str.to_code " vt ")") safe)
       nil)))
 
+(def ^:private fun-sort-name
+  "The SMT-LIB sort of a value of each kind an unknown value's function
+   takes or gives (unknown-value). A Char is a String of one character."
+  {:int "Int" :bool "Bool" :str "String" :char "String" :obj "Obj"})
+
+(declare string-length-limit)
+
+(defn- declare-const!
+  "Note in CTX's :state that NAME is a constant of SORT, with the facts a
+   value of SORT has."
+  [ctx name sort]
+  (let [x (symbol-for name)]
+    (vswap! (:state ctx) (fn [st]
+                           (if (contains? (:consts st) name)
+                             st
+                             (cond-> (assoc-in st [:consts name] sort)
+                               (= :int sort) (update :defs conj (str "(int64 " x ")"))
+                               (= :str sort) (update :defs conj (string-length-limit x))))))))
+
+(defn- unknown-value
+  "NODE, a call or a name this does not follow otherwise, as a value Z3
+   does not know (docs/proposals/calls-in-conditions.md): from CTX's
+   :calls, {condition-key info} (nex.typechecker/call-kinds), or nil when
+   it is not there. A name is a constant; a call, the application of a
+   function, declared with no definition, to its target and arguments, so
+   that the same call of the same values gives one value. One of value
+   type is named by its :text, so that Z3's values name it as written.
+
+   Its safe part, where CTX is not a fact's (:fact?): none for a field, a
+   constant or a built-in feature, nor for a call that CTX's :returned
+   says a known condition holds. For any other, its precondition, read at
+   the call, must hold, and a routine with none raises nothing (Decision
+   1). Only one level of preconditions is read (:depth): a call in one,
+   whose own precondition is not known to hold, is not translated."
+  [ctx node]
+  (let [key (ranges/condition-key node)
+        {:keys [kind how text] :as info} (get (:calls ctx) key)
+        sort-name #(get fun-sort-name %)]
+    (when (and info (:state ctx))
+      (if (= :name how)
+        (when-let [n (if (= :this (:type node)) "this" (ranges/bound-name node))]
+          (declare-const! ctx n kind)
+          (t kind (symbol-for n) nil))
+        (let [this (when (:this? info)
+                     (declare-const! ctx "this" :obj)
+                     (t :obj (symbol-for "this") nil))
+              target (cond
+                       this this
+                       (nil? (:target node)) nil
+                       :else (let [tn (:target node)]
+                               (translate ctx (if (string? tn) {:type :identifier :name tn} tn))))
+              args (mapv #(translate ctx %) (:args node))
+              parts (if (or this (some? (:target node))) (cons target args) args)
+              own-safe (cond
+                         (:fact? ctx) nil
+                         (#{:field :builtin} how) nil
+                         (contains? (:returned ctx) key) nil
+                         (:has-require? info) ::refused
+                         (seq (:requires info))
+                         (if (pos? (or (:depth ctx) 0))
+                           ::refused
+                           (let [rs (mapv #(translate (assoc ctx :depth 1) (:condition %)) (:requires info))]
+                             (if (every? #(= :bool (:sort %)) rs)
+                               (conj-all (mapcat (fn [r] [(:safe r) (:term r)]) rs))
+                               ::refused)))
+                         :else nil)]
+          (when (and (every? some? parts)
+                     (or (nil? (:target node)) (= :obj (:sort target)))
+                     (every? (comp sort-name :sort) parts)
+                     (not= ::refused own-safe))
+            (let [f (symbol-for (:fn info))
+                  app (if (empty? parts) f (str "(" f " " (str/join " " (map :term parts)) ")"))
+                  _ (vswap! (:state ctx) assoc-in [:funs (:fn info)]
+                            [(mapv (comp sort-name :sort) parts) (sort-name kind)])
+                  named (when (and text (not= :obj kind))
+                          (let [same (get-in @(:state ctx) [:named text])]
+                            (cond
+                              (= same app) text
+                              (or (some? same) (contains? (:sorts ctx) text)) nil
+                              :else (do (declare-const! ctx text kind)
+                                        (vswap! (:state ctx)
+                                                #(-> %
+                                                     (assoc-in [:named text] app)
+                                                     (update :defs conj (str "(= " (symbol-for text) " " app ")"))))
+                                        text))))
+                  term (if named (symbol-for named) app)]
+              (when-not named
+                (case kind
+                  :int (vswap! (:state ctx) update :defs conj (str "(int64 " term ")"))
+                  :str (vswap! (:state ctx) update :defs conj (string-length-limit term))
+                  nil))
+              (t kind term (conj-all (concat (map :safe parts) [own-safe]))))))))))
+
 (defn translate
   "NODE, a Nex expression, as {:sort :term :safe} (see t), or nil when it
    has a part this cannot translate. CTX: :sorts, {name sort} for each name
    that may be read; :known, {condition-key value} of conditions whose value
-   is known, written as that value."
+   is known, written as that value; :calls, :returned, :fact? and :depth,
+   for what it does not follow otherwise (unknown-value), and :state, a
+   volatile that gathers the constants, functions and facts those need."
   [ctx node]
   (cond
     (not (map? node)) nil
@@ -332,7 +429,9 @@
                   (t :str lit nil)))
       :char (when-let [lit (char-literal (:value node))]
               (t :char lit nil))
+      :this (unknown-value ctx node)
       (:identifier :call)
+      (or
       (if-let [target (ranges/length-target node)]
         (let [s (translate ctx target)]
           (when (= :str (:sort s))
@@ -351,6 +450,7 @@
                   :str (translate-string-feature node s args)
                   (:int :bool :char) (translate-value-feature node s args)
                   nil))))))
+      (unknown-value ctx node))
       :unary (let [e (operand ctx node (:expr node))]
                (case (:operator node)
                  "not" (when (= :bool (:sort e))
@@ -422,7 +522,7 @@
 ;; ---------------------------------------------------------------------------
 ;; Queries
 
-(def ^:private sort-name {:int "Int" :bool "Bool" :str "String"})
+(def ^:private sort-name {:int "Int" :bool "Bool" :str "String" :obj "Obj"})
 
 (defn- symbols-in
   "The Nex names TERM reads, from the quoted symbols in it."
@@ -434,29 +534,45 @@
    holds and raises nothing, where each name in RANGES has a value in its
    range and each condition in FACTS, {condition-key value}, has its value.
    KNOWN, {condition-key value}, are written as their value wherever they
-   appear in GOAL. {:script s :names [name ...] :shown [name ...]}: the
-   names it reads, for asking Z3 their values, and of them those GOAL
-   reads, the ones a reason shows; nil when GOAL cannot be translated."
-  [{:keys [ranges goal facts known]}]
+   appear in GOAL. CALLS and FACT-CALLS, {condition-key info}
+   (nex.typechecker/call-kinds, with :text), are the calls and names that
+   GOAL and FACTS may read as values Z3 does not know (unknown-value), and
+   RETURNED, the keys of those a known condition shows returned.
+   {:script s :names [name ...] :shown [name ...]}: the names of values it
+   reads, for asking Z3 their values, and of them those GOAL reads, the
+   ones a reason shows; nil when GOAL cannot be translated."
+  [{:keys [ranges goal facts known calls fact-calls returned]}]
   (let [sorts (into {} (keep (fn [[n r]] (when-let [s (sort-of r)] [n s]))) ranges)
-        g (translate {:sorts sorts :known known} goal)]
+        state (volatile! {:consts {} :funs {} :defs [] :named {}})
+        g (translate {:sorts sorts :known known :calls calls :returned returned :state state} goal)]
     (when (= :bool (:sort g))
-      (let [fact-terms (keep (fn [[k v]]
-                               (let [f (translate {:sorts sorts} k)]
+      (let [;; eager: translating them gathers what state holds
+            fact-terms (vec (keep (fn [[k v]]
+                               (let [f (translate {:sorts sorts :calls fact-calls :fact? true :state state} k)]
                                  (when (= :bool (:sort f))
                                    (conj-all [(:safe f) (if v (:term f) (str "(not " (:term f) ")"))]))))
-                             (sort-by pr-str facts))
+                             (sort-by pr-str facts)))
             goal-term (conj-all [(:safe g) (:term g)])
-            read (into (symbols-in goal-term) (mapcat symbols-in fact-terms))
-            names (sort (filter read (keys sorts)))]
+            {:keys [consts funs defs]} @state
+            ;; a name of the ranges keeps its own sort
+            all-sorts (merge consts sorts)
+            read (into (symbols-in goal-term) (mapcat symbols-in (concat fact-terms defs)))
+            declared (sort (filter read (keys all-sorts)))
+            names (filter #(not= :obj (get all-sorts %)) declared)
+            objects? (or (some #{:obj} (vals all-sorts))
+                         (some (fn [[args result]] (some #{"Obj"} (cons result args))) (vals funs)))]
         {:names (vec names)
          :shown (vec (sort (filter (symbols-in goal-term) names)))
          :script (str/join
                   "\n"
                   (concat
-                   (for [n names] (str "(declare-const " (symbol-for n) " " (sort-name (get sorts n)) ")"))
-                   (for [n names
+                   (when objects? ["(declare-sort Obj 0)"])
+                   (for [n declared] (str "(declare-const " (symbol-for n) " " (sort-name (get all-sorts n)) ")"))
+                   (for [[f [args result]] (sort-by key funs)]
+                     (str "(declare-fun " (symbol-for f) " (" (str/join " " args) ") " result ")"))
+                   (for [n declared
                          f (range-facts n (get ranges n))]
                      (str "(assert " f ")"))
+                   (for [d (distinct defs)] (str "(assert " d ")"))
                    (for [f fact-terms] (str "(assert " f ")"))
                    [(str "(assert (not " goal-term "))")]))}))))

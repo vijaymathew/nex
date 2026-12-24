@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **`nex verify` reasons about the calls in a precondition.** A call it
+  did not follow, such as `b.size`, `s.length` or `weight(k)`, made the
+  clause "not a condition nex verify understands", unless the code had
+  checked that very clause. Now Z3 takes each such call as a value it does
+  not know, the same for the same call of the same values. So inside `if
+  b.size > 3 then`, a call that requires `3 <= b.size` is proved. Only
+  conditions that still hold at the call count, and a call in the
+  precondition must change nothing; one that runs code is taken to raise
+  nothing when its own precondition holds, which Z3 must show. A reason
+  names Z3's value of a call as it is written: "Z3 finds it fails when
+  b.size is 2". Step 2 of docs/proposals/calls-in-conditions.md.
+
 - **`nex verify` reads an array or object argument into a precondition.**
   A call such as `sum_seq(s, lo + 1, hi)`, in a routine that requires
   `0 <= lo and lo <= hi and hi <= s.length`, was unknown, "not a condition

@@ -552,6 +552,32 @@ evaluated once, before the precondition, so nothing known of the
 expression is known of it: `part(make(hi), lo + 1, hi)` is not proved by
 a check of `hi <= make(hi).length`.
 
+A call in the precondition that `nex verify` does not otherwise follow,
+such as `b.size`, `s.length` or `weight(k)`, is a value Z3 does not
+know, but the same call of the same values is one value. So what the code
+checked of it counts, whatever form the check takes: inside `if b.size > 3
+then`, the call `take(b, 3)` of a routine that requires `n <= b.size` is
+proved. What was checked counts only while it still holds, as above: a
+check of `b.size` stops counting where `b` may change. And an object is
+known only by its name, so a check of `a.size` says nothing of `b.size`:
+`a` and `b` may be two objects.
+
+Such a call must give an `Integer`, a `Boolean`, a `String` or an object,
+not a value that may be `nil`. It must change nothing and read nothing
+outside the program, and a free function must be pure, so that each call
+gives one answer. Checking the precondition runs it, which must raise
+nothing. A field or a constant never raises, nor do `length`, `is_empty`,
+`contains` and `has_key` of a collection, nor a call that a condition
+still holding here already made. Any other routine is taken to raise
+nothing when its own precondition holds, and Z3 must show that it does.
+Only that one level is read: a call in that precondition must be one of
+those that never raise, or have no precondition of its own. When
+evaluating the call's target or arguments may change something, Z3 is not
+asked about any of this.
+
+When Z3 finds values that break the precondition, the reason names a
+call's value as it is written: *Z3 finds it fails when b.size is 2*.
+
 When Z3 finds values for which the call fails, the reason says so:
 *Z3 finds it fails when a is 5, b is 3*. Such values may be impossible in
 practice, when something that rules them out is not known at the call. So
