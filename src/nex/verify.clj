@@ -342,9 +342,9 @@
    (nex.smt/query), with the ranges of the caller's names and the
    conditions known there that hold as facts. The clause is read in the
    caller's terms (in-caller-terms), or else with each parameter replaced
-   by its argument; failing both, in the callee's terms, with the ranges
+   by its argument (a value's, or one of argument-nodes); failing both, in the callee's terms, with the ranges
    of the arguments. nil when it cannot be translated."
-  [{:keys [in-caller-terms known position arguments condition]} ctx]
+  [{:keys [in-caller-terms known position arguments argument-nodes condition]} ctx]
   (let [kept (known-values ctx known (or position 0) false)
         in-caller (fn [goal]
                     (when (and in-caller-terms goal)
@@ -353,7 +353,10 @@
                                   :facts kept
                                   :known kept})))]
     (or (in-caller (:condition in-caller-terms))
-        (in-caller (with-arguments condition arguments))
+        ;; a parameter of any type whose argument is a constant or a
+        ;; name has it, beside the values' own
+        (in-caller (with-arguments condition (merge (update-vals argument-nodes (fn [n] {:node n}))
+                                                    arguments)))
         (smt/query {:ranges (update-vals arguments :range) :goal condition}))))
 
 (defn- asked-of-z3?

@@ -2948,6 +2948,17 @@
 
 (declare known-conditions condition-names value-condition-functions state-condition-type log-position free-function-call?)
 
+(defn- readable-argument
+  "ARG, an argument of a call, as a precondition read at the call may read
+   it: a constant, or a name, as an identifier. nil for anything else,
+   which was evaluated once, before the precondition, and may not give the
+   same value again."
+  [arg]
+  (cond
+    (#{:integer :boolean :char :string :real :nil} (:type arg)) arg
+    (ranges/bound-name arg) {:type :identifier :name (ranges/bound-name arg)}
+    :else nil))
+
 (defn- in-caller-terms
   "CONDITION, a clause of the precondition of a routine with PARAMS, as a
    call with ARGS reads it: each parameter replaced by its argument, when
@@ -2971,12 +2982,7 @@
                         (= ::bare receiver) n
                         (string? receiver) {:type :call :target receiver :method m :args args}
                         :else opaque))
-        argument (fn [p]
-                   (let [arg (get by-param p)]
-                     (cond
-                       (#{:integer :boolean :char :string :real :nil} (:type arg)) arg
-                       (ranges/bound-name arg) {:type :identifier :name (ranges/bound-name arg)}
-                       :else nil)))
+        argument (fn [p] (readable-argument (get by-param p)))
         ;; the variables of the quantifiers being walked, renamed to names
         ;; no argument can have
         bound (volatile! #{})
@@ -3072,6 +3078,14 @@
               :column (:dbg/col *call-node*)
               :reached? (some? arguments)
               :arguments (or arguments {})
+              ;; {parameter name -> argument} for each parameter, of any
+              ;; type, whose argument is a constant or a name
+              ;; (readable-argument): for reading the precondition with
+              ;; each parameter replaced by its argument, where :arguments
+              ;; has only values
+              :argument-nodes (into {} (keep (fn [[{:keys [name]} arg]]
+                                               (when-let [a (readable-argument arg)] [name a])))
+                                    (map vector params args))
               :in-caller-terms (mapv (fn [{:keys [condition]}]
                                        (let [c (in-caller-terms env callee-class receiver params args condition)]
                                          {:condition c

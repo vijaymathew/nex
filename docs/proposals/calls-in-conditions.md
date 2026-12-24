@@ -324,6 +324,21 @@ One branch per step, off `main`.
    call is proved without splitting `in_range`. (Checked with a patch
    outside the tree: the tutorial's line 29 is proved, line 33 is not.)
    Measure.
+
+   *Done in step 1:* the type checker records, with each call, the
+   argument of each parameter, of any type, that is a constant or a name
+   (`:argument-nodes`, typechecker.clj `readable-argument`, which
+   in-caller-terms uses too), and z3-query gives them to `with-arguments`
+   beside the values'. An array, set or map literal is not read in yet:
+   that is step 3's. Tests in test/nex/calls_in_conditions_test.clj: four
+   calls proved, which `main` leaves unknown (an array, a method's
+   precondition, an object), and four left unknown (another array, a
+   change between the check and the call, a change made by an argument
+   the precondition does not read, an argument that is an expression).
+   Three planted bugs of four are caught; the fourth, letting a value
+   parameter take its node from `:argument-nodes`, changes nothing, as
+   both give the same node. Over examples/ and lib/ no call changes: 735
+   of 1,608 clauses proved, as on `main`.
 2. **A call is an unknown value.** The type checker records, with each
    call site, the kind of each call and of each object name read by the
    condition to prove and by the known conditions, and what each call may

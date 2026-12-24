@@ -542,6 +542,16 @@ contracts](../md/SYNTAX.md#arithmetic-in-contracts)), so `a + b <=
 Integer.MAX` is no obligation. A condition with a part it cannot be given is not asked; a
 known condition with one is left out of what Z3 is told.
 
+Z3 reads the precondition at the call, with each parameter replaced by
+its argument. An argument that is a name or a constant is read as it is,
+whatever its type, so a condition checked about it counts. In a routine
+that requires `lo < hi and hi <= s.length`, the call `part(s, lo + 1,
+hi)` of a routine that requires `lo <= hi and hi <= s.length` is proved:
+`hi <= s.length` is known of the same `s`. Any other argument was
+evaluated once, before the precondition, so nothing known of the
+expression is known of it: `part(make(hi), lo + 1, hi)` is not proved by
+a check of `hi <= make(hi).length`.
+
 When Z3 finds values for which the call fails, the reason says so:
 *Z3 finds it fails when a is 5, b is 3*. Such values may be impossible in
 practice, when something that rules them out is not known at the call. So

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **`nex verify` reads an array or object argument into a precondition.**
+  A call such as `sum_seq(s, lo + 1, hi)`, in a routine that requires
+  `0 <= lo and lo <= hi and hi <= s.length`, was unknown, "not a condition
+  nex verify understands: `s.length`", unless the precondition was split
+  into clauses. When an argument is an expression, Z3 reads the
+  precondition with each parameter replaced by its argument, but only
+  `Integer`, `Boolean` and `String` parameters were given theirs. Now a
+  parameter of any type whose argument is a name or a constant is too, so
+  what the code checked of `s` counts. Step 1 of
+  docs/proposals/calls-in-conditions.md.
+
 ## 0.8.7 - 2026-12-24
 
 - **A literal of `nil` and values is detachable.** `[nil, "z"]` is an
