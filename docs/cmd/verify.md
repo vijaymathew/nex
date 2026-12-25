@@ -594,8 +594,8 @@ again when the precondition is, so only where evaluating the call's
 target and arguments changes nothing.
 
 What a routine's postcondition says of its result is known of each call
-of it, where its precondition holds: a query `count` that ensures `result
->= 0` proves a call that requires `0 <= b.count`, and `v2.decide(tier,
+of it, where its precondition holds: a query `count` that ensures `result >= 0`
+proves a call that requires `0 <= b.count`, and `v2.decide(tier,
 risk)`, whose postcondition lists the three strings it may return,
 proves a call that requires `value /= ""`. Only the routine's own
 postcondition is used, not one it inherits, and a clause that reads `old`
