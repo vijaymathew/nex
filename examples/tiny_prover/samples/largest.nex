@@ -1,0 +1,20 @@
+function larger(a, b: Integer): Integer
+do
+  if a >= b then
+    result := a
+  else
+    result := b
+  end
+ensure
+  above_a: result >= a
+  above_b: result >= b
+  one_of_them: result = a or result = b
+end
+
+function largest(a, b, c: Integer): Integer
+do
+  result := larger(larger(a, b), c)
+ensure
+  above_all: result >= a and result >= b and result >= c
+  one_of_them: result = a or result = b or result = c
+end

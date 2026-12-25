@@ -669,6 +669,14 @@ and uses only values and conditions. Install Z3 another way there, such as
 When the Z3 used is not 5.5.0, the report ends by saying so, since
 another version may prove more or less.
 
+### How Z3 proves it
+
+[examples/tiny_prover](../../examples/tiny_prover/README.md) builds a
+small verifier and solver in Nex, step by step, with a tutorial: how a
+routine becomes one question per obligation, and how a solver (clauses,
+CDCL, and theories of equality and arithmetic) shows that a question has
+no answer, or finds the values that break the routine.
+
 ## Proving routines
 
 With Z3, `nex verify` also checks the body of each routine against its

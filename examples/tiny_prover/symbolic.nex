@@ -1,0 +1,495 @@
+-- symbolic.nex: running a routine on symbols instead of values, and
+-- writing down what must hold for it to work: its obligations.
+
+intern Parser
+
+-- Something that must hold for the routine to work: wherever `assumed`
+-- holds, `goal` must. `assumed` is what is known at that point of the
+-- routine: its precondition, the path taken to get there, and what the
+-- code before it made true.
+class Obligation
+create
+  make(r: Routine, n: Integer, w: String, a, g: Term, d: String)
+  do
+    routine := r
+    line := n
+    what := w
+    assumed := a
+    goal := g
+    doubt := d
+  end
+feature
+  routine: Routine
+  line: Integer
+  what: String
+  assumed: Term
+  goal: Term
+  -- "" when `assumed` says exactly which inputs get here; otherwise why
+  -- it may allow more, such as a loop known only by its invariant
+  doubt: String
+
+  -- What a solver is asked: can `assumed` hold while `goal` does not?
+  -- If no values make this true, the obligation is proved.
+  question: Term
+  do
+    result := conj(assumed, negate(goal))
+  end
+end
+
+-- Where a symbolic run is: a term for each variable, and the path
+-- condition, which says which inputs get this far. The path condition is
+-- kept as a list of facts that all hold.
+class State
+create
+  make
+  do
+    values := {}
+    facts := []
+    doubt := ""
+  end
+feature
+  values: Map[String, Term]
+  facts: Array[Term]
+  -- why the facts may allow inputs no run gets here with, or ""
+  doubt: String
+
+  set_doubt(d: String)
+  do
+    doubt := d
+  end
+
+  set(name: String, t: Term)
+  do
+    values.put(name, t)
+  end
+
+  assume(t: Term)
+  do
+    if not is_lit(t, true) then
+      facts.add(t)
+    end
+  end
+
+  path: Term
+  do
+    result := conj_all(facts)
+  end
+
+  -- Another state like this one, to change without changing this one.
+  copy: State
+  do
+    result := create State.make
+    across values.keys as k do
+      result.set(k, values.get(k))
+    end
+    across facts as f do
+      result.assume(f)
+    end
+    result.set_doubt(doubt)
+  end
+
+  -- Make this state the one `other` is, which was copied from it.
+  become(other: State)
+  do
+    values := other.values
+    facts := other.facts
+    doubt := other.doubt
+  end
+end
+
+-- The name the routine's result goes by. (A function, since Nex's type
+-- checker reads the text "result" written in a command as a use of the
+-- command's own result.)
+function result_name(): String
+do
+  result := "result"
+end
+
+-- Names separated by commas: `result, i`.
+function names_text(names: Array[String]): String
+do
+  result := ""
+  across names as n do
+    if result /= "" then
+      result := result + ", "
+    end
+    result := result + n
+  end
+end
+
+-- `t` fits in a Nex Integer: 64 bits.
+function fits(t: Term): Term
+do
+  result := conj(op2("<=", int_lit(Integer.MIN), t), op2("<=", t, int_lit(Integer.MAX)))
+end
+
+class Executor
+create
+  make(rs: Array[Routine])
+  do
+    routines := {}
+    across rs as r do
+      routines.put(r.name, r)
+    end
+    obligations := []
+    notes := []
+    fresh := 0
+    current := rs.get(0)
+    entry := {}
+  end
+feature
+  routines: Map[String, Routine]
+  obligations: Array[Obligation]
+  -- Things worth saying that are not obligations, such as a loop
+  -- without an invariant.
+  notes: Array[String]
+  -- The routine being run, and how many fresh variables it has made.
+  current: Routine
+  fresh: Integer
+  -- What each parameter was where the routine started.
+  entry: Map[String, Term]
+
+  -- Note that `goal` must hold here, and from here on assume it does:
+  -- the run only goes on if it did.
+  oblige(goal: Term, what: String, s: State, line: Integer)
+  do
+    obligations.add(create Obligation.make(current, line, what, s.path, goal, s.doubt))
+    s.assume(goal)
+  end
+
+  remark(text: String)
+  do
+    notes.add(text)
+  end
+
+  -- A variable nothing is known of, named after `name`.
+  fresh_var(name, sort: String): Term
+  do
+    fresh := fresh + 1
+    result := create Var.make(name + "#" + fresh.to_string, sort)
+  end
+
+  -- The value of the expression `e` in state `s`, as a term over the
+  -- routine's inputs, noting the obligations its operations bring. In a
+  -- contract (`exact`), arithmetic does not overflow, as in Nex.
+  value_of(e: Term, s: State, line: Integer, exact: Boolean): Term
+  do
+    match e of
+      Int_Lit then result := e
+      Bool_Lit then result := e
+      Var(name) then
+        if s.values.contains_key(name) then
+          result := s.values.get(name)
+        else
+          raise "line " + line.to_string + ": unknown name " + name
+        end
+      App(fun, args) then result := call_value(e, fun, args, s, line, exact)
+      Op(name, args) then result := op_value(e, name, args, s, line, exact)
+    end
+  end
+
+  op_value(e: Term, name: String, args: Array[Term], s: State, line: Integer, exact: Boolean): Term
+  do
+    if name = "not" then
+      result := negate(value_of(args.get(0), s, line, exact))
+    elseif name = "and" or name = "or" or name = "implies" then
+      -- The right side runs only when the left one does not decide: what
+      -- it needs is needed only there.
+      let a := value_of(args.get(0), s, line, exact)
+      let right := s.copy
+      if name = "or" then
+        right.assume(negate(a))
+      else
+        right.assume(a)
+      end
+      let b := value_of(args.get(1), right, line, exact)
+      if name = "and" then
+        result := conj(a, b)
+      elseif name = "or" then
+        result := disj(a, b)
+      else
+        result := imply(a, b)
+      end
+    elseif name = "ite" then
+      let c := value_of(args.get(0), s, line, exact)
+      let yes := s.copy
+      yes.assume(c)
+      let no := s.copy
+      no.assume(negate(c))
+      result := ite(c, value_of(args.get(1), yes, line, exact), value_of(args.get(2), no, line, exact))
+    elseif name = "neg" then
+      result := op1("neg", value_of(args.get(0), s, line, exact))
+      if not exact then
+        oblige(fits(result), "`" + term_text(e) + "` fits in an Integer", s, line)
+      end
+    else
+      let a := value_of(args.get(0), s, line, exact)
+      let b := value_of(args.get(1), s, line, exact)
+      result := op2(name, a, b)
+      if name = "/" or name = "%" then
+        let nonzero := op2("/=", b, int_lit(0))
+        if name = "/" and not exact then
+          let min_by_minus_one := conj(op2("=", a, int_lit(Integer.MIN)), op2("=", b, int_lit(-1)))
+          oblige(conj(nonzero, negate(min_by_minus_one)),
+                 "`" + term_text(e) + "` divides by a number other than 0, and is not MIN / -1", s, line)
+        else
+          oblige(nonzero, "`" + term_text(e) + "` divides by a number other than 0", s, line)
+        end
+      elseif is_arith_op(name) and not exact then
+        oblige(fits(result), "`" + term_text(e) + "` fits in an Integer", s, line)
+      end
+    end
+  end
+
+  -- What a call gives. The call is judged by the callee's contract: its
+  -- precondition must hold here, and its postcondition holds after it.
+  -- What it returns is otherwise a value nothing is known of, the same
+  -- for the same arguments: an application of a function `fun`.
+  call_value(e: Term, fun: String, args: Array[Term], s: State, line: Integer, exact: Boolean): Term
+  do
+    if not routines.contains_key(fun) then
+      raise "line " + line.to_string + ": unknown function " + fun
+    end
+    let callee := routines.get(fun)
+    if callee.returns = "" or args.length /= callee.params.length then
+      raise "line " + line.to_string + ": " + fun + " cannot be called this way"
+    end
+    -- the callee's view: its parameters are the arguments
+    let inside := create State.make
+    from let i := 0 until i = args.length do
+      inside.set(callee.params.get(i).name, value_of(args.get(i), s, line, exact))
+      i := i + 1
+    end
+    across s.facts as f do
+      inside.assume(f)
+    end
+    across callee.requires as c do
+      oblige(value_of(c.cond, inside, line, true),
+             "`" + term_text(e) + "` meets the precondition of " + fun + ", " + c.text, s, line)
+    end
+    if fun = current.name and not current.variants.is_empty then
+      let v := current.variants.get(0)
+      let start := create State.make
+      across entry.keys as k do
+        start.set(k, entry.get(k))
+      end
+      let before := value_of(v, start, line, true)
+      let now := value_of(v, inside, line, true)
+      oblige(conj(op2("<=", int_lit(0), now), op2("<", now, before)),
+             "the recursion ends: `" + term_text(e) + "` makes the variant of " + fun
+             + " smaller, and not below 0", s, line)
+    end
+    let values: Array[Term] := []
+    across callee.params as p do
+      values.add(inside.values.get(p.name))
+    end
+    result := create App.make(fun, values, callee.returns)
+    s.set_doubt("what " + fun + " returns is known only through its postcondition")
+    inside.set(result_name(), result)
+    -- what the postcondition needs is checked in the callee's own proof
+    let kept := obligations.length
+    across callee.ensures as c do
+      s.assume(value_of(c.cond, inside, line, true))
+    end
+    drop_obligations_after(kept)
+  end
+
+  -- Forget the obligations noted since there were `n`.
+  drop_obligations_after(n: Integer)
+  do
+    from until obligations.length = n do
+      obligations.remove(obligations.length - 1)
+    end
+  end
+
+  run_statements(ss: Array[Stmt], s: State)
+  do
+    across ss as st do
+      run_statement(st, s)
+    end
+  end
+
+  run_statement(st: Stmt, s: State)
+  do
+    match st of
+      Assign(line, name, value, declares) then
+        do
+          if not declares and not s.values.contains_key(name) then
+            raise "line " + line.to_string + ": unknown name " + name
+          end
+          s.set(name, value_of(value, s, line, false))
+        end
+      If_Stmt(line, cond, then_part, else_part) then
+        do
+          let c := value_of(cond, s, line, false)
+          let yes := s.copy
+          yes.assume(c)
+          run_statements(then_part, yes)
+          let no := s.copy
+          no.assume(negate(c))
+          run_statements(else_part, no)
+          merge(s, c, yes, no)
+        end
+      Loop(line, init, invariants, variants, stop, body) then
+        run_loop(line, init, invariants, variants, stop, body, s)
+      Assert_Stmt(line, clause) then
+        oblige(value_of(clause.cond, s, line, true), clause.text, s, line)
+      Raise_Stmt(line) then
+        -- no input gets past a `raise`
+        s.assume(bool_lit(false))
+    end
+  end
+
+  -- After an `if`: each variable is what the branch taken made it, and
+  -- the path is one branch's or the other's.
+  merge(s: State, c: Term, yes, no: State)
+  do
+    let before := s.facts.length
+    across s.values.keys as k do
+      let a := yes.values.get(k)
+      let b := no.values.get(k)
+      if term_text(a) = term_text(b) then
+        s.set(k, a)
+      else
+        s.set(k, ite(c, a, b))
+      end
+    end
+    -- What each branch learned beyond its condition. When neither
+    -- learned anything, `c or not c` says nothing worth keeping.
+    let learned_yes := yes.facts.drop(before)
+    if not learned_yes.is_empty and term_text(learned_yes.get(0)) = term_text(c) then
+      learned_yes := learned_yes.drop(1)
+    end
+    let learned_no := no.facts.drop(before)
+    if not learned_no.is_empty and term_text(learned_no.get(0)) = term_text(negate(c)) then
+      learned_no := learned_no.drop(1)
+    end
+    if not (learned_yes.is_empty and learned_no.is_empty) then
+      s.assume(disj(conj(c, conj_all(learned_yes)), conj(negate(c), conj_all(learned_no))))
+    end
+    if yes.doubt /= "" then
+      s.set_doubt(yes.doubt)
+    elseif no.doubt /= "" then
+      s.set_doubt(no.doubt)
+    end
+  end
+
+  -- Names that statements `ss` assign, without declaring them.
+  assigned(ss: Array[Stmt]): Array[String]
+  do
+    result := []
+    across ss as st do
+      let more: Array[String] := []
+      match st of
+        Assign(name, declares) then
+          if not declares then
+            more.add(name)
+          end
+        If_Stmt(then_part, else_part) then more := assigned(then_part).concat(assigned(else_part))
+        Loop(init, body) then more := assigned(init).concat(assigned(body))
+        _ then more := []
+      end
+      across more as n do
+        if not result.contains(n) then
+          result.add(n)
+        end
+      end
+    end
+  end
+
+  -- A loop may make any number of passes, so its invariant stands for
+  -- them: it must hold when the loop starts, and again after a pass that
+  -- starts anywhere it holds and `until` is false. After the loop, what
+  -- the loop changes is known only through the invariant and `until`.
+  run_loop(line: Integer, init: Array[Stmt], invs: Array[Clause], vars: Array[Clause],
+           stop: Term, body: Array[Stmt], s: State)
+  do
+    run_statements(init, s)
+    let changed: Array[String] := []
+    across assigned(body) as n do
+      if s.values.contains_key(n) then
+        changed.add(n)
+      end
+    end
+    if invs.is_empty then
+      remark("line " + line.to_string + ": this loop has no invariant, so after it nothing is known of "
+           + names_text(changed) + " but that `until` holds")
+    end
+    if vars.is_empty then
+      remark("line " + line.to_string + ": this loop has no variant, so nothing shows it ends")
+    end
+    across invs as c do
+      oblige(value_of(c.cond, s, c.line, true), c.text + ", when the loop starts", s, c.line)
+    end
+    -- The top of some pass, or the end: what the loop changes is anything
+    -- the invariant allows.
+    let top := s.copy
+    top.set_doubt("what the loop at line " + line.to_string + " does is known only through its invariant")
+    across changed as n do
+      let v := fresh_var(n, sort_of(s.values.get(n)))
+      top.set(n, v)
+      if sort_of(v) = "Int" then
+        top.assume(fits(v))
+      end
+    end
+    across invs as c do
+      top.assume(value_of(c.cond, top, c.line, true))
+    end
+    let done := value_of(stop, top, line, false)
+    -- one more pass; the variant is worked out, as the program does,
+    -- where it starts
+    let pass := top.copy
+    pass.assume(negate(done))
+    across vars as v do
+      let before := value_of(v.cond, pass, v.line, false)
+      oblige(op2(">=", before, int_lit(0)), "variant `" + term_text(v.cond) + "` is not negative", pass, v.line)
+      pass.set("variant before the pass", before)
+    end
+    run_statements(body, pass)
+    across invs as c do
+      oblige(value_of(c.cond, pass, c.line, true), c.text + ", after each pass", pass, c.line)
+    end
+    across vars as v do
+      oblige(op2("<", value_of(v.cond, pass, v.line, true), pass.values.get("variant before the pass")),
+             "each pass makes variant `" + term_text(v.cond) + "` smaller", pass, v.line)
+    end
+    -- after the loop
+    top.assume(done)
+    s.become(top)
+  end
+
+  -- Run routine `r` on symbols, and note its obligations, with what is
+  -- worth saying about it.
+  run(r: Routine)
+  do
+    current := r
+    fresh := 0
+    obligations := []
+    notes := []
+    entry := {}
+    let s := create State.make
+    across r.params as p do
+      let v: Term := create Var.make(p.name, p.sort)
+      s.set(p.name, v)
+      entry.put(p.name, v)
+      if p.sort = "Int" then
+        s.assume(fits(v))
+      end
+    end
+    if r.returns = "Int" then
+      s.set(result_name(), int_lit(0))
+    elseif r.returns = "Bool" then
+      s.set(result_name(), bool_lit(false))
+    end
+    -- what the precondition needs is checked at each call
+    across r.requires as c do
+      let kept := obligations.length
+      s.assume(value_of(c.cond, s, c.line, true))
+      drop_obligations_after(kept)
+    end
+    run_statements(r.body, s)
+    across r.ensures as c do
+      oblige(value_of(c.cond, s, c.line, true), c.text, s, c.line)
+    end
+  end
+end

@@ -1,0 +1,344 @@
+% ===========================================================================
+\chapter{Clauses}\label{ch:clauses}
+
+A formula can be shaped in endless ways: \code{a implies b},
+\code{not a or b} and \code{not (a and not b)} all say the same. A solver
+works better with one shape, so it first rewrites every formula into it.
+The shape is a list of \emph{clauses}.
+
+\begin{mathbox}[Literals and clauses]
+A \emph{literal} is a variable or its negation: \code{a}, or \code{not a}.
+
+\smallskip
+A \emph{clause} is literals joined by \code{or}:
+\code{a or not b or c}. It holds when at least one of its literals is true.
+
+\smallskip
+A formula in \emph{conjunctive normal form}, or CNF, is clauses joined by
+\code{and}. It holds when every clause does.
+\end{mathbox}
+
+Why this shape? Because it makes reasoning local. Each clause is a small
+constraint of its own, and it is easy to see what it demands. A clause
+with every literal false is violated: the current assignment is wrong.
+A clause with every literal false but one, and that one undecided,
+\emph{forces} it: that literal must be true, or the clause fails. In the
+chain of the last chapter, the clause \code{not v1 or v2} (which is half
+of \code{v1 = v2}) forces \code{v2} the moment \code{v1} is true. Those
+two rules, a violated clause and a forced literal, are all the next two
+chapters need.
+
+Solvers write a literal as a number. The variables are numbered from 1,
+the literal \code{k} is variable \code{k}, and \code{-k} is its negation;
+a clause is an array of literals, such as \code{[1, -2, 3]}. That is the
+form in which SAT solvers have exchanged problems for decades.
+
+\section{Getting to clauses}
+
+How do we turn \code{(a and b) or (c and d)} into clauses? The schoolbook
+way distributes \code{or} over \code{and}, as one multiplies out
+brackets in algebra:
+\begin{center}
+\code{(a or c) and (a or d) and (b or c) and (b or d)}
+\end{center}
+That works, but the result can be enormous: $n$ such pairs joined by
+\code{or} multiply out to $2^n$ clauses. We have traded one exponential
+for another.
+
+The way out, due to G.\,S.~Tseitin in 1968, is to give each subformula a
+name: a new variable that stands for it. For \code{x} standing for
+\code{a and b}, three clauses say exactly that \code{x} is true when, and
+only when, \code{a} and \code{b} are:
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+clause & says \\
+\midrule
+\code{not x or a} & if \code{x}, then \code{a} \\
+\code{not x or b} & if \code{x}, then \code{b} \\
+\code{x or not a or not b} & if \code{a} and \code{b}, then \code{x} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Each operator gets a few clauses like these, and the whole formula gets
+one more clause: its own variable, alone, saying the formula holds. The
+clauses grow in step with the formula, not exponentially. The new formula
+is not \emph{equivalent} to the old one, since it has more variables,
+but it is satisfiable exactly when the old one is, and a model of it,
+read on the old variables, is a model of the old formula. For a solver,
+that is all that matters.
+
+\section{Atoms}
+
+What does the transformation do with \code{x < y}, or \code{low + high <=
+9223372036854775807}? Those are true or false, but they are not made of
+\code{and}, \code{or} and \code{not}. They are \emph{atoms}, and each atom
+simply gets a variable, as a Boolean variable does. The SAT solver will
+choose true or false for \code{x < y} without knowing what it means, and
+in Part~IV something else will check that its choices make sense. One
+detail matters even now: the same atom must always get the same variable,
+or the solver could make \code{x = 0} true in one place and false in
+another. So atoms are found by their text, and \code{0 = x} is turned
+round to \code{x = 0} first, since an equation reads the same either way.
+
+\section{The transformation in code}
+
+A \code{Cnf} collects clauses. It keeps, for each variable, the text it
+stands for (to print clauses) and the atom, if it is one (for Part~IV),
+and it finds a variable again by its text.
+
+\begin{newfile}{cnf.nex}
+-- cnf.nex: a formula as clauses, by the Tseitin transformation. A clause
+-- is an Array of literals: variable k is the literal k, its negation -k.
+
+intern Terms
+
+function is_constant(t: Term): Boolean
+do
+  match t of
+    Int_Lit then result := true
+    Bool_Lit then result := true
+    _ then result := false
+  end
+end
+
+class Cnf
+create
+  make
+  do
+    clauses := []
+    names := [""]
+    atoms := [bool_lit(true)]
+    known := {}
+  end
+feature
+  clauses: Array[Array[Integer]]
+  -- What each variable stands for, as text (names.get(k) for variable k),
+  -- and the atom it is, or `true` for a variable the transformation made.
+  names: Array[String]
+  atoms: Array[Term]
+  -- The variable for each atom or subformula seen, by its text.
+  known: Map[String, Integer]
+
+  -- How many variables there are.
+  count: Integer
+  do
+    result := names.length - 1
+  end
+
+  -- The variable standing for `key`, made if need be.
+  variable(key: String, atom: Term): Integer
+  do
+    if known.contains_key(key) then
+      result := known.get(key)
+    else
+      names.add(key)
+      atoms.add(atom)
+      result := names.length - 1
+      known.put(key, result)
+    end
+  end
+
+  add_clause(c: Array[Integer])
+  do
+    clauses.add(c)
+  end
+\end{newfile}
+
+\code{literal} turns a formula into the literal that stands for it,
+adding clauses as it goes. \code{not} needs no variable: it is the
+negated literal. A Boolean \code{=} is an operator, since its sides can be
+formulas; an \code{=} of integers is an atom.
+
+\begin{continued}{cnf.nex}
+  -- Say that the formula `t` must hold.
+  add_formula(t: Term)
+  do
+    add_clause([literal(t)])
+  end
+
+  -- A literal that is true exactly when `t` is. An `and`, `or`,
+  -- `implies`, `ite` or `=` of Booleans gets a variable of its own, tied
+  -- to its parts by clauses; `not` is a negated literal; anything else
+  -- is an atom.
+  literal(t: Term): Integer
+  do
+    match t of
+      Bool_Lit(value) then
+        do
+          -- one variable for `true`, which a clause makes true
+          if not known.contains_key("true") then
+            add_clause([variable("true", bool_lit(true))])
+          end
+          result := known.get("true")
+          if not value then
+            result := -result
+          end
+        end
+      Op(name, args) then
+        if name = "not" then
+          result := -literal(args.get(0))
+        elseif ["and", "or", "implies", "ite"].contains(name)
+               or ((name = "=" or name = "/=") and sort_of(args.get(0)) = "Bool") then
+          result := gate(t, name, args)
+        else
+          result := atom_literal(t)
+        end
+      _ then result := atom_literal(t)
+    end
+  end
+\end{continued}
+
+Here are the clauses of each operator. Check one or two against the table
+above: each operator's clauses rule out exactly the rows of its truth
+table in which its variable has the wrong value.
+
+\begin{continued}{cnf.nex}
+  -- The variable for a subformula, with the clauses that say what it
+  -- is. Each is made once, however often it appears.
+  gate(t: Term, name: String, args: Array[Term]): Integer
+  do
+    let key := term_text(t)
+    if name = "/=" then
+      result := -literal(op2("=", args.get(0), args.get(1)))
+    elseif known.contains_key(key) then
+      result := known.get(key)
+    else
+      let a := literal(args.get(0))
+      let b := literal(args.get(1))
+      let x := variable(key, bool_lit(true))
+      if name = "and" then
+        -- x is true exactly when a and b are
+        add_clause([-x, a])
+        add_clause([-x, b])
+        add_clause([x, -a, -b])
+      elseif name = "or" then
+        add_clause([-x, a, b])
+        add_clause([x, -a])
+        add_clause([x, -b])
+      elseif name = "implies" then
+        -- a implies b is (not a) or b
+        add_clause([-x, -a, b])
+        add_clause([x, a])
+        add_clause([x, -b])
+      elseif name = "=" then
+        add_clause([-x, -a, b])
+        add_clause([-x, a, -b])
+        add_clause([x, a, b])
+        add_clause([x, -a, -b])
+      else
+        -- ite: a is the condition; c is what it is when a is false
+        let c := literal(args.get(2))
+        add_clause([-x, -a, b])
+        add_clause([-x, a, c])
+        add_clause([x, -a, -b])
+        add_clause([x, a, -c])
+      end
+      result := x
+    end
+  end
+\end{continued}
+
+\begin{continued}{cnf.nex}
+  -- The literal for an atom, such as a Boolean variable or `x < y`. Two
+  -- atoms that say the same thing should get the same variable: here,
+  -- only `a = b` and `b = a` are seen to.
+  atom_literal(t: Term): Integer
+  do
+    match t of
+      Op(name, args) if (name = "=" or name = "/=") and sort_of(args.get(0)) /= "Bool" then
+        do
+          -- a constant on the right; otherwise in the order of their text
+          let left := args.get(0)
+          let right := args.get(1)
+          if is_constant(left) /= is_constant(right) then
+            if is_constant(left) then
+              left := args.get(1)
+              right := args.get(0)
+            end
+          elseif term_text(right) < term_text(left) then
+            left := args.get(1)
+            right := args.get(0)
+          end
+          let same := op2("=", left, right)
+          result := variable(term_text(same), same)
+          if name = "/=" then
+            result := -result
+          end
+        end
+      _ then result := variable(term_text(t), t)
+    end
+  end
+
+  -- Does variable `v` stand for an atom, rather than for a subformula?
+  is_atom(v: Integer): Boolean
+  do
+    result := not is_lit(atoms.get(v), true)
+  end
+
+  -- A clause as text: `low <= high or not b`.
+  clause_text(c: Array[Integer]): String
+  do
+    result := ""
+    across c as l do
+      if result /= "" then
+        result := result + " or "
+      end
+      let n := names.get(l.abs)
+      if n.contains(" ") then
+        n := "(" + n + ")"
+      end
+      if l < 0 then
+        n := "not " + n
+      end
+      result := result + n
+    end
+  end
+end
+\end{continued}
+
+\section{Try it}
+
+Turn the formula of the last chapter into clauses, then a formula with
+atoms:
+
+\begin{tryit}{try_clauses.nex}
+intern Cnf
+
+let a := bool_var("a")
+let b := bool_var("b")
+let c := bool_var("c")
+let f := conj(disj(a, b), conj(imply(a, c), negate(c)))
+console.print_line(term_text(f))
+let cnf := create Cnf.make
+cnf.add_formula(f)
+from let v := 1 until v > cnf.count do
+  console.print_line("  variable " + v.to_string + ": " + cnf.names.get(v))
+  v := v + 1
+end
+across cnf.clauses as cl do
+  console.print_line("  " + cl.to_string + "    " + cnf.clause_text(cl))
+end
+
+-- Atoms: what is true or false, but not made of `and`, `or` and `not`.
+let g := create Cnf.make
+g.add_formula(disj(op2("<", int_var("x"), int_var("y")), op2("=", int_lit(0), int_var("x"))))
+from let v := 1 until v > g.count do
+  console.print_line("  variable " + v.to_string + ": " + g.names.get(v)
+                     + when g.is_atom(v) then "  (an atom)" else "" end)
+  v := v + 1
+end
+\end{tryit}
+\tryoutput{try_clauses}
+
+Each subformula has a variable, named by its text, and its clauses tie it
+to its parts. The last clause, \code{[7]}, says the whole formula holds.
+Thirteen clauses for a formula of five operators may look wasteful, but
+they are short, and every one is easy to reason with, as the next chapter
+shows.
+
+In the second formula, \code{x < y} and \code{x = 0} are atoms (the
+equation turned round); to the SAT solver they are variables 1 and 2,
+and nothing more.

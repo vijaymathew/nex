@@ -1,0 +1,186 @@
+-- checks.nex: executable checks for every piece of the prover.
+-- Run: nex checks.nex
+
+intern Symbolic
+intern Theory
+intern Smt
+intern io/Path
+
+class Checker
+feature
+  passed: Integer
+  failed: Integer
+
+  check(label: String, ok: Boolean)
+  do
+    if ok then
+      passed := passed + 1
+      console.print_line("PASS " + label)
+    else
+      failed := failed + 1
+      console.print_line("FAIL " + label)
+    end
+  end
+
+  summary
+  do
+    console.print_line("---")
+    console.print_line(passed.to_string + " passed, " + failed.to_string + " failed")
+    if failed > 0 then
+      exit(1)
+    end
+  end
+end
+
+-- The first expression of `text`, a condition such as `x + 1 < y`.
+function expr(text: String): Term
+do
+  let p := create Parser.make(text)
+  result := p.expression
+end
+
+-- `t`, with each variable given the sort `Int`, or `Bool` when its name
+-- starts with b: the parser leaves sorts to the routine a term is in.
+function sorted(t: Term): Term
+do
+  match t of
+    Var(name) then
+      if name.starts_with("b") then
+        result := bool_var(name)
+      else
+        result := int_var(name)
+      end
+    Op(name, args) then
+      do
+        let new_args: Array[Term] := []
+        across args as a do
+          new_args.add(sorted(a))
+        end
+        result := create Op.make(name, new_args)
+      end
+    App(fun, args) then
+      do
+        let new_args: Array[Term] := []
+        across args as a do
+          new_args.add(sorted(a))
+        end
+        result := create App.make(fun, new_args, "Int")
+      end
+    _ then result := t
+  end
+end
+
+-- What the solver says of the condition `text`.
+function status_of(text: String): String
+do
+  result := solve(sorted(expr(text))).status
+end
+
+-- The verdicts of the obligations of the program `text`, in order:
+-- "proved", "failed" or "unknown".
+function verdicts(text: String): Array[String]
+do
+  let routines := parse_program(text)
+  let ex := create Executor.make(routines)
+  result := []
+  across routines as r do
+    ex.run(r)
+    across ex.obligations as o do
+      let a := solve(o.question)
+      if a.status = "unsat" then
+        result.add("proved")
+      elseif a.status = "sat" and o.doubt = "" then
+        result.add("failed")
+      else
+        result.add("unknown")
+      end
+    end
+  end
+end
+
+function check_terms(c: Checker)
+do
+  c.check("a term prints as Nex writes it", term_text(expr("(a + b) * c - -d")) = "(a + b) * c - -d")
+  c.check("implies groups to the right", term_text(expr("a implies (b implies c)")) = "a implies b implies c")
+  c.check("not binds tighter than <", term_text(expr("not (a < b)")) = "not (a < b)")
+  let m := create Model.make
+  m.set_int("x", big(-7))
+  c.check("division rounds toward zero", eval_int(sorted(expr("x / 2")), m) = big(-3))
+  c.check("% takes the sign of what is divided", eval_int(sorted(expr("x % 2")), m) = big(-1))
+  c.check("integers in formulas have no limit",
+          eval_bool(sorted(expr("x + 9223372036854775807 + 9223372036854775807 > 0")), m))
+end
+
+function check_parser(c: Checker)
+do
+  let rs := parse_program(create Path.make(program.working_directory + "/samples/add.nex").read_text)
+  c.check("a routine is read with its header", rs.get(0).header = "add(a, b)")
+  c.check("with its contract", rs.get(0).requires.length = 2 and rs.get(0).ensures.length = 1)
+  c.check("tokens know their lines", tokens_of("a\nb\n\nc").get(2).line = 4)
+end
+
+function check_sat(c: Checker)
+do
+  let unsat: Array[Array[Integer]] := [[1, 2], [-1, 2], [1, -2], [-1, -2]]
+  let d := create Dpll.make(unsat, 2)
+  c.check("DPLL finds no assignment for all four clauses of two variables", not d.solve)
+  let s := create Cdcl.make(unsat, 2)
+  c.check("nor does CDCL", s.solve = "unsat")
+  let sat: Array[Array[Integer]] := [[1, 2], [-1, 3], [-3, -2], [2, 3]]
+  let s2 := create Cdcl.make(sat, 3)
+  c.check("CDCL finds one when there is one", s2.solve = "sat")
+  let ok := true
+  across sat as cl do
+    if not cl.any(fn (l: Integer): Boolean do result := value_of_literal(s2.values, l) = 1 end) then
+      ok := false
+    end
+  end
+  c.check("and it makes every clause true", ok)
+  let f := sorted(expr("(b1 or b2) and (b1 implies b3) and not b3"))
+  let cnf := create Cnf.make
+  cnf.add_formula(f)
+  let s3 := create Cdcl.make(cnf.clauses, cnf.count)
+  c.check("the Tseitin clauses keep the formula's answer", s3.solve = "sat" and brute_force(f).satisfiable)
+end
+
+function check_theories(c: Checker)
+do
+  let cl := create Closure.make
+  let a := int_var("a")
+  let args: Array[Term] := [a]
+  let fa: Term := create App.make("f", args, "Int")
+  let args2: Array[Term] := [fa]
+  let ffa: Term := create App.make("f", args2, "Int")
+  cl.merge(fa, a)
+  cl.close
+  c.check("congruence: f(a) = a gives f(f(a)) = a", cl.same(ffa, a))
+  c.check("normalizing rounds the constant", normalized(linear_of(sorted(expr("2 * x - 3")))).constraint_text = "x <= 1")
+  c.check("x < y and y < x cannot hold", status_of("x < y and y < x") = "unsat")
+  c.check("x < y and y < x + 1 cannot hold for integers", status_of("x < y and y < x + 1") = "unsat")
+  c.check("x / 2 > 3 and x < 9 holds for x = 8", status_of("x / 2 > 3 and x < 9") = "sat")
+  c.check("f(x) /= f(y) and x = y cannot hold", status_of("f(x) /= f(y) and x = y") = "unsat")
+  c.check("x * y = 7 is beyond linear arithmetic", status_of("x * y = 7 and x > 1 and y > 1") /= "unsat")
+end
+
+function check_programs(c: Checker)
+do
+  let dir := program.working_directory + "/samples/"
+  c.check("middle's sum may overflow",
+          verdicts(create Path.make(dir + "middle.nex").read_text) = ["failed", "proved", "proved"])
+  c.check("middle, done the other way, is proved",
+          verdicts(create Path.make(dir + "middle_fixed.nex").read_text) = ["proved", "proved", "proved", "proved"])
+  c.check("clamp breaks its promise", verdicts(create Path.make(dir + "clamp.nex").read_text) = ["failed"])
+  c.check("until its bounds are ordered", verdicts(create Path.make(dir + "clamp_fixed.nex").read_text) = ["proved"])
+  c.check("add's loop is proved by its invariant",
+          not verdicts(create Path.make(dir + "add.nex").read_text).any(fn (v: String): Boolean do result := v /= "proved" end))
+  c.check("largest is proved from larger's contract",
+          not verdicts(create Path.make(dir + "largest.nex").read_text).any(fn (v: String): Boolean do result := v /= "proved" end))
+end
+
+let c := create Checker
+check_terms(c)
+check_parser(c)
+check_sat(c)
+check_theories(c)
+check_programs(c)
+c.summary

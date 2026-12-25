@@ -1,0 +1,535 @@
+-- arith.nex: linear arithmetic over the integers. A constraint is a sum
+-- of multiples of variables, plus a constant, that is at most 0. Fourier-
+-- Motzkin elimination decides whether constraints can hold together;
+-- branch and bound finds whole numbers that make them.
+
+intern Terms
+
+-- a / b rounded down, for b > 0.
+function floor_div(a, b: Big_Integer): Big_Integer
+do
+  result := a / b
+  if (a % b).sign < 0 then
+    result := result - Big_Integer.ONE
+  end
+end
+
+-- a / b rounded up, for b > 0.
+function ceil_div(a, b: Big_Integer): Big_Integer
+do
+  result := Big_Integer.ZERO - floor_div(Big_Integer.ZERO - a, b)
+end
+
+-- c1 * x1 + c2 * x2 + ... + constant.
+class Linear
+create
+  zero
+  do
+    coeffs := {}
+    constant := Big_Integer.ZERO
+  end
+feature
+  -- each variable's multiple, never 0
+  coeffs: Map[String, Big_Integer]
+  constant: Big_Integer
+
+  coeff(name: String): Big_Integer
+  do
+    result := coeffs.try_get(name, Big_Integer.ZERO)
+  end
+
+  -- Add `k` times variable `name`.
+  add_term(name: String, k: Big_Integer)
+  do
+    let c := coeff(name) + k
+    if c.is_zero then
+      coeffs.remove(name)
+    else
+      coeffs.put(name, c)
+    end
+  end
+
+  add_constant(k: Big_Integer)
+  do
+    constant := constant + k
+  end
+
+  -- The variables, by name.
+  names: Array[String]
+  do
+    result := coeffs.keys.sort
+  end
+
+  is_constant: Boolean
+  do
+    result := coeffs.is_empty
+  end
+
+  plus(other: Linear): Linear
+  do
+    result := scaled(Big_Integer.ONE)
+    across other.names as n do
+      result.add_term(n, other.coeff(n))
+    end
+    result.add_constant(other.constant)
+  end
+
+  scaled(k: Big_Integer): Linear
+  do
+    result := create Linear.zero
+    if not k.is_zero then
+      across names as n do
+        result.add_term(n, coeff(n) * k)
+      end
+    end
+    result.add_constant(constant * k)
+  end
+
+  -- The variable part, as `2*x - y`.
+  sum_text: String
+  do
+    result := ""
+    across names as n do
+      let c := coeff(n)
+      if result = "" then
+        if c.sign < 0 then
+          result := "-"
+        end
+      elseif c.sign < 0 then
+        result := result + " - "
+      else
+        result := result + " + "
+      end
+      if c.abs /= Big_Integer.ONE then
+        result := result + c.abs.to_string + "*"
+      end
+      result := result + n
+    end
+    if result = "" then
+      result := "0"
+    end
+  end
+
+  -- As a constraint, this <= 0, with the constant on the right:
+  -- `2*x - y <= 3`.
+  constraint_text: String
+  do
+    result := sum_text + " <= " + (Big_Integer.ZERO - constant).to_string
+  end
+end
+
+function constant_linear(k: Big_Integer): Linear
+do
+  result := create Linear.zero
+  result.add_constant(k)
+end
+
+function variable_linear(name: String): Linear
+do
+  result := create Linear.zero
+  result.add_term(name, Big_Integer.ONE)
+end
+
+-- An integer term as a Linear. Its only multiplications must be by
+-- constants.
+function linear_of(t: Term): Linear
+do
+  match t of
+    Int_Lit(value) then result := constant_linear(big(value))
+    Var(name) then result := variable_linear(name)
+    Op(name, args) then
+      if name = "+" then
+        result := linear_of(args.get(0)).plus(linear_of(args.get(1)))
+      elseif name = "-" then
+        result := linear_of(args.get(0)).plus(linear_of(args.get(1)).scaled(big(-1)))
+      elseif name = "neg" then
+        result := linear_of(args.get(0)).scaled(big(-1))
+      elseif name = "*" then
+        let a := linear_of(args.get(0))
+        let b := linear_of(args.get(1))
+        if a.is_constant then
+          result := b.scaled(a.constant)
+        elseif b.is_constant then
+          result := a.scaled(b.constant)
+        else
+          raise "not linear: " + term_text(t)
+        end
+      else
+        raise "not linear: " + term_text(t)
+      end
+    _ then raise "not linear: " + term_text(t)
+  end
+end
+
+-- The constraint `l <= 0`, made as strong as it can be for integers:
+-- divided through by the greatest common divisor of its multiples, with
+-- the constant rounded. 2*x <= 3 says the same of integers as x <= 1.
+function normalized(l: Linear): Linear
+do
+  if l.is_constant then
+    result := l
+  else
+    let g := Big_Integer.ZERO
+    across l.names as n do
+      g := g.gcd(l.coeff(n))
+    end
+    g := g.abs
+    result := create Linear.zero
+    across l.names as n do
+      result.add_term(n, l.coeff(n) / g)
+    end
+    -- sum + k <= 0 is sum <= -k; dividing by g and rounding down gives
+    -- sum/g <= floor(-k/g)
+    result.add_constant(Big_Integer.ZERO - floor_div(Big_Integer.ZERO - l.constant, g))
+  end
+end
+
+-- An exact fraction num / den, den > 0.
+class Fraction
+create
+  make(n, d: Big_Integer)
+  do
+    if d.sign < 0 then
+      num := Big_Integer.ZERO - n
+      den := Big_Integer.ZERO - d
+    else
+      num := n
+      den := d
+    end
+    let g := num.gcd(den).abs
+    if not g.is_zero and g /= Big_Integer.ONE then
+      num := num / g
+      den := den / g
+    end
+  end
+feature
+  num: Big_Integer
+  den: Big_Integer
+
+  plus(other: Fraction): Fraction
+  do
+    result := create Fraction.make(num * other.den + other.num * den, den * other.den)
+  end
+
+  times(k: Big_Integer): Fraction
+  do
+    result := create Fraction.make(num * k, den)
+  end
+
+  divided_by(k: Big_Integer): Fraction
+  do
+    result := create Fraction.make(num, den * k)
+  end
+
+  less_than(other: Fraction): Boolean
+  do
+    result := num * other.den < other.num * den
+  end
+
+  floor: Big_Integer
+  do
+    result := floor_div(num, den)
+  end
+
+  ceiling: Big_Integer
+  do
+    result := ceil_div(num, den)
+  end
+
+  is_whole: Boolean
+  do
+    result := den = Big_Integer.ONE
+  end
+
+  text: String
+  do
+    if is_whole then
+      result := num.to_string
+    else
+      result := num.to_string + "/" + den.to_string
+    end
+  end
+end
+
+function whole(k: Big_Integer): Fraction
+do
+  result := create Fraction.make(k, Big_Integer.ONE)
+end
+
+-- Fourier-Motzkin elimination. To remove variable x from constraints,
+-- pair each one that bounds x from above with each one that bounds it
+-- from below, adding multiples of the two so that x cancels. The
+-- constraints left have a solution exactly when the ones before did.
+-- When none are left, either some constant constraint, such as 1 <= 0,
+-- is false, or the constraints have a solution, which is found by going
+-- back up, choosing each variable within the bounds the others give.
+class Fourier_Motzkin
+create
+  make(n: Integer)
+  do
+    limit := n
+    stages := []
+    order := []
+  end
+feature
+  -- the constraints before each elimination, and the variable eliminated
+  stages: Array[Array[Linear]]
+  order: Array[String]
+  -- how many constraints elimination made, and how many it may make
+  made: Integer
+  limit: Integer
+  gave_up: Boolean
+  contradiction: Boolean
+
+  -- `cs` made as strong as they can be, each once (of two with the
+  -- same variable part, the stronger), without the ones that always
+  -- hold. A constant one that never holds sets `contradiction`.
+  simplified(cs: Array[Linear]): Array[Linear]
+  do
+    let by_sum: Map[String, Linear] := {}
+    across cs as c do
+      let n := normalized(c)
+      if n.is_constant then
+        if n.constant.sign > 0 then
+          contradiction := true
+        end
+      else
+        let key := n.sum_text
+        if not by_sum.contains_key(key) or by_sum.get(key).constant < n.constant then
+          by_sum.put(key, n)
+        end
+      end
+    end
+    result := []
+    across by_sum.keys.sort as k do
+      result.add(by_sum.get(k))
+    end
+  end
+
+  -- The variable whose elimination makes the fewest new constraints.
+  cheapest(cs: Array[Linear]): String
+  do
+    result := ""
+    let best := -1
+    let names: Array[String] := []
+    across cs as c do
+      across c.names as n do
+        if not names.contains(n) then
+          names.add(n)
+        end
+      end
+    end
+    across names.sort as x do
+      let above := 0
+      let below := 0
+      across cs as c do
+        let k := c.coeff(x).sign
+        if k > 0 then
+          above := above + 1
+        elseif k < 0 then
+          below := below + 1
+        end
+      end
+      if best < 0 or above * below < best then
+        best := above * below
+        result := x
+      end
+    end
+  end
+
+  -- Can the constraints `cs` hold together (over the rationals, or the
+  -- integers, as far as rounding says)?
+  feasible(cs: Array[Linear]): Boolean
+  do
+    stages := []
+    order := []
+    contradiction := false
+    let system := simplified(cs)
+    from until contradiction or gave_up or system.is_empty do
+      let x := cheapest(system)
+      stages.add(system)
+      order.add(x)
+      let next: Array[Linear] := []
+      let above: Array[Linear] := []
+      let below: Array[Linear] := []
+      across system as c do
+        let k := c.coeff(x).sign
+        if k > 0 then
+          above.add(c)
+        elseif k < 0 then
+          below.add(c)
+        else
+          next.add(c)
+        end
+      end
+      across above as a do
+        across below as b do
+          -- a has x with a positive multiple p, b with a negative one q:
+          -- (-q) * a + p * b has none
+          next.add(a.scaled(Big_Integer.ZERO - b.coeff(x)).plus(b.scaled(a.coeff(x))))
+          made := made + 1
+        end
+      end
+      if made > limit then
+        gave_up := true
+      end
+      system := simplified(next)
+    end
+    result := not contradiction
+  end
+
+  -- Values for the variables that satisfy the constraints, after
+  -- `feasible` said they can hold: the last variable eliminated first,
+  -- each chosen within the bounds that the ones chosen already give it,
+  -- a whole number nearest 0 when there is one.
+  model: Map[String, Fraction]
+  do
+    result := {}
+    from let i := stages.length - 1 until i < 0 do
+      let x := order.get(i)
+      let low: Array[Fraction] := []
+      let high: Array[Fraction] := []
+      across stages.get(i) as c do
+        let a := c.coeff(x)
+        if not a.is_zero then
+          -- a*x + rest <= 0
+          let rest := whole(c.constant)
+          across c.names as n do
+            if n /= x then
+              -- A variable that left the constraints without being
+              -- eliminated, along with one bounded from one side only,
+              -- may be anything: 0, say.
+              if not result.contains_key(n) then
+                result.put(n, whole(Big_Integer.ZERO))
+              end
+              rest := rest.plus(result.get(n).times(c.coeff(n)))
+            end
+          end
+          let bound := rest.times(big(-1)).divided_by(a)
+          if a.sign > 0 then
+            high.add(bound)
+          else
+            low.add(bound)
+          end
+        end
+      end
+      result.put(x, choose_between(low, high))
+      i := i - 1
+    end
+  end
+end
+
+-- A value at least every fraction of `low` and at most every one of
+-- `high`: a whole number nearest 0 if there is one, or else the largest
+-- lower bound (or the smallest upper one, if there is no lower one).
+function choose_between(low, high: Array[Fraction]): Fraction
+do
+  let zero := whole(Big_Integer.ZERO)
+  -- the largest lower bound, and the smallest upper one
+  let lo := zero
+  if not low.is_empty then
+    lo := low.get(0)
+    across low as f do
+      if lo.less_than(f) then
+        lo := f
+      end
+    end
+  end
+  let hi := zero
+  if not high.is_empty then
+    hi := high.get(0)
+    across high as f do
+      if f.less_than(hi) then
+        hi := f
+      end
+    end
+  end
+  -- the whole number nearest 0 that is not below lo, nor above hi
+  let pick := Big_Integer.ZERO
+  if not low.is_empty and zero.less_than(lo) then
+    pick := lo.ceiling
+  elseif not high.is_empty and hi.less_than(zero) then
+    pick := hi.floor
+  end
+  let candidate := whole(pick)
+  if (low.is_empty or not candidate.less_than(lo)) and (high.is_empty or not hi.less_than(candidate)) then
+    result := candidate
+  elseif not low.is_empty then
+    result := lo
+  else
+    result := hi
+  end
+end
+
+-- Whole numbers for the variables of constraints, by branch and bound:
+-- when the values elimination finds are not all whole, and x = 7/2, say,
+-- every whole solution has x <= 3 or x >= 4; try each.
+class Integer_Search
+create
+  make(n: Integer)
+  do
+    limit := n
+    values := {}
+    status := ""
+  end
+feature
+  -- how many systems it may try, and how many it did
+  limit: Integer
+  tries: Integer
+  -- "sat", "unsat" or "unknown"
+  status: String
+  values: Map[String, Big_Integer]
+
+  solve(cs: Array[Linear]): String
+  do
+    status := ""
+    let todo: Array[Array[Linear]] := [cs]
+    let gave_up := false
+    from until status /= "" do
+      if todo.is_empty then
+        if gave_up then
+          status := "unknown"
+        else
+          status := "unsat"
+        end
+      elseif tries >= limit then
+        status := "unknown"
+      else
+        let system := todo.get(todo.length - 1)
+        todo.remove(todo.length - 1)
+        tries := tries + 1
+        let fm := create Fourier_Motzkin.make(limit * 20)
+        if fm.feasible(system) then
+          if fm.gave_up then
+            gave_up := true
+          else
+            let m := fm.model
+            let split := ""
+            across m.keys.sort as k do
+              if split = "" and not m.get(k).is_whole then
+                split := k
+              end
+            end
+            if split = "" then
+              values := {}
+              across m.keys as k do
+                values.put(k, m.get(k).num)
+              end
+              status := "sat"
+            else
+              let v := m.get(split)
+              -- split <= floor(v), or split >= ceiling(v)
+              let at_most := variable_linear(split)
+              at_most.add_constant(Big_Integer.ZERO - v.floor)
+              let at_least := variable_linear(split).scaled(big(-1))
+              at_least.add_constant(v.ceiling)
+              todo.add(system.concat([at_least]))
+              todo.add(system.concat([at_most]))
+            end
+          end
+        end
+      end
+    end
+    result := status
+  end
+end

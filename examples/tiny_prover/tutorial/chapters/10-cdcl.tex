@@ -1,0 +1,524 @@
+% ===========================================================================
+\chapter{Learning from conflicts}\label{ch:cdcl}
+
+In the 1990s, Jo\~ao Marques-Silva and Karem Sakallah, and independently
+Roberto Bayardo and Robert Schrag, made DPLL remember. When a conflict
+happens, their solvers work out \emph{why}, write the reason down as a new
+clause, and add it to the formula. The new clause stops the same mistake
+from ever being made again, in any part of the search. And instead of
+undoing only the last guess, they jump straight back to the guess the
+reason began with, skipping every guess that had nothing to do with it.
+This is \emph{conflict-driven clause learning}, or CDCL. With a few
+refinements, it is what made SAT solvers able to handle problems with
+millions of clauses, and it is inside Z3.
+
+\section{Keeping track of why}
+
+To find out why a conflict happened, the solver must remember why each
+variable got its value. So, instead of DPLL's copied assignments, it keeps
+one assignment, and three things about each value:
+
+\begin{description}[style=nextline, leftmargin=1.2em, itemsep=0.3em]
+  \item[The trail.] The literals made true, in the order they were made
+    true. Undoing means taking literals off the end of the trail.
+  \item[The decision level.] How many guesses had been made when the value
+    was given. A guess starts a new level; whatever propagation forces
+    after it belongs to the same level. Values forced before any guess
+    are at level 0, and can never be undone.
+  \item[The reason.] For a forced value, the clause that forced it. A
+    guess has no reason.
+\end{description}
+
+Here is the trail of our solver at its first conflict on the formula at the
+end of the last chapter: two pairs of variables that do not matter, 1 and
+2, 3 and 4, each with a clause \code{[1, 2]} and \code{[3, 4]}, and three
+variables, 5, 6 and 7, with the eight clauses that rule out every way of
+choosing them.
+
+\begin{center}
+\begin{tabular}{@{}cll@{}}
+\toprule
+level & literal & reason \\
+\midrule
+1 & \code{-1} & a guess \\
+1 & \code{2} & \code{[1, 2]} \\
+2 & \code{-3} & a guess \\
+2 & \code{4} & \code{[3, 4]} \\
+3 & \code{-5} & a guess \\
+4 & \code{-6} & a guess \\
+4 & \code{7} & \code{[5, 6, 7]} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Now the clause \code{[5, 6, -7]} has every literal false: a conflict.
+
+\section{Finding the reason}
+
+Why did the conflict happen? The conflicting clause says one of
+\code{5}, \code{6} or \code{-7} must be true, and all three are false.
+\code{-7} is false because \code{7} was forced, by \code{[5, 6, 7]}, which
+says that \code{5} or \code{6} or \code{7} must be true. Put the two
+together: whatever \code{7} is, one of the clauses needs \code{5} or
+\code{6}. So \code{[5, 6]} must hold. This step, from two clauses that
+disagree about one variable to a clause without it, is called
+\emph{resolution}:
+
+\begin{mathbox}[Resolution]
+From \texttt{$A$ or $l$} and \texttt{$B$ or not $l$}, conclude
+\texttt{$A$ or $B$}. Whatever $l$ is, one of the two clauses needs the rest
+of itself to hold.
+\end{mathbox}
+
+The clause \code{[5, 6]} follows from the formula, so adding it changes
+nothing about which assignments are models. But it says something the
+solver did not know: at least one of \code{5} and \code{6} must be true. The
+two unimportant guesses, at levels 1 and 2, do not appear in it at all.
+They had nothing to do with the conflict.
+
+In general, the solver starts from the conflicting clause and resolves it,
+again and again, with the reason of a literal of the current level, the
+latest first, until only one literal of the current level is left. That
+literal is called the \emph{first unique implication point}, or first
+UIP: every path from the current guess to the conflict goes through it.
+The clause found then is the one to learn. Literals of earlier levels stay
+in it as they are; resolving them away would only make the clause longer
+and the search no faster.
+
+\section{Jumping back}
+
+The learned clause has one literal of the current level; every other
+literal was made false at an earlier level. Go back to the latest of
+those earlier levels, undoing everything after it. There, the learned
+clause has every literal false but one, so it forces that one. In our run,
+\code{[6, 5]} has \code{6} at level 4 and \code{5} at level 3. The solver
+jumps back to level 3, and the learned clause forces \code{6} to be true.
+
+That is the second gain. DPLL would undo only the last guess, \code{-6},
+and try \code{6} the same way. CDCL jumps back over as many levels as do
+not matter, which in a large problem can be thousands.
+
+\section{Which variable to guess}
+
+When nothing is forced, which variable should the solver guess? Modern
+solvers prefer the variables that took part in conflicts lately: if a
+variable keeps appearing in reasons for failure, deciding it early
+brings those failures to light sooner. Our solver keeps a count for each
+variable of how many conflicts it took part in, and guesses the variable
+with the highest count. (Real solvers let the counts fade over time, so
+that \emph{recent} conflicts weigh most; Chapter~\ref{ch:z3} says more.)
+And it guesses \emph{false} first, as many solvers do: in the formulas of
+programs, most atoms turn out false in a model.
+
+\section{CDCL in code}
+
+The solver will one day ask a \emph{theory} whether its choices make
+sense, as Chapter~\ref{ch:theories} explains. For now, a theory that knows
+nothing:
+
+\begin{newfile}{cdcl.nex}
+-- cdcl.nex: conflict-driven clause learning. DPLL that, at each dead
+-- end, works out why, writes the reason down as a new clause, and jumps
+-- back to where the reason began.
+
+intern Sat
+
+-- What the solver asks of a theory: Chapter 11 says what a theory is.
+-- Until then, one that knows nothing, and so finds nothing wrong.
+deferred class Theory
+feature
+  -- Set when the theory gives up, unable to say.
+  gave_up: Boolean
+
+  set_gave_up(b: Boolean)
+  do
+    gave_up := b
+  end
+
+  -- A clause the theory knows must hold, every literal of which is false
+  -- under the literals of `trail`; or [] when it sees nothing wrong.
+  -- `complete` says every variable has a value.
+  conflict(trail: Array[Integer], complete: Boolean): Array[Integer] deferred
+end
+
+class No_Theory
+inherit Theory
+feature
+  conflict(trail: Array[Integer], complete: Boolean): Array[Integer]
+  do
+    result := []
+  end
+end
+\end{newfile}
+
+The solver keeps the clauses it is given, and the ones it learns, and for
+each variable its value, its level, its reason (an index into the
+clauses), and its count of conflicts.
+
+\begin{append}{cdcl.nex}
+class Cdcl
+create
+  make(cs: Array[Array[Integer]], n: Integer)
+  do
+    clauses := []
+    across cs as c do
+      clauses.add(c.clone)
+    end
+    count := n
+    values := create Array.filled(n + 1, 0)
+    levels := create Array.filled(n + 1, 0)
+    reasons := create Array.filled(n + 1, -1)
+    activity := create Array.filled(n + 1, 0)
+    trail := []
+    level_starts := []
+    theory := create No_Theory
+    status := ""
+  end
+feature
+  -- the clauses given, then those learned
+  clauses: Array[Array[Integer]]
+  count: Integer
+  -- for variable k: its value (1, -1, or 0 for none yet), the decision
+  -- level it got it at, and the clause that forced it (-1 for a guess)
+  values: Array[Integer]
+  levels: Array[Integer]
+  reasons: Array[Integer]
+  -- how often each variable took part in a conflict lately
+  activity: Array[Integer]
+  -- the literals made true, in order
+  trail: Array[Integer]
+  -- where on the trail each decision level starts
+  level_starts: Array[Integer]
+  theory: Theory
+  -- "sat", "unsat" or "unknown", once solved
+  status: String
+  decisions: Integer
+  conflicts: Integer
+  propagations: Integer
+  learned: Integer
+
+  set_theory(t: Theory)
+  do
+    theory := t
+  end
+
+  -- How many guesses are on the trail.
+  level: Integer
+  do
+    result := level_starts.length
+  end
+
+  assign(l: Integer, reason: Integer)
+  do
+    values.set(l.abs, sign_of(l))
+    levels.set(l.abs, level)
+    reasons.set(l.abs, reason)
+    trail.add(l)
+  end
+\end{append}
+
+Propagation is DPLL's, except that each forced literal is put on the trail
+with its reason, and a conflict is reported as the index of the clause
+that has every literal false.
+
+\begin{continued}{cdcl.nex}
+  -- Unit propagation: make true each literal that is the last one left
+  -- in a clause, until there are none. The clause whose literals are all
+  -- false, if one is, or -1.
+  propagate: Integer
+  do
+    result := -1
+    let changed := true
+    from until not changed or result >= 0 do
+      changed := false
+      from let i := 0 until i = clauses.length or result >= 0 do
+        let open := 0
+        let last := 0
+        let satisfied := false
+        across clauses.get(i) as l do
+          let v := value_of_literal(values, l)
+          if v = 1 then
+            satisfied := true
+          elseif v = 0 then
+            open := open + 1
+            last := l
+          end
+        end
+        if not satisfied and open = 0 then
+          result := i
+        elseif not satisfied and open = 1 then
+          assign(last, i)
+          propagations := propagations + 1
+          changed := true
+        end
+        i := i + 1
+      end
+    end
+  end
+\end{continued}
+
+Conflict analysis follows the description above. Rather than build each
+resolved clause, it marks the variables seen so far. A variable of an
+earlier level goes straight into the learned clause; a variable of the
+current level is counted, in \code{open}. Then it walks back along the
+trail to the latest marked literal, and, unless it is the last one of the
+current level, replaces it with its reason.
+
+\begin{continued}{cdcl.nex}
+  -- The highest decision level among the variables of clause `c`.
+  top_level(c: Array[Integer]): Integer
+  do
+    result := 0
+    across c as l do
+      result := result.max(levels.get(l.abs))
+    end
+  end
+
+  -- Why clause `conflict` came to have every literal false, as a clause
+  -- to learn. Start from the conflict, and replace a literal set at the
+  -- current level by the other literals of the clause that forced it,
+  -- latest first, until only one literal of the current level is left:
+  -- the first unique implication point. The learned clause is that
+  -- literal, negated, first, then the literals of earlier levels.
+  analyze(conflict: Integer): Array[Integer]
+  do
+    let seen: Array[Boolean] := create Array[Boolean].filled(count + 1, false)
+    let found: Array[Integer] := [0]
+    let open := 0
+    let clause := clauses.get(conflict)
+    let i := trail.length - 1
+    let p := 0
+    let done := false
+    from until done do
+      across clause as q do
+        let v := q.abs
+        if not seen.get(v) and levels.get(v) > 0 then
+          seen.set(v, true)
+          activity.set(v, activity.get(v) + 1)
+          if levels.get(v) = level then
+            open := open + 1
+          else
+            found.add(q)
+          end
+        end
+      end
+      -- the latest literal on the trail that the conflict depends on
+      from until seen.get(trail.get(i).abs) do
+        i := i - 1
+      end
+      p := trail.get(i)
+      i := i - 1
+      open := open - 1
+      if open = 0 then
+        done := true
+      else
+        clause := clauses.get(reasons.get(p.abs))
+      end
+    end
+    found.set(0, -p)
+    result := found
+  end
+\end{continued}
+
+\begin{continued}{cdcl.nex}
+  -- Undo every decision after level `target`, and what followed from them.
+  backjump(target: Integer)
+  do
+    let stop := level_starts.get(target)
+    from until trail.length = stop do
+      let l := trail.get(trail.length - 1)
+      values.set(l.abs, 0)
+      reasons.set(l.abs, -1)
+      trail.remove(trail.length - 1)
+    end
+    level_starts := level_starts.take(target)
+  end
+
+  -- Guess: the variable with no value that took part in the most
+  -- conflicts (the first, on a tie) is made false.
+  decide
+  do
+    let best := 0
+    from let v := 1 until v > count do
+      if values.get(v) = 0 and (best = 0 or activity.get(v) > activity.get(best)) then
+        best := v
+      end
+      v := v + 1
+    end
+    decisions := decisions + 1
+    level_starts.add(trail.length)
+    assign(-best, -1)
+  end
+\end{continued}
+
+The main loop: propagate; if there is no conflict, ask the theory (which,
+for now, never objects), and then either stop with a model or guess. If
+there is a conflict, learn from it and jump back. A conflict at level 0
+depends on no guess at all, so it cannot be avoided: the formula is
+unsatisfiable.
+
+\begin{continued}{cdcl.nex}
+  -- Propagate, ask the theory, learn from conflicts, guess; until every
+  -- variable has a value ("sat"), or a conflict needs no guess at all
+  -- ("unsat").
+  solve: String
+  do
+    status := ""
+    from until status /= "" do
+      let conflict := propagate
+      if conflict < 0 then
+        let complete := trail.length = count
+        let reason := theory.conflict(trail, complete)
+        if theory.gave_up then
+          status := "unknown"
+        elseif not reason.is_empty then
+          clauses.add(reason)
+          conflict := clauses.length - 1
+        elseif complete then
+          status := "sat"
+        else
+          decide
+        end
+      end
+      if conflict >= 0 then
+        conflicts := conflicts + 1
+        let top := top_level(clauses.get(conflict))
+        if top = 0 then
+          status := "unsat"
+        else
+          -- a theory's clause may not involve the latest guess
+          if top < level then
+            backjump(top)
+          end
+          let clause := analyze(conflict)
+          let back := 0
+          across clause.drop(1) as l do
+            back := back.max(levels.get(l.abs))
+          end
+          backjump(back)
+          clauses.add(clause)
+          learned := learned + 1
+          assign(clause.get(0), clauses.length - 1)
+        end
+      end
+    end
+    result := status
+  end
+end
+\end{continued}
+
+\section{Try it}
+
+First, our small formula with two unimportant pairs; the program prints
+the clauses the solver learned. Then the formula grows, with more and more
+pairs, and we compare DPLL and CDCL:
+
+\begin{tryit}{try_cdcl.nex}
+intern Cdcl
+
+-- k pairs of choices that do not matter, then three variables no
+-- assignment of which satisfies the last eight clauses.
+function hidden_contradiction(k: Integer): Array[Array[Integer]]
+do
+  result := []
+  from let i := 1 until i > k do
+    result.add([2 * i - 1, 2 * i])
+    i := i + 1
+  end
+  let y := 2 * k
+  across [[1, 2, 3], [1, 2, -3], [1, -2, 3], [1, -2, -3],
+          [-1, 2, 3], [-1, 2, -3], [-1, -2, 3], [-1, -2, -3]] as c do
+    let moved: Array[Integer] := []
+    across c as l do
+      moved.add(when l > 0 then l + y else l - y end)
+    end
+    result.add(moved)
+  end
+end
+
+let small := create Cdcl.make(hidden_contradiction(2), 7)
+console.print_line(small.solve)
+from let i := 10 until i = small.clauses.length do
+  console.print_line("  learned " + small.clauses.get(i).to_string)
+  i := i + 1
+end
+
+across [2, 4, 6, 8, 10] as k do
+  let cs := hidden_contradiction(k)
+  let d := create Dpll.make(cs, 2 * k + 3)
+  let found := d.solve
+  let c := create Cdcl.make(cs, 2 * k + 3)
+  let status := c.solve
+  console.print_line(k.to_string + " pairs: DPLL " + found.to_string + " after "
+    + d.decisions.to_string + " decisions; CDCL " + status + " after "
+    + c.decisions.to_string + " decisions, " + c.conflicts.to_string + " conflicts")
+end
+\end{tryit}
+\tryoutput{try_cdcl}
+
+The first learned clause is \code{[6, 5]}, as worked out above. After
+jumping back, the solver soon learns \code{[5]}: \code{5} must be true,
+whatever else holds. That depends on no guess, so it jumps back to level 0.
+Then \code{[6]}, and then a conflict at level 0. None of the learned
+clauses mention variables 1 to 4. As the pairs grow, DPLL's work doubles
+with each pair, going over the same conflict again and again. CDCL needs
+one more decision for each pair, to give it a value, and exactly four
+conflicts, however many pairs there are.
+
+\section{Not a miracle}
+
+CDCL is not magic. SAT is a hard problem, and for every SAT solver there
+are formulas it can only solve with exponential work. A famous one says
+that $n + 1$ pigeons cannot sit in $n$ holes, if no two share a hole.
+Every person knows it is unsatisfiable, but a proof by resolution, which
+is what CDCL builds, needs a number of steps that grows exponentially
+with $n$ (Armin Haken proved this in 1985).
+
+\begin{tryit}{try_pigeons.nex}
+intern Cdcl
+
+-- n + 1 pigeons, n holes: each pigeon in some hole, no two in one.
+-- Variable p * n + h + 1 says pigeon p is in hole h.
+function pigeons(n: Integer): Array[Array[Integer]]
+do
+  result := []
+  from let p := 0 until p > n do
+    let some: Array[Integer] := []
+    from let h := 0 until h = n do
+      some.add(p * n + h + 1)
+      h := h + 1
+    end
+    result.add(some)
+    p := p + 1
+  end
+  from let h := 0 until h = n do
+    from let p := 0 until p > n do
+      from let q := p + 1 until q > n do
+        result.add([-(p * n + h + 1), -(q * n + h + 1)])
+        q := q + 1
+      end
+      p := p + 1
+    end
+    h := h + 1
+  end
+end
+
+across [3, 4, 5, 6] as n do
+  let cs := pigeons(n)
+  let d := create Dpll.make(cs, (n + 1) * n)
+  let found := d.solve
+  let c := create Cdcl.make(cs, (n + 1) * n)
+  let status := c.solve
+  console.print_line(n.to_string + " holes: DPLL " + found.to_string + " after "
+    + d.decisions.to_string + " decisions; CDCL " + status + " after "
+    + c.decisions.to_string + " decisions, " + c.conflicts.to_string + " conflicts")
+end
+\end{tryit}
+\tryoutput{try_pigeons}
+
+Here CDCL does no better than DPLL. This is not why SAT solvers
+succeed. They succeed because the formulas people actually need to solve,
+the formulas of circuits, schedules, and programs, have structure, which
+learning exploits: a conflict found in one place tells the solver
+something about many others. The obligations of programs are formulas of
+that kind.

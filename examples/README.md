@@ -57,6 +57,11 @@ read one is to run it alongside the source.
   time limits, permissions, the Messages API over HTTP, and recorded
   sessions you can play back without an API key, with a step-by-step
   tutorial (PDF)
+- **tiny_prover/** — how `nex verify` and Z3 prove a routine, built from
+  nothing: a verifier for a part of Nex (symbolic execution, obligations,
+  loop invariants and contracts) and the solver under it (Tseitin clauses,
+  DPLL, CDCL, equality and linear arithmetic theories, DPLL(T)), which
+  finds the same bugs as `nex verify`, with a step-by-step tutorial (PDF)
 
 ## Data structures
 

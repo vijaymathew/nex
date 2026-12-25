@@ -1,0 +1,420 @@
+% ===========================================================================
+\chapter{Equality and functions}\label{ch:equality}
+
+In Chapter~\ref{ch:loops}, a call such as \code{larger(a, b)} became a term
+\code{larger(a, b)}: an application of a function nothing is known of,
+except what its contract says. There is one more thing we do know, and it
+is true of every function: the same arguments give the same result. If
+\code{a = c}, then \code{larger(a, b) = larger(c, b)}, whatever
+\code{larger} does. The theory that knows this, and nothing more, is the
+theory of \emph{equality with uninterpreted functions}, or EUF.
+(\emph{Uninterpreted} means nothing is known of what the function does.)
+
+Its atoms are equalities between terms, and it must decide whether some
+equalities and some disequalities can hold together. For example:
+\begin{center}
+\code{f(f(f(a))) = a and f(f(f(f(f(a))))) = a and f(a) /= a}
+\end{center}
+This is unsatisfiable, though it takes a moment to see. Apply \code{f}
+twice to both sides of the first equality: \code{f(f(f(f(f(a))))) =
+f(f(a))}. With the second, \code{f(f(a)) = a}. Apply \code{f} once to
+that: \code{f(f(f(a))) = f(a)}, and with the first, \code{f(a) = a}. That
+contradicts the third.
+
+\section{Classes of equal terms}
+
+Equality groups terms into classes: everything known to be equal to
+\code{a} is in \code{a}'s class. When we learn that \code{a = b}, their
+two classes become one. The data structure for this is \emph{union--find},
+one of the most elegant in computer science.
+
+Each term is a node, and each node points to another node of its class, or
+to itself. Following the pointers from any node of a class leads to the
+same node, which names the class. Two terms are equal when their pointers
+lead to the same place. To join two classes, point the name of one at the
+name of the other. And each time we follow pointers, we point every node
+we passed straight at the name, so that next time the path is short. This
+\emph{path compression} keeps the pointers so short that the work per
+operation is, in practice, constant.
+
+\begin{center}
+\begin{tikzpicture}[every node/.style={font=\small\ttfamily, draw=codeframe, fill=white, rounded corners=2pt, minimum width=0.9cm}, >=stealth]
+  \node[draw=accent, fill=titlebg] (a) at (0,1.4) {a};
+  \node (b) at (-1,0) {b};
+  \node (c) at (1,0) {c};
+  \node (d) at (1,-1.4) {d};
+  \draw[accent, ->, line width=0.8pt] (b) -- (a);
+  \draw[accent, ->, line width=0.8pt] (c) -- (a);
+  \draw[accent, ->, line width=0.8pt] (d) -- (c);
+  \node[draw=none, fill=none, font=\small, align=left] at (5,0.2) {one class: a, b, c, d\\named by a; d's path is\\shortened when it is\\next followed};
+\end{tikzpicture}
+\end{center}
+
+\section{Congruence}
+
+Union--find knows only what it is told. EUF adds one rule: \emph{if the
+arguments are equal, the applications are equal}. Two applications
+\code{f(x)} and \code{f(y)} with \code{x} and \code{y} in one class are
+called \emph{congruent}, and must be joined too. Joining them may make
+other applications congruent, and so on. Repeating until no two
+congruent nodes are in different classes is called \emph{congruence
+closure}.
+
+Our closure is simple: it compares every two nodes, and repeats while
+anything changes. Real solvers keep, for each class, the applications that
+use it, and look only at those, but the result is the same.
+
+\begin{newfile}{euf.nex}
+-- euf.nex: the theory of equality with functions nothing is known of
+-- (EUF). Union-find keeps the classes of terms known to be equal, and
+-- congruence closure adds what follows: if a = b, then f(a) = f(b).
+
+intern Theory
+
+-- Classes of equal terms. Each term is a node; each node points towards
+-- another in its class, and the node at the end of the pointers names
+-- the class.
+class Closure
+create
+  make
+  do
+    nodes := []
+    index := {}
+    parent := []
+  end
+feature
+  nodes: Array[Term]
+  index: Map[String, Integer]
+  parent: Array[Integer]
+  merges: Integer
+
+  -- The node of `t`, made, with nodes for its arguments, if need be.
+  node(t: Term): Integer
+  do
+    let key := term_text(t)
+    if index.contains_key(key) then
+      result := index.get(key)
+    else
+      match t of
+        App(args) then
+          across args as a do
+            let n := node(a)
+          end
+        _ then
+          do
+          end
+      end
+      nodes.add(t)
+      parent.add(nodes.length - 1)
+      result := nodes.length - 1
+      index.put(key, result)
+    end
+  end
+
+  -- The node that names the class of node `n`. Each node passed on the
+  -- way is pointed straight at it, so the next look is quicker.
+  find(n: Integer): Integer
+  do
+    result := n
+    from until parent.get(result) = result do
+      result := parent.get(result)
+    end
+    let at := n
+    from until at = result do
+      let next := parent.get(at)
+      parent.set(at, result)
+      at := next
+    end
+  end
+
+  -- Say that terms `a` and `b` are equal.
+  merge(a, b: Term)
+  do
+    join(node(a), node(b))
+  end
+
+  join(m, n: Integer)
+  do
+    let x := find(m)
+    let y := find(n)
+    if x /= y then
+      parent.set(x, y)
+      merges := merges + 1
+    end
+  end
+\end{newfile}
+
+\begin{continued}{euf.nex}
+  -- Are nodes `m` and `n` applications of one function to arguments
+  -- that are equal, one by one?
+  congruent(m, n: Integer): Boolean
+  do
+    result := false
+    match nodes.get(m) of
+      App(fun as f, args as xs) then
+        match nodes.get(n) of
+          App(fun as g, args as ys) then
+            if f = g and xs.length = ys.length then
+              result := true
+              from let i := 0 until i = xs.length do
+                if find(node(xs.get(i))) /= find(node(ys.get(i))) then
+                  result := false
+                end
+                i := i + 1
+              end
+            end
+          _ then result := false
+        end
+      _ then result := false
+    end
+  end
+
+  -- Merge every two congruent nodes, until there are none left to merge.
+  close
+  do
+    let changed := true
+    from until not changed do
+      changed := false
+      from let m := 0 until m = nodes.length do
+        from let n := m + 1 until n = nodes.length do
+          if find(m) /= find(n) and congruent(m, n) then
+            join(m, n)
+            changed := true
+          end
+          n := n + 1
+        end
+        m := m + 1
+      end
+    end
+  end
+
+  -- Are `a` and `b` known to be equal? The closure only knows of the
+  -- terms it has nodes for, so new ones mean closing again.
+  same(a, b: Term): Boolean
+  do
+    let before := nodes.length
+    let x := node(a)
+    let y := node(b)
+    if nodes.length > before then
+      close
+    end
+    result := find(x) = find(y)
+  end
+end
+\end{continued}
+
+\section{EUF as a theory}
+
+The theory check is now short. Join what each true equality says, close,
+and then look at each false one: if its two sides ended up in one class,
+the literals clash.
+
+\begin{append}{euf.nex}
+-- EUF as a theory for the SAT solver: its atoms are equalities between
+-- terms that are not Booleans.
+class Euf_Theory
+inherit Explaining_Theory
+create
+  make(c: Cnf)
+  do
+    Explaining_Theory.with_cnf(c)
+  end
+feature
+  owns(v: Integer): Boolean
+  do
+    match cnf.atoms.get(v) of
+      Op(name, args) then result := name = "=" and sort_of(args.get(0)) /= "Bool"
+      _ then result := false
+    end
+  end
+
+  -- Merge what the true equalities say, close, then see whether a false
+  -- one has its two sides in one class.
+  consistent(lits: Array[Integer], complete: Boolean): Boolean
+  do
+    let c := create Closure.make
+    across lits as l do
+      match cnf.atoms.get(l.abs) of
+        Op(args) then
+          if l > 0 then
+            c.merge(args.get(0), args.get(1))
+          else
+            let a := c.node(args.get(0))
+            let b := c.node(args.get(1))
+          end
+        _ then
+          do
+          end
+      end
+    end
+    c.close
+    result := true
+    across lits as l do
+      if l < 0 then
+        match cnf.atoms.get(l.abs) of
+          Op(args) then
+            if c.same(args.get(0), args.get(1)) then
+              result := false
+            end
+          _ then
+            do
+            end
+        end
+      end
+    end
+  end
+end
+\end{append}
+
+\section{Doing without functions}
+
+The obligations of programs are mostly about arithmetic, with calls here
+and there: \code{larger(a, b) >= a} mixes a function with \code{>=}.
+A solver with two theories must make them cooperate: when arithmetic
+learns that \code{a = c}, equality must hear of it, and the other way
+round. That can be done (the classic method is due to Greg Nelson and
+Derek Oppen, and Z3 does it), but there is a simpler way, if the number of
+applications is small. It is due to Wilhelm Ackermann, from 1954.
+
+Replace each application by a new variable: \code{f(a)} by \texttt{f\#1},
+\code{f(b)} by \texttt{f\#2}. Then, for each two applications of one
+function, add what the function's being a function guarantees:
+\begin{center}
+\texttt{a = b implies f\#1 = f\#2}
+\end{center}
+The functions are gone. What is left is a formula over variables only,
+which any theory of equality, or of arithmetic, can handle alone. The
+price is the new formulas: one for each two applications of a function,
+which grows with the square of their number. For the handful of calls in
+a routine's obligations, that is no price at all, and it is what our
+solver will do with calls.
+
+\begin{append}{euf.nex}
+-- Ackermann's reduction: each application, such as f(a), becomes a
+-- variable, f#1; and for each two applications of one function, a
+-- formula says that equal arguments give equal results.
+class Ackermann
+create
+  make
+  do
+    funs := []
+    arguments := []
+    vars := []
+    index := {}
+  end
+feature
+  -- for application k: the function, the arguments (themselves without
+  -- applications), and the variable standing for it
+  funs: Array[String]
+  arguments: Array[Array[Term]]
+  vars: Array[Term]
+  index: Map[String, Integer]
+
+  -- The variable for `fun(args)`, made if need be.
+  variable_for(fun: String, args: Array[Term], sort: String): Term
+  do
+    let key := fun + "(" + list_text(args) + ")"
+    if index.contains_key(key) then
+      result := vars.get(index.get(key))
+    else
+      result := create Var.make(fun + "#" + (vars.length + 1).to_string, sort)
+      funs.add(fun)
+      arguments.add(args)
+      vars.add(result)
+      index.put(key, vars.length - 1)
+    end
+  end
+
+  -- `t` with each application replaced by its variable, innermost first.
+  replace(t: Term): Term
+  do
+    match t of
+      App(fun, args, sort) then result := variable_for(fun, replace_all(args), sort)
+      Op(name, args) then result := create Op.make(name, replace_all(args))
+      _ then result := t
+    end
+  end
+
+  replace_all(ts: Array[Term]): Array[Term]
+  do
+    result := []
+    across ts as t do
+      result.add(replace(t))
+    end
+  end
+
+  -- For each two applications of one function: if their arguments are
+  -- equal, so are they.
+  constraints: Term
+  do
+    let rules: Array[Term] := []
+    from let i := 0 until i = vars.length do
+      from let j := i + 1 until j = vars.length do
+        if funs.get(i) = funs.get(j) and arguments.get(i).length = arguments.get(j).length then
+          let equal_args: Array[Term] := []
+          from let k := 0 until k = arguments.get(i).length do
+            equal_args.add(op2("=", arguments.get(i).get(k), arguments.get(j).get(k)))
+            k := k + 1
+          end
+          rules.add(imply(conj_all(equal_args), op2("=", vars.get(i), vars.get(j))))
+        end
+        j := j + 1
+      end
+      i := i + 1
+    end
+    result := conj_all(rules)
+  end
+end
+\end{append}
+
+\section{Try it}
+
+Solve the formula above, with the EUF theory, then after Ackermann's
+reduction:
+
+\begin{tryit}{try_euf.nex}
+intern Euf
+
+-- f applied n times to t
+function times(n: Integer, t: Term): Term
+do
+  result := t
+  from let i := 0 until i = n do
+    let args: Array[Term] := [result]
+    result := create App.make("f", args, "Int")
+    i := i + 1
+  end
+end
+
+let a := int_var("a")
+let f := conj_all([op2("=", times(3, a), a), op2("=", times(5, a), a), op2("/=", times(1, a), a)])
+console.print_line(term_text(f))
+
+let cnf := create Cnf.make
+cnf.add_formula(f)
+let s := create Cdcl.make(cnf.clauses, cnf.count)
+s.set_theory(create Euf_Theory.make(cnf))
+console.print_line("with congruence closure: " + s.solve)
+
+let ack := create Ackermann.make
+let reduced := ack.replace(f)
+console.print_line(term_text(reduced))
+from let i := 0 until i = ack.vars.length do
+  console.print_line("  " + term_text(ack.vars.get(i)) + " is " + ack.funs.get(i) + "(" + list_text(ack.arguments.get(i)) + ")")
+  i := i + 1
+end
+let full := conj(reduced, ack.constraints)
+let cnf2 := create Cnf.make
+cnf2.add_formula(full)
+let s2 := create Cdcl.make(cnf2.clauses, cnf2.count)
+s2.set_theory(create Euf_Theory.make(cnf2))
+console.print_line("after Ackermann's reduction: " + s2.solve + ", " + s2.conflicts.to_string + " conflicts")
+\end{tryit}
+\tryoutput{try_euf}
+
+Both say unsatisfiable. The reduction gave each application a variable;
+\texttt{f\#2} is \texttt{f(f\#1)}, since applications inside applications are
+replaced first. The formula it made has no functions, only the
+equalities between variables and the rules that link them, and the
+theory, now nothing more than union--find, finds the clash with the SAT
+solver's help.

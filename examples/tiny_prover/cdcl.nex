@@ -1,0 +1,257 @@
+-- cdcl.nex: conflict-driven clause learning. DPLL that, at each dead
+-- end, works out why, writes the reason down as a new clause, and jumps
+-- back to where the reason began.
+
+intern Sat
+
+-- What the solver asks of a theory: Chapter 11 says what a theory is.
+-- Until then, one that knows nothing, and so finds nothing wrong.
+deferred class Theory
+feature
+  -- Set when the theory gives up, unable to say.
+  gave_up: Boolean
+
+  set_gave_up(b: Boolean)
+  do
+    gave_up := b
+  end
+
+  -- A clause the theory knows must hold, every literal of which is false
+  -- under the literals of `trail`; or [] when it sees nothing wrong.
+  -- `complete` says every variable has a value.
+  conflict(trail: Array[Integer], complete: Boolean): Array[Integer] deferred
+end
+
+class No_Theory
+inherit Theory
+feature
+  conflict(trail: Array[Integer], complete: Boolean): Array[Integer]
+  do
+    result := []
+  end
+end
+
+class Cdcl
+create
+  make(cs: Array[Array[Integer]], n: Integer)
+  do
+    clauses := []
+    across cs as c do
+      clauses.add(c.clone)
+    end
+    count := n
+    values := create Array.filled(n + 1, 0)
+    levels := create Array.filled(n + 1, 0)
+    reasons := create Array.filled(n + 1, -1)
+    activity := create Array.filled(n + 1, 0)
+    trail := []
+    level_starts := []
+    theory := create No_Theory
+    status := ""
+  end
+feature
+  -- the clauses given, then those learned
+  clauses: Array[Array[Integer]]
+  count: Integer
+  -- for variable k: its value (1, -1, or 0 for none yet), the decision
+  -- level it got it at, and the clause that forced it (-1 for a guess)
+  values: Array[Integer]
+  levels: Array[Integer]
+  reasons: Array[Integer]
+  -- how often each variable took part in a conflict lately
+  activity: Array[Integer]
+  -- the literals made true, in order
+  trail: Array[Integer]
+  -- where on the trail each decision level starts
+  level_starts: Array[Integer]
+  theory: Theory
+  -- "sat", "unsat" or "unknown", once solved
+  status: String
+  decisions: Integer
+  conflicts: Integer
+  propagations: Integer
+  learned: Integer
+
+  set_theory(t: Theory)
+  do
+    theory := t
+  end
+
+  -- How many guesses are on the trail.
+  level: Integer
+  do
+    result := level_starts.length
+  end
+
+  assign(l: Integer, reason: Integer)
+  do
+    values.set(l.abs, sign_of(l))
+    levels.set(l.abs, level)
+    reasons.set(l.abs, reason)
+    trail.add(l)
+  end
+
+  -- Unit propagation: make true each literal that is the last one left
+  -- in a clause, until there are none. The clause whose literals are all
+  -- false, if one is, or -1.
+  propagate: Integer
+  do
+    result := -1
+    let changed := true
+    from until not changed or result >= 0 do
+      changed := false
+      from let i := 0 until i = clauses.length or result >= 0 do
+        let open := 0
+        let last := 0
+        let satisfied := false
+        across clauses.get(i) as l do
+          let v := value_of_literal(values, l)
+          if v = 1 then
+            satisfied := true
+          elseif v = 0 then
+            open := open + 1
+            last := l
+          end
+        end
+        if not satisfied and open = 0 then
+          result := i
+        elseif not satisfied and open = 1 then
+          assign(last, i)
+          propagations := propagations + 1
+          changed := true
+        end
+        i := i + 1
+      end
+    end
+  end
+
+  -- The highest decision level among the variables of clause `c`.
+  top_level(c: Array[Integer]): Integer
+  do
+    result := 0
+    across c as l do
+      result := result.max(levels.get(l.abs))
+    end
+  end
+
+  -- Why clause `conflict` came to have every literal false, as a clause
+  -- to learn. Start from the conflict, and replace a literal set at the
+  -- current level by the other literals of the clause that forced it,
+  -- latest first, until only one literal of the current level is left:
+  -- the first unique implication point. The learned clause is that
+  -- literal, negated, first, then the literals of earlier levels.
+  analyze(conflict: Integer): Array[Integer]
+  do
+    let seen: Array[Boolean] := create Array[Boolean].filled(count + 1, false)
+    let found: Array[Integer] := [0]
+    let open := 0
+    let clause := clauses.get(conflict)
+    let i := trail.length - 1
+    let p := 0
+    let done := false
+    from until done do
+      across clause as q do
+        let v := q.abs
+        if not seen.get(v) and levels.get(v) > 0 then
+          seen.set(v, true)
+          activity.set(v, activity.get(v) + 1)
+          if levels.get(v) = level then
+            open := open + 1
+          else
+            found.add(q)
+          end
+        end
+      end
+      -- the latest literal on the trail that the conflict depends on
+      from until seen.get(trail.get(i).abs) do
+        i := i - 1
+      end
+      p := trail.get(i)
+      i := i - 1
+      open := open - 1
+      if open = 0 then
+        done := true
+      else
+        clause := clauses.get(reasons.get(p.abs))
+      end
+    end
+    found.set(0, -p)
+    result := found
+  end
+
+  -- Undo every decision after level `target`, and what followed from them.
+  backjump(target: Integer)
+  do
+    let stop := level_starts.get(target)
+    from until trail.length = stop do
+      let l := trail.get(trail.length - 1)
+      values.set(l.abs, 0)
+      reasons.set(l.abs, -1)
+      trail.remove(trail.length - 1)
+    end
+    level_starts := level_starts.take(target)
+  end
+
+  -- Guess: the variable with no value that took part in the most
+  -- conflicts (the first, on a tie) is made false.
+  decide
+  do
+    let best := 0
+    from let v := 1 until v > count do
+      if values.get(v) = 0 and (best = 0 or activity.get(v) > activity.get(best)) then
+        best := v
+      end
+      v := v + 1
+    end
+    decisions := decisions + 1
+    level_starts.add(trail.length)
+    assign(-best, -1)
+  end
+
+  -- Propagate, ask the theory, learn from conflicts, guess; until every
+  -- variable has a value ("sat"), or a conflict needs no guess at all
+  -- ("unsat").
+  solve: String
+  do
+    status := ""
+    from until status /= "" do
+      let conflict := propagate
+      if conflict < 0 then
+        let complete := trail.length = count
+        let reason := theory.conflict(trail, complete)
+        if theory.gave_up then
+          status := "unknown"
+        elseif not reason.is_empty then
+          clauses.add(reason)
+          conflict := clauses.length - 1
+        elseif complete then
+          status := "sat"
+        else
+          decide
+        end
+      end
+      if conflict >= 0 then
+        conflicts := conflicts + 1
+        let top := top_level(clauses.get(conflict))
+        if top = 0 then
+          status := "unsat"
+        else
+          -- a theory's clause may not involve the latest guess
+          if top < level then
+            backjump(top)
+          end
+          let clause := analyze(conflict)
+          let back := 0
+          across clause.drop(1) as l do
+            back := back.max(levels.get(l.abs))
+          end
+          backjump(back)
+          clauses.add(clause)
+          learned := learned + 1
+          assign(clause.get(0), clauses.length - 1)
+        end
+      end
+    end
+    result := status
+  end
+end

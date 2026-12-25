@@ -1,0 +1,8 @@
+function middle(low, high: Integer): Integer
+require
+  ordered: 0 <= low and low <= high
+do
+  result := (low + high) / 2
+ensure
+  between: low <= result and result <= high
+end

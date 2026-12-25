@@ -1,0 +1,518 @@
+-- parser.nex: the routines of a Nex program, as data. Expressions become
+-- Terms; statements and routines get classes of their own.
+
+intern Terms
+intern Lexer
+
+-- One clause of a `require`, `ensure`, `invariant` or `assert`, such as
+-- `ordered: low <= high`. A clause without a label has label "".
+class Clause
+create
+  make(l: String, c: Term, n: Integer)
+  do
+    label := l
+    cond := c
+    line := n
+  end
+feature
+  label: String
+  cond: Term
+  line: Integer
+
+  text: String
+  do
+    if label = "" then
+      result := term_text(cond)
+    else
+      result := label + ": " + term_text(cond)
+    end
+  end
+end
+
+union Stmt
+  -- `let name := value` (declares is true) or `name := value`
+  Assign(line: Integer, name: String, value: Term, declares: Boolean)
+  If_Stmt(line: Integer, cond: Term, then_part: Array[Stmt], else_part: Array[Stmt])
+  -- from init invariant ... variant ... until stop do body end
+  Loop(line: Integer, init: Array[Stmt], invariants: Array[Clause],
+       variants: Array[Clause], stop: Term, body: Array[Stmt])
+  Assert_Stmt(line: Integer, clause: Clause)
+  Raise_Stmt(line: Integer)
+end
+
+class Param
+create
+  make(n, s: String)
+  do
+    name := n
+    sort := s
+  end
+feature
+  name: String
+  -- "Int" or "Bool"
+  sort: String
+end
+
+class Routine
+create
+  make(n: String, l: Integer)
+  do
+    name := n
+    line := l
+    params := []
+    returns := ""
+    requires := []
+    ensures := []
+    variants := []
+    body := []
+  end
+feature
+  name: String
+  line: Integer
+  params: Array[Param]
+  -- "Int", "Bool", or "" when it returns nothing
+  returns: String
+  requires: Array[Clause]
+  ensures: Array[Clause]
+  -- What gets smaller at each recursive call: none, or one term.
+  variants: Array[Term]
+  body: Array[Stmt]
+
+  set_returns(s: String)
+  do
+    returns := s
+  end
+
+  -- The header, as `middle(low, high)`.
+  header: String
+  do
+    result := name + "("
+    across params as p do
+      if not result.ends_with("(") then
+        result := result + ", "
+      end
+      result := result + p.name
+    end
+    result := result + ")"
+  end
+end
+
+-- Words that end a list of clauses or statements.
+function section_word(w: String): Boolean
+do
+  result := ["do", "ensure", "end", "require", "variant", "invariant", "until",
+             "else", "elseif", "then"].contains(w)
+end
+
+class Parser
+create
+  make(text: String)
+  do
+    tokens := tokens_of(text)
+    pos := 0
+  end
+feature
+  tokens: Array[Token]
+  pos: Integer
+
+  peek: Token
+  do
+    result := tokens.get(pos)
+  end
+
+  -- The token after the next one.
+  peek_second: Token
+  do
+    result := tokens.get((pos + 1).min(tokens.length - 1))
+  end
+
+  advance: Token
+  do
+    result := tokens.get(pos)
+    if pos < tokens.length - 1 then
+      pos := pos + 1
+    end
+  end
+
+  fail(what: String)
+  do
+    let t := peek
+    let found := t.text
+    if t.kind = "end" then
+      found := "the end of the file"
+    end
+    raise "line " + t.line.to_string + ": expected " + what + ", found " + found
+  end
+
+  at_word(w: String): Boolean
+  do
+    result := peek.is("name", w)
+  end
+
+  at_symbol(s: String): Boolean
+  do
+    result := peek.is("symbol", s)
+  end
+
+  expect_word(w: String)
+  do
+    if not at_word(w) then
+      fail("'" + w + "'")
+    end
+    let t := advance
+  end
+
+  expect_symbol(s: String)
+  do
+    if not at_symbol(s) then
+      fail("'" + s + "'")
+    end
+    let t := advance
+  end
+
+  name: String
+  do
+    if peek.kind /= "name" or section_word(peek.text) then
+      fail("a name")
+    end
+    result := advance.text
+  end
+
+  -- `Integer` or `Boolean`, as the sort "Int" or "Bool".
+  sort_name: String
+  do
+    let t := advance
+    if t.is("name", "Integer") then
+      result := "Int"
+    elseif t.is("name", "Boolean") then
+      result := "Bool"
+    else
+      raise "line " + t.line.to_string + ": tiny_prove follows Integer and Boolean values only, not " + t.text
+    end
+  end
+
+  -- Expressions, loosest-binding first, as in Nex's grammar.
+  expression: Term
+  do
+    result := implication
+  end
+
+  -- `implies` groups to the right.
+  implication: Term
+  do
+    result := disjunction
+    if at_word("implies") then
+      let t := advance
+      result := op2("implies", result, implication)
+    end
+  end
+
+  disjunction: Term
+  do
+    result := conjunction
+    from until not at_word("or") do
+      let t := advance
+      result := op2("or", result, conjunction)
+    end
+  end
+
+  conjunction: Term
+  do
+    result := equality
+    from until not at_word("and") do
+      let t := advance
+      result := op2("and", result, equality)
+    end
+  end
+
+  equality: Term
+  do
+    result := comparison
+    from until not (at_symbol("=") or at_symbol("/=")) do
+      let op := advance.text
+      result := op2(op, result, comparison)
+    end
+  end
+
+  comparison: Term
+  do
+    result := addition
+    from until not (at_symbol("<") or at_symbol("<=") or at_symbol(">") or at_symbol(">=")) do
+      let op := advance.text
+      result := op2(op, result, addition)
+    end
+  end
+
+  addition: Term
+  do
+    result := multiplication
+    from until not (at_symbol("+") or at_symbol("-")) do
+      let op := advance.text
+      result := op2(op, result, multiplication)
+    end
+  end
+
+  multiplication: Term
+  do
+    result := unary
+    from until not (at_symbol("*") or at_symbol("/") or at_symbol("%")) do
+      let op := advance.text
+      result := op2(op, result, unary)
+    end
+  end
+
+  unary: Term
+  do
+    if at_symbol("-") then
+      let t := advance
+      -- `-5` is a number; `-x` is the operation
+      let operand := unary
+      match operand of
+        Int_Lit(value) then result := int_lit(-value)
+        _ then result := op1("neg", operand)
+      end
+    elseif at_word("not") then
+      let t := advance
+      result := op1("not", unary)
+    else
+      result := primary
+    end
+  end
+
+  primary: Term
+  do
+    let t := peek
+    if t.kind = "number" then
+      let n := advance
+      result := int_lit(n.text.to_integer)
+    elseif at_symbol("(") then
+      let open := advance
+      result := expression
+      expect_symbol(")")
+    elseif at_word("true") or at_word("false") then
+      result := bool_lit(advance.text = "true")
+    elseif at_word("when") then
+      let w := advance
+      let c := expression
+      expect_word("then")
+      let a := expression
+      expect_word("else")
+      let b := expression
+      expect_word("end")
+      result := ite(c, a, b)
+    elseif at_word("Integer") and peek_second.is("symbol", ".") then
+      let i := advance
+      let dot := advance
+      let which := name
+      if which = "MAX" then
+        result := int_lit(Integer.MAX)
+      elseif which = "MIN" then
+        -- Integer.MIN cannot be written as a number: -9223372036854775808
+        -- would be the negation of a number too large.
+        result := int_lit(Integer.MIN)
+      else
+        raise "line " + t.line.to_string + ": tiny_prove knows Integer.MAX and Integer.MIN only"
+      end
+    else
+      let n := name
+      if at_symbol("(") then
+        let open := advance
+        let args: Array[Term] := []
+        if not at_symbol(")") then
+          args.add(expression)
+          from until not at_symbol(",") do
+            let comma := advance
+            args.add(expression)
+          end
+        end
+        expect_symbol(")")
+        -- what it returns is not known until the routine it names is
+        result := create App.make(n, args, "?")
+      else
+        result := create Var.make(n, "?")
+      end
+    end
+  end
+
+  -- Clauses, up to the next section word: `ordered: low <= high`, or a
+  -- condition without a label.
+  clauses: Array[Clause]
+  do
+    result := []
+    from until peek.kind = "end" or (peek.kind = "name" and section_word(peek.text)) do
+      let line := peek.line
+      let label := ""
+      if peek.kind = "name" and peek_second.is("symbol", ":") then
+        label := name
+        expect_symbol(":")
+      end
+      result.add(create Clause.make(label, expression, line))
+    end
+  end
+
+  -- Statements, up to the next section word.
+  statements: Array[Stmt]
+  do
+    result := []
+    from until peek.kind = "end" or (peek.kind = "name" and section_word(peek.text)) do
+      result.add(statement)
+    end
+  end
+
+  statement: Stmt
+  do
+    let line := peek.line
+    if at_word("let") then
+      let t := advance
+      let n := name
+      if at_symbol(":") then
+        let colon := advance
+        let s := sort_name
+      end
+      expect_symbol(":=")
+      result := create Assign.make(line, n, expression, true)
+    elseif at_word("if") then
+      result := if_rest
+    elseif at_word("from") then
+      result := loop_rest
+    elseif at_word("assert") then
+      let t := advance
+      let label := ""
+      if peek.kind = "name" and peek_second.is("symbol", ":") then
+        label := name
+        expect_symbol(":")
+      end
+      result := create Assert_Stmt.make(line, create Clause.make(label, expression, line))
+    elseif at_word("raise") then
+      let t := advance
+      let message := expression
+      result := create Raise_Stmt.make(line)
+    elseif peek.kind = "name" and peek_second.is("symbol", ":=") then
+      let n := name
+      expect_symbol(":=")
+      result := create Assign.make(line, n, expression, false)
+    else
+      raise "line " + line.to_string + ": expected a statement, found " + peek.text
+    end
+  end
+
+  -- `if c then ... elseif ... else ... end`. An `elseif` is an `if` in
+  -- the `else` part.
+  if_rest: Stmt
+  do
+    let line := peek.line
+    let t := advance
+    let c := expression
+    expect_word("then")
+    let yes := statements
+    let no: Array[Stmt] := []
+    if at_word("elseif") then
+      no.add(if_rest)
+    else
+      if at_word("else") then
+        let e := advance
+        no := statements
+      end
+      expect_word("end")
+    end
+    result := create If_Stmt.make(line, c, yes, no)
+  end
+
+  -- `from init invariant ... variant ... until stop do body end`.
+  loop_rest: Stmt
+  do
+    let line := peek.line
+    expect_word("from")
+    let init := statements
+    let invs: Array[Clause] := []
+    if at_word("invariant") then
+      let t := advance
+      invs := clauses
+    end
+    let vars: Array[Clause] := []
+    if at_word("variant") then
+      -- reported at the line of the word `variant`, as `nex verify` does
+      let t := advance
+      across clauses as c do
+        vars.add(create Clause.make(c.label, c.cond, t.line))
+      end
+    end
+    expect_word("until")
+    let stop := expression
+    expect_word("do")
+    let body := statements
+    expect_word("end")
+    result := create Loop.make(line, init, invs, vars, stop, body)
+  end
+
+  -- `function name(params): Sort require ... variant ... do ... ensure ... end`
+  routine: Routine
+  do
+    let line := peek.line
+    expect_word("function")
+    result := create Routine.make(name, line)
+    expect_symbol("(")
+    let names: Array[String] := []
+    from until at_symbol(")") do
+      names.add(name)
+      if at_symbol(":") then
+        let colon := advance
+        let s := sort_name
+        across names as n do
+          result.params.add(create Param.make(n, s))
+        end
+        names := []
+      end
+      if at_symbol(",") then
+        let comma := advance
+      elseif not at_symbol(")") then
+        fail("',' or ')'")
+      end
+    end
+    expect_symbol(")")
+    if at_symbol(":") then
+      let colon := advance
+      result.set_returns(sort_name)
+    end
+    from until at_word("do") do
+      if at_word("require") then
+        let t := advance
+        across clauses as c do
+          result.requires.add(c)
+        end
+      elseif at_word("variant") then
+        let t := advance
+        result.variants.add(expression)
+      else
+        fail("'require', 'variant' or 'do'")
+      end
+    end
+    expect_word("do")
+    across statements as st do
+      result.body.add(st)
+    end
+    if at_word("ensure") then
+      let t := advance
+      across clauses as c do
+        result.ensures.add(c)
+      end
+    end
+    expect_word("end")
+  end
+
+  -- Every routine in the text.
+  program: Array[Routine]
+  do
+    result := []
+    from until peek.kind = "end" do
+      result.add(routine)
+    end
+  end
+end
+
+-- The routines of the program `text`.
+function parse_program(text: String): Array[Routine]
+do
+  let p := create Parser.make(text)
+  result := p.program
+end

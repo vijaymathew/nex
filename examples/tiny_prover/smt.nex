@@ -1,0 +1,355 @@
+-- smt.nex: DPLL(T). The CDCL solver decides the Boolean structure of a
+-- formula; the arithmetic theory decides whether the comparisons it makes
+-- true can hold together, and when they cannot, gives it a clause to
+-- learn.
+
+intern Euf
+intern Arith
+
+-- Before solving, a formula is brought to a form whose atoms are linear
+-- comparisons, by naming what is not linear:
+--   - an integer `when c then a else b end` becomes a variable v, with
+--     `c implies v = a` and `not c implies v = b`;
+--   - `n / k` and `n % k` for a constant k become variables q and r, with
+--     n = k * q + r and r between 0 and k (or -k and 0 when n is
+--     negative), as Nex divides;
+--   - a call, and a product or quotient of two variables, becomes a
+--     variable too, by Ackermann's reduction. For a product, this forgets
+--     what multiplying means: the answer is then only an approximation.
+class Purifier
+create
+  make
+  do
+    definitions := []
+    ack := create Ackermann.make
+    approximated := []
+    divisions := {}
+    names := []
+  end
+feature
+  -- what the variables made stand for
+  definitions: Array[Term]
+  ack: Ackermann
+  -- the operations treated as functions nothing is known of
+  approximated: Array[String]
+  -- q and r for each division already named, by `n / k`
+  divisions: Map[String, Array[Term]]
+  -- the names of the variables made for `ite`, `/` and `%`
+  names: Array[String]
+
+  fresh(name: String): Term
+  do
+    names.add(name + "#" + (names.length + 1).to_string)
+    result := int_var(names.get(names.length - 1))
+  end
+
+  purify(t: Term): Term
+  do
+    match t of
+      App(fun, args, sort) then result := ack.variable_for(fun, purify_all(args), sort)
+      Op(name, args) then result := purify_op(t, name, purify_all(args))
+      _ then result := t
+    end
+  end
+
+  purify_all(ts: Array[Term]): Array[Term]
+  do
+    result := []
+    across ts as t do
+      result.add(purify(t))
+    end
+  end
+
+  purify_op(t: Term, name: String, args: Array[Term]): Term
+  do
+    if name = "ite" and sort_of(args.get(1)) = "Int" then
+      result := fresh("ite")
+      definitions.add(imply(args.get(0), op2("=", result, args.get(1))))
+      definitions.add(imply(negate(args.get(0)), op2("=", result, args.get(2))))
+    elseif name = "*" and not is_constant(args.get(0)) and not is_constant(args.get(1)) then
+      result := opaque(t, name, args)
+    elseif name = "/" or name = "%" then
+      match args.get(1) of
+        Int_Lit(value) if value /= 0 then result := division(name, args.get(0), value)
+        Int_Lit then result := int_lit(0)
+        _ then result := opaque(t, name, args)
+      end
+    else
+      result := create Op.make(name, args)
+    end
+  end
+
+  -- An operation treated as a function nothing is known of.
+  opaque(t: Term, name: String, args: Array[Term]): Term
+  do
+    if not approximated.contains(term_text(t)) then
+      approximated.add(term_text(t))
+    end
+    result := ack.variable_for(name, args, "Int")
+  end
+
+  -- n / k or n % k, for a constant k other than 0.
+  division(name: String, n: Term, k: Integer): Term
+  do
+    let key := term_text(n) + " / " + k.to_string
+    if not divisions.contains_key(key) then
+      let q := fresh("q")
+      let r := fresh("r")
+      let size := int_lit(k.abs)
+      definitions.add(op2("=", n, op2("+", op2("*", int_lit(k), q), r)))
+      definitions.add(imply(op2(">=", n, int_lit(0)),
+                            conj(op2("<=", int_lit(0), r), op2("<", r, size))))
+      definitions.add(imply(op2("<", n, int_lit(0)),
+                            conj(op2("<", op1("neg", size), r), op2("<=", r, int_lit(0)))))
+      let qr: Array[Term] := [q, r]
+      divisions.put(key, qr)
+    end
+    if name = "/" then
+      result := divisions.get(key).get(0)
+    else
+      result := divisions.get(key).get(1)
+    end
+  end
+
+  -- The formula to solve in place of `t`: purified, with what its new
+  -- variables stand for.
+  prepare(t: Term): Term
+  do
+    let p := purify(t)
+    result := conj(conj(p, conj_all(definitions)), ack.constraints)
+  end
+end
+
+function is_comparison(name: String): Boolean
+do
+  result := ["<", "<=", ">", ">=", "=", "/="].contains(name)
+end
+
+-- Clauses whose atoms are linear constraints. Comparisons that say the
+-- same thing get the same variable: `x < y`, `x + 1 <= y` and
+-- `not (y <= x)` are all the constraint x - y <= -1.
+class Smt_Cnf
+inherit Cnf
+create
+  make
+  do
+    Cnf.make
+    linear := {}
+  end
+feature
+  -- for each arithmetic atom: the constraint it says, `l <= 0`
+  linear: Map[Integer, Linear]
+
+  atom_literal(t: Term): Integer
+  do
+    match t of
+      Op(name, args) if is_comparison(name) and sort_of(args.get(0)) = "Int" then
+        result := comparison_literal(t, name, args.get(0), args.get(1))
+      _ then result := variable(term_text(t), t)
+    end
+  end
+
+  comparison_literal(t: Term, name: String, a, b: Term): Integer
+  do
+    if name = "=" then
+      result := literal(conj(op2("<=", a, b), op2("<=", b, a)))
+    elseif name = "/=" then
+      result := -literal(op2("=", a, b))
+    else
+      -- a <= b is a - b <= 0; a < b, for integers, is a - b + 1 <= 0
+      let l := linear_of(a).plus(linear_of(b).scaled(big(-1)))
+      if name = ">=" or name = ">" then
+        l := l.scaled(big(-1))
+      end
+      if name = "<" or name = ">" then
+        l.add_constant(Big_Integer.ONE)
+      end
+      result := bound_literal(t, normalized(l))
+    end
+  end
+
+  -- The literal for `l <= 0`. Its first variable is made to have a
+  -- positive multiple, so that x <= 3 and x >= 4, which is not x <= 3,
+  -- share a variable.
+  bound_literal(t: Term, l: Linear): Integer
+  do
+    if l.is_constant then
+      result := literal(bool_lit(l.constant.sign <= 0))
+    elseif l.coeff(l.names.get(0)).sign > 0 then
+      result := variable(l.constraint_text, t)
+      linear.put(result, l)
+    else
+      -- l <= 0 is not (l >= 1), which is not (-l + 1 <= 0)
+      let flipped := l.scaled(big(-1))
+      flipped.add_constant(Big_Integer.ONE)
+      result := -bound_literal(t, normalized(flipped))
+    end
+  end
+end
+
+-- Linear integer arithmetic, as a theory: can the constraints the SAT
+-- solver made true, and the negations of those it made false, hold
+-- together? While it guesses, Fourier-Motzkin says; once every variable
+-- has a value, branch and bound looks for whole numbers.
+class Arith_Theory
+inherit Explaining_Theory
+create
+  make(c: Smt_Cnf)
+  do
+    Explaining_Theory.with_cnf(c)
+    smt := c
+    values := {}
+  end
+feature
+  smt: Smt_Cnf
+  -- the whole numbers found, once every variable has a value
+  values: Map[String, Big_Integer]
+
+  owns(v: Integer): Boolean
+  do
+    result := smt.linear.contains_key(v)
+  end
+
+  -- The constraint each literal says: `l <= 0` when true, and when
+  -- false, l >= 1, which is -l + 1 <= 0.
+  constraints(lits: Array[Integer]): Array[Linear]
+  do
+    result := []
+    across lits as lit do
+      let l := smt.linear.get(lit.abs)
+      if lit > 0 then
+        result.add(l)
+      else
+        let opposite := l.scaled(big(-1))
+        opposite.add_constant(Big_Integer.ONE)
+        result.add(opposite)
+      end
+    end
+  end
+
+  consistent(lits: Array[Integer], complete: Boolean): Boolean
+  do
+    if complete then
+      let search := create Integer_Search.make(200)
+      let status := search.solve(constraints(lits))
+      if status = "unknown" then
+        set_gave_up(true)
+      end
+      if status = "sat" then
+        values := search.values
+      end
+      result := status /= "unsat"
+    else
+      -- while guessing, a quick look: if elimination grows too large,
+      -- carry on, and leave the question to the final check
+      let fm := create Fourier_Motzkin.make(20000)
+      result := fm.feasible(constraints(lits)) or fm.gave_up
+    end
+  end
+end
+
+-- What the solver says of a formula: "sat", with values that make it
+-- true; "unsat"; or "unknown", with why.
+class Answer
+create
+  make(s: String, m: Model, w: String)
+  do
+    status := s
+    model := m
+    why := w
+    work := ""
+  end
+feature
+  status: String
+  model: Model
+  why: String
+  -- how hard the solver worked, as text
+  work: String
+
+  set_work(w: String)
+  do
+    work := w
+  end
+end
+
+-- The part of model `m` worth showing: without the variables the solver
+-- made, and without tables for operations it treated as functions.
+function shown(m: Model, p: Purifier): Model
+do
+  let hidden := p.names.clone
+  from let i := 0 until i = p.ack.vars.length do
+    hidden.add(term_text(p.ack.vars.get(i)))
+    if is_arith_op(p.ack.funs.get(i)) then
+      hidden.add(application_key(p.ack.funs.get(i), p.ack.arguments.get(i), m))
+    end
+    i := i + 1
+  end
+  result := create Model.make
+  across m.ints.keys as k do
+    if not hidden.contains(k) then
+      result.set_int(k, m.ints.get(k))
+    end
+  end
+  across m.bools.keys as k do
+    if not hidden.contains(k) then
+      result.set_bool(k, m.bools.get(k))
+    end
+  end
+end
+
+-- Can `t` be made true? Purify it, turn it into clauses, and let the
+-- CDCL solver and the arithmetic theory decide. A model is checked
+-- against `t` itself before it is believed.
+function solve(t: Term): Answer
+do
+  let p := create Purifier.make
+  let cnf := create Smt_Cnf.make
+  cnf.add_formula(p.prepare(t))
+  let theory := create Arith_Theory.make(cnf)
+  let sat := create Cdcl.make(cnf.clauses, cnf.count)
+  sat.set_theory(theory)
+  let status := sat.solve
+  let m := create Model.make
+  let why := ""
+  if status = "sat" then
+    across theory.values.keys as k do
+      m.set_int(k, theory.values.get(k))
+    end
+    from let v := 1 until v > cnf.count do
+      match cnf.atoms.get(v) of
+        Var(name, sort) if sort = "Bool" then m.set_bool(name, sat.values.get(v) = 1)
+        _ then
+          do
+          end
+      end
+      v := v + 1
+    end
+    -- each function's table, from the variables standing for its
+    -- applications
+    from let i := 0 until i = p.ack.vars.length do
+      let key := application_key(p.ack.funs.get(i), p.ack.arguments.get(i), m)
+      match p.ack.vars.get(i) of
+        Var(name, sort) then
+          if sort = "Bool" then
+            m.set_bool(key, m.bool_of(name))
+          else
+            m.set_int(key, m.int_of(name))
+          end
+        _ then
+          do
+          end
+      end
+      i := i + 1
+    end
+    if not eval_bool(t, m) then
+      status := "unknown"
+      why := "it depends on " + p.approximated.to_string.replace("\"", "`").replace("[", "").replace("]", "")
+             + ", which the solver treats as a value it knows nothing of"
+    end
+  elseif status = "unknown" then
+    why := "the arithmetic grew too large, and the solver gave up"
+  end
+  result := create Answer.make(status, shown(m, p), why)
+  result.set_work(sat.decisions.to_string + " decisions, " + sat.conflicts.to_string + " conflicts, "
+                  + theory.checks.to_string + " theory checks")
+end

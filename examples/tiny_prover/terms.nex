@@ -1,0 +1,391 @@
+-- terms.nex: formulas as data. Terms, their sorts, how to print them,
+-- and what they are worth under an assignment of values.
+
+intern math/Big_Integer
+
+-- A term is a constant, a variable, a built-in operation applied to
+-- terms, or a function nothing is known of applied to terms.
+union Term
+  Int_Lit(value: Integer)
+  Bool_Lit(value: Boolean)
+  Var(name: String, sort: String)
+  Op(name: String, args: Array[Term])
+  App(fun: String, args: Array[Term], sort: String)
+end
+
+function int_lit(n: Integer): Term
+do
+  result := create Int_Lit.make(n)
+end
+
+function bool_lit(b: Boolean): Term
+do
+  result := create Bool_Lit.make(b)
+end
+
+function int_var(name: String): Term
+do
+  result := create Var.make(name, "Int")
+end
+
+function bool_var(name: String): Term
+do
+  result := create Var.make(name, "Bool")
+end
+
+function op1(name: String, a: Term): Term
+do
+  let args: Array[Term] := [a]
+  result := create Op.make(name, args)
+end
+
+function op2(name: String, a, b: Term): Term
+do
+  let args: Array[Term] := [a, b]
+  result := create Op.make(name, args)
+end
+
+function ite(c, a, b: Term): Term
+do
+  let args: Array[Term] := [c, a, b]
+  result := create Op.make("ite", args)
+end
+
+-- Is `t` the constant `b`?
+function is_lit(t: Term, b: Boolean): Boolean
+do
+  match t of
+    Bool_Lit(value) then result := value = b
+    _ then result := false
+  end
+end
+
+-- `a and b`, with `true` and `false` simplified away.
+function conj(a, b: Term): Term
+do
+  if is_lit(a, true) then
+    result := b
+  elseif is_lit(b, true) then
+    result := a
+  elseif is_lit(a, false) or is_lit(b, false) then
+    result := bool_lit(false)
+  else
+    result := op2("and", a, b)
+  end
+end
+
+-- `a or b`, simplified the same way.
+function disj(a, b: Term): Term
+do
+  if is_lit(a, false) then
+    result := b
+  elseif is_lit(b, false) then
+    result := a
+  elseif is_lit(a, true) or is_lit(b, true) then
+    result := bool_lit(true)
+  else
+    result := op2("or", a, b)
+  end
+end
+
+-- `not a`; `not not a` is `a`.
+function negate(a: Term): Term
+do
+  match a of
+    Bool_Lit(value) then result := bool_lit(not value)
+    Op(name, args) if name = "not" then result := args.get(0)
+    _ then result := op1("not", a)
+  end
+end
+
+-- `a implies b`, simplified.
+function imply(a, b: Term): Term
+do
+  if is_lit(a, true) then
+    result := b
+  elseif is_lit(a, false) or is_lit(b, true) then
+    result := bool_lit(true)
+  else
+    result := op2("implies", a, b)
+  end
+end
+
+-- Every term of `ts` holds.
+function conj_all(ts: Array[Term]): Term
+do
+  result := bool_lit(true)
+  across ts as t do
+    result := conj(result, t)
+  end
+end
+
+function is_arith_op(name: String): Boolean
+do
+  result := ["+", "-", "*", "/", "%", "neg"].contains(name)
+end
+
+-- "Int" or "Bool".
+function sort_of(t: Term): String
+do
+  match t of
+    Int_Lit then result := "Int"
+    Bool_Lit then result := "Bool"
+    Var(sort) then result := sort
+    App(sort) then result := sort
+    Op(name, args) then
+      if name = "ite" then
+        result := sort_of(args.get(1))
+      elseif is_arith_op(name) then
+        result := "Int"
+      else
+        result := "Bool"
+      end
+  end
+end
+
+-- How tightly an operator binds, as in Nex: `implies` loosest, then
+-- `or`, `and`, `=` and `/=`, `<` and the like, `+` and `-`, then `*`,
+-- `/` and `%`, and tightest the prefix `-` and `not`.
+function precedence(name: String): Integer
+do
+  if name = "implies" then
+    result := 1
+  elseif name = "or" then
+    result := 2
+  elseif name = "and" then
+    result := 3
+  elseif name = "=" or name = "/=" then
+    result := 4
+  elseif ["<", "<=", ">", ">="].contains(name) then
+    result := 5
+  elseif name = "+" or name = "-" then
+    result := 6
+  elseif name = "*" or name = "/" or name = "%" then
+    result := 7
+  else
+    result := 8
+  end
+end
+
+-- A term as Nex would write it.
+function term_text(t: Term): String
+do
+  result := text_within(t, 0)
+end
+
+-- The text of `t`, in brackets if it binds less tightly than `outer`.
+function text_within(t: Term, outer: Integer): String
+do
+  match t of
+    Int_Lit(value) then result := value.to_string
+    Bool_Lit(value) then result := value.to_string
+    Var(name) then result := name
+    App(fun, args) then result := fun + "(" + list_text(args) + ")"
+    Op(name, args) then
+      do
+        let p := precedence(name)
+        if name = "ite" then
+          result := "when " + term_text(args.get(0)) + " then " + term_text(args.get(1))
+                    + " else " + term_text(args.get(2)) + " end"
+        elseif name = "neg" then
+          result := "-" + text_within(args.get(0), p)
+        elseif name = "not" then
+          result := "not " + text_within(args.get(0), p)
+        else
+          -- `implies` groups to the right, `and` and `or` either way, the
+          -- rest to the left.
+          let lp := p
+          let rp := p + 1
+          if name = "implies" then
+            lp := p + 1
+            rp := p
+          elseif name = "and" or name = "or" then
+            rp := p
+          end
+          result := text_within(args.get(0), lp) + " " + name + " " + text_within(args.get(1), rp)
+        end
+        if p < outer and name /= "ite" then
+          result := "(" + result + ")"
+        end
+      end
+  end
+end
+
+-- Terms separated by commas.
+function list_text(ts: Array[Term]): String
+do
+  result := ""
+  across ts as t do
+    if result /= "" then
+      result := result + ", "
+    end
+    result := result + term_text(t)
+  end
+end
+
+function big(n: Integer): Big_Integer
+do
+  result := create Big_Integer.from_integer(n)
+end
+
+-- A value for each variable. Integers here are the integers of
+-- mathematics, of any size: a formula's limits are written into it.
+class Model
+create
+  make
+  do
+    ints := {}
+    bools := {}
+  end
+feature
+  ints: Map[String, Big_Integer]
+  bools: Map[String, Boolean]
+
+  set_int(name: String, v: Big_Integer)
+  do
+    ints.put(name, v)
+  end
+
+  set_bool(name: String, v: Boolean)
+  do
+    bools.put(name, v)
+  end
+
+  -- A variable nobody gave a value is 0, or false.
+  int_of(name: String): Big_Integer
+  do
+    result := ints.try_get(name, Big_Integer.ZERO)
+  end
+
+  bool_of(name: String): Boolean
+  do
+    result := bools.try_get(name, false)
+  end
+
+  -- "x = 3, y = true", by name.
+  text: String
+  do
+    let parts: Array[String] := []
+    across ints.keys.sort as k do
+      parts.add(k + " = " + ints.get(k).to_string)
+    end
+    across bools.keys.sort as k do
+      parts.add(k + " = " + bools.get(k).to_string)
+    end
+    result := ""
+    across parts as p do
+      if result /= "" then
+        result := result + ", "
+      end
+      result := result + p
+    end
+  end
+end
+
+-- A function nothing is known of is given a value for each list of
+-- arguments, as a table: "f(3, true)" is f's value for 3 and true.
+function application_key(fun: String, args: Array[Term], m: Model): String
+do
+  result := fun + "("
+  across args as a do
+    if not result.ends_with("(") then
+      result := result + ", "
+    end
+    if sort_of(a) = "Bool" then
+      result := result + eval_bool(a, m).to_string
+    else
+      result := result + eval_int(a, m).to_string
+    end
+  end
+  result := result + ")"
+end
+
+-- The value of an integer term. Division rounds toward zero and `%`
+-- takes the sign of what is divided, as in Nex. Dividing by 0 gives 0:
+-- a formula must say something for every value, and a program never
+-- gets there, since `d /= 0` is checked first.
+function eval_int(t: Term, m: Model): Big_Integer
+do
+  match t of
+    Int_Lit(value) then result := big(value)
+    Var(name) then result := m.int_of(name)
+    App(fun, args) then result := m.int_of(application_key(fun, args, m))
+    Op(name, args) then
+      do
+        if name = "ite" then
+          if eval_bool(args.get(0), m) then
+            result := eval_int(args.get(1), m)
+          else
+            result := eval_int(args.get(2), m)
+          end
+        elseif name = "neg" then
+          result := Big_Integer.ZERO - eval_int(args.get(0), m)
+        else
+          let a := eval_int(args.get(0), m)
+          let b := eval_int(args.get(1), m)
+          if name = "+" then
+            result := a + b
+          elseif name = "-" then
+            result := a - b
+          elseif name = "*" then
+            result := a * b
+          elseif b.is_zero then
+            result := Big_Integer.ZERO
+          elseif name = "/" then
+            result := a / b
+          else
+            result := a % b
+          end
+        end
+      end
+    _ then raise "not an integer term: " + term_text(t)
+  end
+end
+
+-- Whether a Boolean term holds.
+function eval_bool(t: Term, m: Model): Boolean
+do
+  match t of
+    Bool_Lit(value) then result := value
+    Var(name) then result := m.bool_of(name)
+    App(fun, args) then result := m.bool_of(application_key(fun, args, m))
+    Op(name, args) then
+      do
+        if name = "not" then
+          result := not eval_bool(args.get(0), m)
+        elseif name = "and" then
+          result := eval_bool(args.get(0), m) and eval_bool(args.get(1), m)
+        elseif name = "or" then
+          result := eval_bool(args.get(0), m) or eval_bool(args.get(1), m)
+        elseif name = "implies" then
+          result := eval_bool(args.get(0), m) implies eval_bool(args.get(1), m)
+        elseif name = "ite" then
+          if eval_bool(args.get(0), m) then
+            result := eval_bool(args.get(1), m)
+          else
+            result := eval_bool(args.get(2), m)
+          end
+        elseif sort_of(args.get(0)) = "Bool" then
+          -- `=` and `/=` of two Booleans
+          result := (eval_bool(args.get(0), m) = eval_bool(args.get(1), m)) = (name = "=")
+        else
+          let a := eval_int(args.get(0), m)
+          let b := eval_int(args.get(1), m)
+          if name = "=" then
+            result := a = b
+          elseif name = "/=" then
+            result := a /= b
+          elseif name = "<" then
+            result := a < b
+          elseif name = "<=" then
+            result := a <= b
+          elseif name = ">" then
+            result := a > b
+          else
+            result := a >= b
+          end
+        end
+      end
+    _ then raise "not a Boolean term: " + term_text(t)
+  end
+end

@@ -1,0 +1,267 @@
+% ===========================================================================
+\chapter{Satisfiable modulo what?}\label{ch:theories}
+
+We have a good SAT solver. But the questions of Part~II are not about
+Boolean variables. They are about numbers: \code{0 <= low}, \code{low +
+high <= 9223372036854775807}. What happens if we hand one to the SAT
+solver anyway?
+
+Chapter~\ref{ch:clauses} showed what: each atom, such as \code{x < y},
+becomes a Boolean variable, and the SAT solver chooses true or false for
+it. Take \code{x < y and y < x}. To the SAT solver, it is \code{p and q},
+which is satisfiable: make both true. The SAT solver does not know that no
+numbers make both atoms true at once. It knows the logic, but not what
+\code{<} means.
+
+What is missing is a \emph{theory}: something that knows what the symbols
+in the atoms mean. A theory of arithmetic knows that \code{x < y} and
+\code{y < x} cannot both hold. A theory of equality knows that \code{a = b}
+and \code{b = c} make \code{a = c}. A formula that is satisfiable once the
+meaning of its symbols is taken into account is \emph{satisfiable modulo
+the theory}, and a solver for such formulas is an \emph{SMT solver}: a
+solver for \emph{satisfiability modulo theories}. Z3 is one.
+
+\section{Splitting the work}
+
+There is a neat way to split the work. Both halves are hard, but each is
+hard in a different way:
+
+\begin{itemize}[itemsep=0.2em]
+  \item The \emph{SAT solver} does the logic: the \code{and}s, the
+    \code{or}s, the case analysis of which atoms to make true.
+  \item The \emph{theory solver} answers one narrow question: can
+    \emph{these} literals, all true at once, hold together? Given
+    \code{x < y}, \code{not (y < 5)} and \code{x = 7}, is there an
+    \code{x} and a \code{y} that make all three true? No \code{or}, no
+    case analysis; just a list of facts to check.
+\end{itemize}
+
+The SAT solver makes its choices. The theory solver checks them. When the
+theory finds that the literals cannot all hold, it tells the SAT solver
+why, as a clause. The clause says that the literals that clash cannot all
+be true, so at least one is false: if \code{x < y} and \code{y < x}
+clash, the clause is \code{not (x < y) or not (y < x)}. The SAT solver
+treats it exactly like the clauses it learns from its own conflicts:
+conflict analysis, a jump back, and a lesson that holds for the rest of
+the search. This is called DPLL(T), DPLL with a theory $T$, and it is the
+architecture of most SMT solvers.
+
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm, every node/.style={font=\small},
+    box/.style={draw=accent, fill=titlebg, rounded corners=2pt, align=center, minimum height=1.2cm, minimum width=3.4cm}]
+  \node[box] (s) at (0,0) {SAT solver\\(CDCL)};
+  \node[box] (t) at (7,0) {theory solver};
+  \draw[accent, line width=1pt, ->] (s.north east) to[bend left=18] node[above, font=\footnotesize, align=center] {the literals made true:\\can they hold together?} (t.north west);
+  \draw[accent, line width=1pt, ->] (t.south west) to[bend left=18] node[below, font=\footnotesize, align=center] {yes, or no, and a clause\\saying which ones clash} (s.south east);
+\end{tikzpicture}
+\end{center}
+
+When should the SAT solver ask? It could wait until every variable has a
+value, but a clash found early saves all the guessing after it. So our
+solver asks each time propagation has finished, before it guesses; that
+is the call to \code{theory.conflict} in Chapter~\ref{ch:cdcl}. The
+argument \code{complete} says whether every variable has a value. Some
+theories can check quickly but roughly while the guessing goes on, and
+thoroughly once at the end; ours of arithmetic will do that.
+
+There is one wrinkle, already in the code of Chapter~\ref{ch:cdcl}. A
+conflict the solver finds itself always involves the latest guess, since
+before it there was none. A theory's clash may be among literals made
+true long ago. So before analysing such a conflict, the solver jumps back
+to the latest level the clause involves, and analyses it there.
+
+\section{Explaining a clash}
+
+The shorter the clause a theory returns, the better. Say the trail has
+100 arithmetic literals, and only \code{x < y} and \code{y < x} clash.
+The clause \emph{not all 100 of these} rules out one combination of the
+100. The clause \code{not (x < y) or not (y < x)} rules out every
+combination that has those two, which is far more of the search.
+
+Finding a short reason is called \emph{explaining} the conflict, and a
+real theory solver builds its explanation as it works, as our CDCL
+solver kept reasons for its propagations. Here we take a simpler route,
+which works for any theory that can answer ``can these hold together?''.
+Take the literals that clash, and leave them out one at a time. If the rest
+still clash without a literal, it is not needed: drop it for good.
+Otherwise keep it. What is left clashes, and every literal of it is needed.
+It costs a check for each literal, but it is simple, and it is a real
+technique (called deletion-based minimisation).
+
+\begin{newfile}{theory.nex}
+-- theory.nex: what a theory solver does for the SAT solver. It reads the
+-- literals the SAT solver has made true, and says whether they can all
+-- hold together; when they cannot, it says why, as a clause.
+
+intern Cnf
+intern Cdcl
+
+-- A theory that only has to say whether some literals can hold
+-- together. It finds the reason for a conflict itself, by leaving the
+-- literals out one at a time and keeping out each one the conflict does
+-- not need.
+deferred class Explaining_Theory
+inherit Theory
+create
+  with_cnf(c: Cnf)
+  do
+    cnf := c
+  end
+feature
+  -- What each variable of the SAT problem stands for.
+  cnf: Cnf
+  -- How many times `consistent` was asked.
+  checks: Integer
+
+  -- Is variable `v` an atom this theory knows about?
+  owns(v: Integer): Boolean deferred
+
+  -- Can the literals `lits`, all of atoms this theory owns, hold
+  -- together? `complete` says the SAT solver has given every variable a
+  -- value.
+  consistent(lits: Array[Integer], complete: Boolean): Boolean deferred
+
+  conflict(trail: Array[Integer], complete: Boolean): Array[Integer]
+  do
+    let mine: Array[Integer] := []
+    across trail as l do
+      if owns(l.abs) then
+        mine.add(l)
+      end
+    end
+    checks := checks + 1
+    if consistent(mine, complete) or gave_up then
+      result := []
+    else
+      -- leave each literal out in turn, and keep it out if the rest
+      -- still cannot hold together
+      let core := mine
+      let i := 0
+      from until i = core.length do
+        let without := core.take(i).concat(core.drop(i + 1))
+        checks := checks + 1
+        if not consistent(without, complete) and not gave_up then
+          core := without
+        else
+          set_gave_up(false)
+          i := i + 1
+        end
+      end
+      -- they cannot all be true: at least one is false
+      result := core.map(fn (l: Integer): Integer do result := -l end)
+    end
+  end
+end
+\end{newfile}
+
+\section{A small theory}
+
+Here is a theory small enough to see whole. Its atoms say that a variable
+has a value, \code{x = 3}, and all it knows is that a variable has only one
+value: \code{x = 3} and \code{x = 4} cannot both be true.
+
+\begin{append}{theory.nex}
+-- A theory small enough to see whole: atoms `x = 3`, saying a variable
+-- has a value. A variable has only one value.
+class One_Value_Theory
+inherit Explaining_Theory
+create
+  make(c: Cnf)
+  do
+    Explaining_Theory.with_cnf(c)
+  end
+feature
+  -- The variable and the value an atom `x = 3` (or `3 = x`) names, as
+  -- ["x", "3"]; [] for any other atom.
+  parts(v: Integer): Array[String]
+  do
+    result := []
+    match cnf.atoms.get(v) of
+      Op(name, args) if name = "=" then
+        match args.get(0) of
+          Var(name as x) then
+            match args.get(1) of
+              Int_Lit(value) then result := [x, value.to_string]
+              _ then result := []
+            end
+          Int_Lit(value) then
+            match args.get(1) of
+              Var(name as x) then result := [x, value.to_string]
+              _ then result := []
+            end
+          _ then result := []
+        end
+      _ then result := []
+    end
+  end
+
+  owns(v: Integer): Boolean
+  do
+    result := not parts(v).is_empty
+  end
+
+  consistent(lits: Array[Integer], complete: Boolean): Boolean
+  do
+    result := true
+    let value_of: Map[String, String] := {}
+    across lits as l do
+      if l > 0 then
+        let p := parts(l)
+        if value_of.contains_key(p.get(0)) and value_of.get(p.get(0)) /= p.get(1) then
+          result := false
+        end
+        value_of.put(p.get(0), p.get(1))
+      end
+    end
+  end
+end
+\end{append}
+
+\section{Try it}
+
+Here is a formula about \code{x} and \code{y}. Solve it with the SAT
+solver alone, then with the theory:
+
+\begin{tryit}{try_theory.nex}
+intern Theory
+
+let x1 := op2("=", int_var("x"), int_lit(1))
+let x2 := op2("=", int_var("x"), int_lit(2))
+let y3 := op2("=", int_var("y"), int_lit(3))
+let y4 := op2("=", int_var("y"), int_lit(4))
+let f := conj_all([disj(x1, x2), imply(x2, y3), y4, negate(x1)])
+console.print_line(term_text(f))
+
+let cnf := create Cnf.make
+cnf.add_formula(f)
+
+let alone := create Cdcl.make(cnf.clauses, cnf.count)
+console.print_line("SAT solver alone: " + alone.solve)
+across alone.trail as l do
+  if cnf.is_atom(l.abs) then
+    console.print_line("  " + cnf.clause_text([l]))
+  end
+end
+
+let with_theory := create Cdcl.make(cnf.clauses, cnf.count)
+let theory := create One_Value_Theory.make(cnf)
+with_theory.set_theory(theory)
+console.print_line("with the theory: " + with_theory.solve)
+across with_theory.clauses.drop(cnf.clauses.length) as c do
+  console.print_line("  learned " + cnf.clause_text(c))
+end
+\end{tryit}
+\tryoutput{try_theory}
+
+Alone, the SAT solver says the formula is satisfiable, and its model makes
+\code{y = 4} and \code{y = 3} both true. It has satisfied the logic, but
+that is no model, since \code{y} has only one value. With the theory, the
+first time the solver asks, the theory finds the clash, and explains it:
+of all the literals on the trail, only \code{y = 4} and \code{y = 3}
+matter. The SAT solver learns the clause, works back from it, and finds
+the formula unsatisfiable. Indeed it is: \code{x} is not 1, so it is 2,
+so \code{y} is 3; but \code{y} is 4.
+
+Our theory here is a toy. The next two chapters build the two theories a
+program's obligations need: equality with functions, for calls, and
+arithmetic.

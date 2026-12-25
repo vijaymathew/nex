@@ -1,0 +1,22 @@
+-- add, with an invariant that says too little.
+function add(a, b: Integer): Integer
+require
+  counts_up: b >= 0
+  fits: a <= Integer.MAX - b
+do
+  result := a
+  from
+    let i := 0
+  invariant
+    counted: 0 <= i and i <= b
+  variant
+    b - i
+  until
+    i = b
+  do
+    result := result + 1
+    i := i + 1
+  end
+ensure
+  sum: result = a + b
+end

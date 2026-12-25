@@ -1,0 +1,187 @@
+-- tiny_prove.nex: prove the routines of a Nex file, or find inputs that
+-- break them.
+--
+--   nex tiny_prove.nex FILE [--all] [--show] [--work]
+--
+-- --all lists the proved obligations too; --show prints the question
+-- each obligation becomes; --work says how hard the solver worked.
+
+intern Symbolic
+intern Smt
+intern io/Path
+
+-- The full path of a file the user named. The `nex` launcher runs
+-- programs from its own installation folder, so a relative name is
+-- resolved against the folder the program was started from.
+function user_path(raw: String): String
+do
+  if raw.starts_with("/") then
+    result := raw
+  else
+    result := program.working_directory + "/" + raw
+  end
+end
+
+-- A call of `r` with the values `m` gives its parameters: `middle(3, 5)`.
+function call_text(r: Routine, m: Model): String
+do
+  result := r.name + "("
+  across r.params as p do
+    if not result.ends_with("(") then
+      result := result + ", "
+    end
+    if p.sort = "Bool" then
+      result := result + m.bool_of(p.name).to_string
+    else
+      result := result + m.int_of(p.name).to_string
+    end
+  end
+  result := result + ")"
+end
+
+-- The values `m` gives the parameters of `r`: `low = 3, high = 5`.
+function values_text(r: Routine, m: Model): String
+do
+  result := ""
+  across r.params as p do
+    if result /= "" then
+      result := result + ", "
+    end
+    if p.sort = "Bool" then
+      result := result + p.name + " = " + m.bool_of(p.name).to_string
+    else
+      result := result + p.name + " = " + m.int_of(p.name).to_string
+    end
+  end
+end
+
+-- An obligation, and what the solver said of it.
+class Verdict
+create
+  make(o: Obligation, a: Answer)
+  do
+    obligation := o
+    answer := a
+  end
+feature
+  obligation: Obligation
+  answer: Answer
+
+  -- "proved", "failed" or "unknown"
+  status: String
+  do
+    if answer.status = "unsat" then
+      result := "proved"
+    elseif answer.status = "sat" and obligation.doubt = "" then
+      result := "failed"
+    else
+      result := "unknown"
+    end
+  end
+
+  -- Why it is not proved, or how it was.
+  reason: String
+  do
+    let r := obligation.routine
+    if answer.status = "unsat" then
+      result := "proved"
+    elseif answer.status = "unknown" then
+      result := answer.why
+    elseif obligation.doubt = "" then
+      result := call_text(r, answer.model) + " breaks it"
+    else
+      result := "the solver finds it fails when " + values_text(r, answer.model)
+                + ", but no run may get there: " + obligation.doubt
+    end
+  end
+end
+
+-- "1 routine", "3 obligations".
+function counted(n: Integer, what: String): String
+do
+  result := n.to_string + " " + what
+  if n /= 1 then
+    result := result + "s"
+  end
+end
+
+-- `text`, padded with spaces to `width`.
+function padded(text: String, width: Integer): String
+do
+  result := text.pad_end(" ", width)
+end
+
+function main()
+do
+  let args := program.arguments
+  let files := args.filter(fn (a: String): Boolean do result := not a.starts_with("--") end)
+  if files.length /= 1 then
+    console.print_line("usage: nex tiny_prove.nex FILE [--all] [--show] [--work]")
+    exit(2)
+  end
+  let all := args.contains("--all")
+  let show := args.contains("--show")
+  let work := args.contains("--work")
+  let name := files.get(0)
+  let routines := parse_program(create Path.make(user_path(name)).read_text)
+  let ex := create Executor.make(routines)
+  let verdicts: Array[Verdict] := []
+  let notes: Map[String, Array[String]] := {}
+  across routines as r do
+    ex.run(r)
+    across ex.obligations as o do
+      verdicts.add(create Verdict.make(o, solve(o.question)))
+    end
+    notes.put(r.name, ex.notes)
+  end
+  console.print_line(name + ": " + counted(routines.length, "routine") + ", "
+                     + counted(verdicts.length, "obligation"))
+  across ["proved", "failed", "unknown"] as status do
+    let n := 0
+    across verdicts as v do
+      if v.status = status then
+        n := n + 1
+      end
+    end
+    if n > 0 or status = "proved" then
+      console.print_line("  " + padded(status, 8) + " " + n.to_string)
+    end
+  end
+  let verbose := all or show or work
+  across routines as r do
+    let mine: Array[Verdict] := []
+    across verdicts as v do
+      if v.obligation.routine == r and (verbose or v.status /= "proved") then
+        mine.add(v)
+      end
+    end
+    if not mine.is_empty or not notes.get(r.name).is_empty then
+      console.print_line("")
+      console.print_line("  " + r.name + ", line " + r.line.to_string)
+      across mine as v do
+        let mark := ""
+        if v.status = "failed" then
+          mark := "FAILED  "
+        end
+        console.print_line("    " + padded("line " + v.obligation.line.to_string, 9) + " " + mark + v.obligation.what)
+        console.print_line("              " + v.reason)
+        if show then
+          console.print_line("              asks: can this hold? " + term_text(v.obligation.question))
+        end
+        if work then
+          console.print_line("              work: " + v.answer.work)
+        end
+      end
+      across notes.get(r.name) as n do
+        console.print_line("    " + n)
+      end
+    end
+  end
+  across verdicts as v do
+    if v.status = "failed" then
+      exit(1)
+    end
+  end
+end
+
+main()

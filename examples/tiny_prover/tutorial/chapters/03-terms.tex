@@ -1,0 +1,585 @@
+% ===========================================================================
+\chapter{Formulas as data}\label{ch:terms}
+
+A solver works on formulas, so the first thing we need is a way to hold
+one in a program. A formula looks like a line of code,
+\code{low <= high and high < 100}, and the way to hold it is the way a
+compiler holds a line of code: as a tree. Each operation is a node, and
+its operands are its children.
+
+\begin{center}
+\begin{tikzpicture}[level distance=1.0cm,
+    every node/.style={font=\small\ttfamily, draw=codeframe, fill=white, rounded corners=2pt},
+    level 1/.style={sibling distance=3.6cm}, level 2/.style={sibling distance=1.6cm}]
+  \node[draw=accent, fill=titlebg] {and}
+    child {node[draw=accent, fill=titlebg] {<=} child {node {low}} child {node {high}}}
+    child {node[draw=accent, fill=titlebg] {<} child {node {high}} child {node {100}}};
+\end{tikzpicture}
+\end{center}
+
+We will call any such tree a \emph{term}. A term that is true or false,
+such as the whole tree above, is a formula; a term that is a number, such
+as \code{low + 1}, is an integer term. Terms are all our solver will ever
+see: the routine we prove becomes terms in Part~II, and Parts~III and~IV
+decide them.
+
+\section{Terms}
+
+A term is one of five things: an integer constant, a Boolean constant, a
+variable, a built-in operation such as \code{+} or \code{and} applied to
+terms, or the application of a function \emph{nothing is known of}. That
+last kind will stand for calls: in Chapter~\ref{ch:loops} we will judge a
+call \code{larger(a, b)} only by its contract, and know nothing else of
+what it returns, except that the same arguments give the same result.
+
+\begin{newfile}{terms.nex}
+-- terms.nex: formulas as data. Terms, their sorts, how to print them,
+-- and what they are worth under an assignment of values.
+
+intern math/Big_Integer
+
+-- A term is a constant, a variable, a built-in operation applied to
+-- terms, or a function nothing is known of applied to terms.
+union Term
+  Int_Lit(value: Integer)
+  Bool_Lit(value: Boolean)
+  Var(name: String, sort: String)
+  Op(name: String, args: Array[Term])
+  App(fun: String, args: Array[Term], sort: String)
+end
+\end{newfile}
+
+Nex's \code{union} makes \code{Term} a closed family of classes, one per
+kind, and \code{match} takes a term apart again; we will use it on almost
+every page. A variable and an application carry a \emph{sort}, the kind of
+value they stand for: \code{"Int"} or \code{"Bool"}. Operations carry only
+their name, such as \code{"+"}, \code{"<="}, \code{"and"} or
+\code{"ite"}; the sort of an operation follows from the name.
+
+\begin{aside}
+\textbf{Integers without limits.} An \code{"Int"} term is an integer of
+mathematics, as large or as small as it likes. A Nex \code{Integer} has 64
+bits, but our formulas do not: \code{low + high} in a formula is the true
+sum, however large. When the program's limit matters, we will say so in
+the formula, by asking that a value lie between \code{Integer.MIN} and
+\code{Integer.MAX}. That is how \code{nex verify} and Z3 see it too, and it
+is what lets a solver find the overflow in \code{middle}: the formula can
+talk about a sum that does not fit.
+\end{aside}
+
+Making a term with \code{create} each time is wordy, so a few small
+functions do it. \code{ite} is short for \emph{if-then-else}: \code{ite(c,
+a, b)} is \code{a} when \code{c} holds and \code{b} otherwise, as Nex's
+\code{when c then a else b end} is.
+
+\begin{append}{terms.nex}
+function int_lit(n: Integer): Term
+do
+  result := create Int_Lit.make(n)
+end
+
+function bool_lit(b: Boolean): Term
+do
+  result := create Bool_Lit.make(b)
+end
+
+function int_var(name: String): Term
+do
+  result := create Var.make(name, "Int")
+end
+
+function bool_var(name: String): Term
+do
+  result := create Var.make(name, "Bool")
+end
+
+function op1(name: String, a: Term): Term
+do
+  let args: Array[Term] := [a]
+  result := create Op.make(name, args)
+end
+
+function op2(name: String, a, b: Term): Term
+do
+  let args: Array[Term] := [a, b]
+  result := create Op.make(name, args)
+end
+
+function ite(c, a, b: Term): Term
+do
+  let args: Array[Term] := [c, a, b]
+  result := create Op.make("ite", args)
+end
+\end{append}
+
+The array in \code{op1}, \code{op2} and \code{ite} is given its type,
+\code{Array[Term]}, before it is filled: Nex would otherwise see an array
+of, say, a \code{Var} and an \code{Int_Lit}, and complain that those are
+not the same type.
+
+\section{Building formulas tidily}
+
+We will build formulas by joining smaller ones. A symbolic run, in
+Chapter~\ref{ch:symbols}, starts by knowing nothing, which is the formula
+\code{true}, and adds a fact at a time. If we joined naively we would get
+\code{true and true and x > 0}, which is right but noisy. So these
+functions simplify as they join: \code{true and a} is just \code{a},
+\code{false or a} is \code{a}, \code{not not a} is \code{a}.
+
+\begin{append}{terms.nex}
+-- Is `t` the constant `b`?
+function is_lit(t: Term, b: Boolean): Boolean
+do
+  match t of
+    Bool_Lit(value) then result := value = b
+    _ then result := false
+  end
+end
+
+-- `a and b`, with `true` and `false` simplified away.
+function conj(a, b: Term): Term
+do
+  if is_lit(a, true) then
+    result := b
+  elseif is_lit(b, true) then
+    result := a
+  elseif is_lit(a, false) or is_lit(b, false) then
+    result := bool_lit(false)
+  else
+    result := op2("and", a, b)
+  end
+end
+
+-- `a or b`, simplified the same way.
+function disj(a, b: Term): Term
+do
+  if is_lit(a, false) then
+    result := b
+  elseif is_lit(b, false) then
+    result := a
+  elseif is_lit(a, true) or is_lit(b, true) then
+    result := bool_lit(true)
+  else
+    result := op2("or", a, b)
+  end
+end
+
+-- `not a`; `not not a` is `a`.
+function negate(a: Term): Term
+do
+  match a of
+    Bool_Lit(value) then result := bool_lit(not value)
+    Op(name, args) if name = "not" then result := args.get(0)
+    _ then result := op1("not", a)
+  end
+end
+
+-- `a implies b`, simplified.
+function imply(a, b: Term): Term
+do
+  if is_lit(a, true) then
+    result := b
+  elseif is_lit(a, false) or is_lit(b, true) then
+    result := bool_lit(true)
+  else
+    result := op2("implies", a, b)
+  end
+end
+
+-- Every term of `ts` holds.
+function conj_all(ts: Array[Term]): Term
+do
+  result := bool_lit(true)
+  across ts as t do
+    result := conj(result, t)
+  end
+end
+\end{append}
+
+\code{implies} is a keyword of Nex, so the function that makes one is
+called \code{imply}. Each term has a sort, which we can work out:
+
+\begin{append}{terms.nex}
+function is_arith_op(name: String): Boolean
+do
+  result := ["+", "-", "*", "/", "%", "neg"].contains(name)
+end
+
+-- "Int" or "Bool".
+function sort_of(t: Term): String
+do
+  match t of
+    Int_Lit then result := "Int"
+    Bool_Lit then result := "Bool"
+    Var(sort) then result := sort
+    App(sort) then result := sort
+    Op(name, args) then
+      if name = "ite" then
+        result := sort_of(args.get(1))
+      elseif is_arith_op(name) then
+        result := "Int"
+      else
+        result := "Bool"
+      end
+  end
+end
+\end{append}
+
+\section{Printing a term}
+
+We will print a great many terms, and they should look like Nex, with no
+more brackets than Nex needs. The trick is \emph{precedence}: each
+operator binds with a strength, the same as in Nex's grammar. A term needs
+brackets only when it sits inside an operator that binds more tightly than
+it does: \code{a + b} inside \code{*} becomes \code{(a + b) * c}, but
+\code{a * b} inside \code{+} needs none.
+
+\begin{append}{terms.nex}
+-- How tightly an operator binds, as in Nex: `implies` loosest, then
+-- `or`, `and`, `=` and `/=`, `<` and the like, `+` and `-`, then `*`,
+-- `/` and `%`, and tightest the prefix `-` and `not`.
+function precedence(name: String): Integer
+do
+  if name = "implies" then
+    result := 1
+  elseif name = "or" then
+    result := 2
+  elseif name = "and" then
+    result := 3
+  elseif name = "=" or name = "/=" then
+    result := 4
+  elseif ["<", "<=", ">", ">="].contains(name) then
+    result := 5
+  elseif name = "+" or name = "-" then
+    result := 6
+  elseif name = "*" or name = "/" or name = "%" then
+    result := 7
+  else
+    result := 8
+  end
+end
+
+-- A term as Nex would write it.
+function term_text(t: Term): String
+do
+  result := text_within(t, 0)
+end
+
+-- The text of `t`, in brackets if it binds less tightly than `outer`.
+function text_within(t: Term, outer: Integer): String
+do
+  match t of
+    Int_Lit(value) then result := value.to_string
+    Bool_Lit(value) then result := value.to_string
+    Var(name) then result := name
+    App(fun, args) then result := fun + "(" + list_text(args) + ")"
+    Op(name, args) then
+      do
+        let p := precedence(name)
+        if name = "ite" then
+          result := "when " + term_text(args.get(0)) + " then " + term_text(args.get(1))
+                    + " else " + term_text(args.get(2)) + " end"
+        elseif name = "neg" then
+          result := "-" + text_within(args.get(0), p)
+        elseif name = "not" then
+          result := "not " + text_within(args.get(0), p)
+        else
+          -- `implies` groups to the right, `and` and `or` either way, the
+          -- rest to the left.
+          let lp := p
+          let rp := p + 1
+          if name = "implies" then
+            lp := p + 1
+            rp := p
+          elseif name = "and" or name = "or" then
+            rp := p
+          end
+          result := text_within(args.get(0), lp) + " " + name + " " + text_within(args.get(1), rp)
+        end
+        if p < outer and name /= "ite" then
+          result := "(" + result + ")"
+        end
+      end
+  end
+end
+
+-- Terms separated by commas.
+function list_text(ts: Array[Term]): String
+do
+  result := ""
+  across ts as t do
+    if result /= "" then
+      result := result + ", "
+    end
+    result := result + term_text(t)
+  end
+end
+\end{append}
+
+There are two subtleties. First, for an operator that groups to the left,
+such as \code{-}, the right operand needs brackets even at the same
+strength: \code{a - (b - c)} is not \code{a - b - c}. So the right side is
+printed as if inside something one step stronger, and for
+\code{implies}, which groups to the right, it is the left side. Second,
+in Nex \code{not} binds more tightly than a comparison, so
+\code{not (a < b)} needs its brackets: \code{not a < b} would mean
+\code{(not a) < b}.
+
+\section{Models}
+
+A formula is true or false once its variables have values. A set of
+values, one per variable, is called a \emph{model} when it makes the
+formula true, and we will use the word for any set of values. Since our
+integers have no limits, a model holds Nex's \code{Big_Integer}s, from the
+library that comes with Nex.
+
+\begin{append}{terms.nex}
+function big(n: Integer): Big_Integer
+do
+  result := create Big_Integer.from_integer(n)
+end
+
+-- A value for each variable. Integers here are the integers of
+-- mathematics, of any size: a formula's limits are written into it.
+class Model
+create
+  make
+  do
+    ints := {}
+    bools := {}
+  end
+feature
+  ints: Map[String, Big_Integer]
+  bools: Map[String, Boolean]
+
+  set_int(name: String, v: Big_Integer)
+  do
+    ints.put(name, v)
+  end
+
+  set_bool(name: String, v: Boolean)
+  do
+    bools.put(name, v)
+  end
+
+  -- A variable nobody gave a value is 0, or false.
+  int_of(name: String): Big_Integer
+  do
+    result := ints.try_get(name, Big_Integer.ZERO)
+  end
+
+  bool_of(name: String): Boolean
+  do
+    result := bools.try_get(name, false)
+  end
+
+  -- "x = 3, y = true", by name.
+  text: String
+  do
+    let parts: Array[String] := []
+    across ints.keys.sort as k do
+      parts.add(k + " = " + ints.get(k).to_string)
+    end
+    across bools.keys.sort as k do
+      parts.add(k + " = " + bools.get(k).to_string)
+    end
+    result := ""
+    across parts as p do
+      if result /= "" then
+        result := result + ", "
+      end
+      result := result + p
+    end
+  end
+end
+\end{append}
+
+A function nothing is known of gets its value from a table: the model
+says what \code{f} gives for each list of arguments the formula needs.
+We key the table by the text of the call with the arguments' values
+filled in, such as \code{"f(3, true)"}. A real solver keeps tables for
+functions in just this way.
+
+\begin{append}{terms.nex}
+-- A function nothing is known of is given a value for each list of
+-- arguments, as a table: "f(3, true)" is f's value for 3 and true.
+function application_key(fun: String, args: Array[Term], m: Model): String
+do
+  result := fun + "("
+  across args as a do
+    if not result.ends_with("(") then
+      result := result + ", "
+    end
+    if sort_of(a) = "Bool" then
+      result := result + eval_bool(a, m).to_string
+    else
+      result := result + eval_int(a, m).to_string
+    end
+  end
+  result := result + ")"
+end
+\end{append}
+
+\section{Evaluating}
+
+Now we can say what a term is worth in a model. For an integer term the
+answer is a number; for a formula it is true or false. Two details deserve
+care. Division follows Nex: \code{-7 / 2} is \code{-3}, rounding toward
+zero, and \texttt{-7 \% 2} is \code{-1}, taking the sign of what is divided.
+(\code{Big_Integer} happens to divide the same way.) And division by zero
+must give \emph{something}, because a formula is a mathematical object and
+must have a value for all values of its variables. We say it gives 0, as
+SMT-LIB, the language of solvers, leaves it to the solver to choose. This
+never decides anything about a program: before any division, the program's
+formulas will ask separately that the divisor is not 0.
+
+\begin{append}{terms.nex}
+-- The value of an integer term. Division rounds toward zero and `%`
+-- takes the sign of what is divided, as in Nex. Dividing by 0 gives 0:
+-- a formula must say something for every value, and a program never
+-- gets there, since `d /= 0` is checked first.
+function eval_int(t: Term, m: Model): Big_Integer
+do
+  match t of
+    Int_Lit(value) then result := big(value)
+    Var(name) then result := m.int_of(name)
+    App(fun, args) then result := m.int_of(application_key(fun, args, m))
+    Op(name, args) then
+      do
+        if name = "ite" then
+          if eval_bool(args.get(0), m) then
+            result := eval_int(args.get(1), m)
+          else
+            result := eval_int(args.get(2), m)
+          end
+        elseif name = "neg" then
+          result := Big_Integer.ZERO - eval_int(args.get(0), m)
+        else
+          let a := eval_int(args.get(0), m)
+          let b := eval_int(args.get(1), m)
+          if name = "+" then
+            result := a + b
+          elseif name = "-" then
+            result := a - b
+          elseif name = "*" then
+            result := a * b
+          elseif b.is_zero then
+            result := Big_Integer.ZERO
+          elseif name = "/" then
+            result := a / b
+          else
+            result := a % b
+          end
+        end
+      end
+    _ then raise "not an integer term: " + term_text(t)
+  end
+end
+
+-- Whether a Boolean term holds.
+function eval_bool(t: Term, m: Model): Boolean
+do
+  match t of
+    Bool_Lit(value) then result := value
+    Var(name) then result := m.bool_of(name)
+    App(fun, args) then result := m.bool_of(application_key(fun, args, m))
+    Op(name, args) then
+      do
+        if name = "not" then
+          result := not eval_bool(args.get(0), m)
+        elseif name = "and" then
+          result := eval_bool(args.get(0), m) and eval_bool(args.get(1), m)
+        elseif name = "or" then
+          result := eval_bool(args.get(0), m) or eval_bool(args.get(1), m)
+        elseif name = "implies" then
+          result := eval_bool(args.get(0), m) implies eval_bool(args.get(1), m)
+        elseif name = "ite" then
+          if eval_bool(args.get(0), m) then
+            result := eval_bool(args.get(1), m)
+          else
+            result := eval_bool(args.get(2), m)
+          end
+        elseif sort_of(args.get(0)) = "Bool" then
+          -- `=` and `/=` of two Booleans
+          result := (eval_bool(args.get(0), m) = eval_bool(args.get(1), m)) = (name = "=")
+        else
+          let a := eval_int(args.get(0), m)
+          let b := eval_int(args.get(1), m)
+          if name = "=" then
+            result := a = b
+          elseif name = "/=" then
+            result := a /= b
+          elseif name = "<" then
+            result := a < b
+          elseif name = "<=" then
+            result := a <= b
+          elseif name = ">" then
+            result := a > b
+          else
+            result := a >= b
+          end
+        end
+      end
+    _ then raise "not a Boolean term: " + term_text(t)
+  end
+end
+\end{append}
+
+\section{Try it}
+
+Let us build the condition that \code{low + high} fits in an
+\code{Integer}, print it, and evaluate it in two models:
+
+\begin{tryit}{try_terms.nex}
+intern Terms
+
+let low := int_var("low")
+let high := int_var("high")
+let sum := op2("+", low, high)
+let fits := conj(op2(">=", sum, int_lit(Integer.MIN)), op2("<=", sum, int_lit(Integer.MAX)))
+console.print_line(term_text(fits))
+console.print_line(term_text(op2("*", op2("+", low, int_lit(1)), op2("-", high, op2("-", low, high)))))
+
+let m := create Model.make
+m.set_int("low", big(Integer.MAX))
+m.set_int("high", big(1))
+console.print_line(m.text + ": " + eval_bool(fits, m).to_string)
+m.set_int("high", big(-5))
+console.print_line(m.text + ": " + eval_bool(fits, m).to_string)
+console.print_line("-7 / 2 = " + eval_int(op2("/", int_lit(-7), int_lit(2)), m).to_string)
+\end{tryit}
+\tryoutput{try_terms}
+
+The first model makes \code{low + high} one more than \code{Integer.MAX},
+so the condition is false; the second makes it fit. The expression on the
+second line shows the printer placing brackets only where they are
+needed.
+
+\section{The hard part}
+
+Evaluating a formula in a model is easy: we just did it. The hard part
+is the other direction. Given the formula
+\begin{center}
+\code{0 <= low and low <= high and not (low + high <= Integer.MAX)}
+\end{center}
+we want a model: values for \code{low} and \code{high} that make it true.
+Or, if there is none, we want to know that for sure, which no amount of
+trying values can tell us. Finding models, or showing there are none, is
+what a solver does.
+
+\begin{mathbox}[Satisfiable, unsatisfiable, valid]
+A formula is \emph{satisfiable} if some model makes it true, and
+\emph{unsatisfiable} if none does. It is \emph{valid} if every model makes
+it true.
+
+\smallskip
+A formula $P$ is valid exactly when $\textbf{not } P$ is unsatisfiable:
+``$P$ holds for every input'' and ``no input breaks $P$'' say the same
+thing. So to prove $P$, a solver looks for a model of
+$\textbf{not } P$. If it finds one, that model is a counterexample. If it
+shows there is none, $P$ is proved.
+\end{mathbox}
+
+Every proof in this tutorial works this way. Next, in Part~II, we turn a
+routine into formulas $P$, one for each thing that must hold. Then, in
+Parts~III and~IV, we build the search for models.

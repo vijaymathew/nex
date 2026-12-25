@@ -1,0 +1,192 @@
+-- cnf.nex: a formula as clauses, by the Tseitin transformation. A clause
+-- is an Array of literals: variable k is the literal k, its negation -k.
+
+intern Terms
+
+function is_constant(t: Term): Boolean
+do
+  match t of
+    Int_Lit then result := true
+    Bool_Lit then result := true
+    _ then result := false
+  end
+end
+
+class Cnf
+create
+  make
+  do
+    clauses := []
+    names := [""]
+    atoms := [bool_lit(true)]
+    known := {}
+  end
+feature
+  clauses: Array[Array[Integer]]
+  -- What each variable stands for, as text (names.get(k) for variable k),
+  -- and the atom it is, or `true` for a variable the transformation made.
+  names: Array[String]
+  atoms: Array[Term]
+  -- The variable for each atom or subformula seen, by its text.
+  known: Map[String, Integer]
+
+  -- How many variables there are.
+  count: Integer
+  do
+    result := names.length - 1
+  end
+
+  -- The variable standing for `key`, made if need be.
+  variable(key: String, atom: Term): Integer
+  do
+    if known.contains_key(key) then
+      result := known.get(key)
+    else
+      names.add(key)
+      atoms.add(atom)
+      result := names.length - 1
+      known.put(key, result)
+    end
+  end
+
+  add_clause(c: Array[Integer])
+  do
+    clauses.add(c)
+  end
+
+  -- Say that the formula `t` must hold.
+  add_formula(t: Term)
+  do
+    add_clause([literal(t)])
+  end
+
+  -- A literal that is true exactly when `t` is. An `and`, `or`,
+  -- `implies`, `ite` or `=` of Booleans gets a variable of its own, tied
+  -- to its parts by clauses; `not` is a negated literal; anything else
+  -- is an atom.
+  literal(t: Term): Integer
+  do
+    match t of
+      Bool_Lit(value) then
+        do
+          -- one variable for `true`, which a clause makes true
+          if not known.contains_key("true") then
+            add_clause([variable("true", bool_lit(true))])
+          end
+          result := known.get("true")
+          if not value then
+            result := -result
+          end
+        end
+      Op(name, args) then
+        if name = "not" then
+          result := -literal(args.get(0))
+        elseif ["and", "or", "implies", "ite"].contains(name)
+               or ((name = "=" or name = "/=") and sort_of(args.get(0)) = "Bool") then
+          result := gate(t, name, args)
+        else
+          result := atom_literal(t)
+        end
+      _ then result := atom_literal(t)
+    end
+  end
+
+  -- The variable for a subformula, with the clauses that say what it
+  -- is. Each is made once, however often it appears.
+  gate(t: Term, name: String, args: Array[Term]): Integer
+  do
+    let key := term_text(t)
+    if name = "/=" then
+      result := -literal(op2("=", args.get(0), args.get(1)))
+    elseif known.contains_key(key) then
+      result := known.get(key)
+    else
+      let a := literal(args.get(0))
+      let b := literal(args.get(1))
+      let x := variable(key, bool_lit(true))
+      if name = "and" then
+        -- x is true exactly when a and b are
+        add_clause([-x, a])
+        add_clause([-x, b])
+        add_clause([x, -a, -b])
+      elseif name = "or" then
+        add_clause([-x, a, b])
+        add_clause([x, -a])
+        add_clause([x, -b])
+      elseif name = "implies" then
+        -- a implies b is (not a) or b
+        add_clause([-x, -a, b])
+        add_clause([x, a])
+        add_clause([x, -b])
+      elseif name = "=" then
+        add_clause([-x, -a, b])
+        add_clause([-x, a, -b])
+        add_clause([x, a, b])
+        add_clause([x, -a, -b])
+      else
+        -- ite: a is the condition; c is what it is when a is false
+        let c := literal(args.get(2))
+        add_clause([-x, -a, b])
+        add_clause([-x, a, c])
+        add_clause([x, -a, -b])
+        add_clause([x, a, -c])
+      end
+      result := x
+    end
+  end
+
+  -- The literal for an atom, such as a Boolean variable or `x < y`. Two
+  -- atoms that say the same thing should get the same variable: here,
+  -- only `a = b` and `b = a` are seen to.
+  atom_literal(t: Term): Integer
+  do
+    match t of
+      Op(name, args) if (name = "=" or name = "/=") and sort_of(args.get(0)) /= "Bool" then
+        do
+          -- a constant on the right; otherwise in the order of their text
+          let left := args.get(0)
+          let right := args.get(1)
+          if is_constant(left) /= is_constant(right) then
+            if is_constant(left) then
+              left := args.get(1)
+              right := args.get(0)
+            end
+          elseif term_text(right) < term_text(left) then
+            left := args.get(1)
+            right := args.get(0)
+          end
+          let same := op2("=", left, right)
+          result := variable(term_text(same), same)
+          if name = "/=" then
+            result := -result
+          end
+        end
+      _ then result := variable(term_text(t), t)
+    end
+  end
+
+  -- Does variable `v` stand for an atom, rather than for a subformula?
+  is_atom(v: Integer): Boolean
+  do
+    result := not is_lit(atoms.get(v), true)
+  end
+
+  -- A clause as text: `low <= high or not b`.
+  clause_text(c: Array[Integer]): String
+  do
+    result := ""
+    across c as l do
+      if result /= "" then
+        result := result + " or "
+      end
+      let n := names.get(l.abs)
+      if n.contains(" ") then
+        n := "(" + n + ")"
+      end
+      if l < 0 then
+        n := "not " + n
+      end
+      result := result + n
+    end
+  end
+end
