@@ -1,0 +1,769 @@
+% ===========================================================================
+\chapter{Reading a routine}\label{ch:reading}
+
+To reason about a routine, our prover must first have it as data: its
+parameters, its contract and its statements. This chapter reads Nex text
+into that form. It is ordinary parsing, the same as in any compiler or
+interpreter, and if you have written a parser before you can skim it. The
+one thing to notice is that an expression in the program is read straight
+into a \code{Term}, the type of Chapter~\ref{ch:terms}. The conditions of a
+contract, \code{low <= result and result <= high}, are already formulas.
+
+We read only a part of Nex, enough for interesting routines:
+
+\begin{itemize}[itemsep=0.1em]
+  \item functions with \code{Integer} and \code{Boolean} parameters and
+    results, with \code{require}, \code{variant} and \code{ensure};
+  \item \code{let} and assignment, \code{if} with \code{elseif} and
+    \code{else}, \code{assert}, \code{raise}, and
+    \code{from ... invariant ... variant ... until ... do ... end} loops;
+  \item expressions with \texttt{+ - * / \%}, comparisons, \code{and},
+    \code{or}, \code{not}, \code{implies}, \code{when ... then ... else
+    ... end}, calls, \code{Integer.MIN} and \code{Integer.MAX}.
+\end{itemize}
+
+\section{Tokens}
+
+The first step cuts the text into \emph{tokens}: words, numbers, strings
+and symbols such as \code{:=}, each with the line it is on, so that our
+reports can say ``line 5''. Comments, from \code{--} to the end of a line,
+and spaces are dropped.
+
+\begin{newfile}{lexer.nex}
+-- lexer.nex: cutting the text of a Nex program into tokens.
+
+-- A word (a name or a keyword), a number, a string, a symbol such as
+-- `:=`, or the end of the text, with the line it is on.
+class Token
+create
+  make(k, t: String, n: Integer)
+  do
+    kind := k
+    text := t
+    line := n
+  end
+feature
+  -- "name", "number", "string", "symbol" or "end"
+  kind: String
+  text: String
+  line: Integer
+
+  is(k, t: String): Boolean
+  do
+    result := kind = k and text = t
+  end
+end
+\end{newfile}
+
+A keyword such as \code{if} is just a word to the lexer; the parser
+decides what words mean. Symbols are tried longest first, so that
+\code{:=} is read as one symbol and not as \code{:} followed by
+\code{=}.
+
+\begin{append}{lexer.nex}
+function is_digit(c: Char): Boolean
+do
+  result := "0123456789".contains(c.to_string)
+end
+
+function is_word_char(c: Char): Boolean
+do
+  result := (c >= #a and c <= #z) or (c >= #A and c <= #Z) or c = #_ or is_digit(c)
+end
+
+-- The symbols the subset uses, longest first, so that `:=` is not read
+-- as `:` and `=`.
+function symbols(): Array[String]
+do
+  result := [":=", "/=", "<=", ">=", "(", ")", ",", ":", ".", "=", "<", ">",
+             "+", "-", "*", "/", "%"]
+end
+\end{append}
+
+\begin{append}{lexer.nex}
+-- Every token of `text`, ending with one of kind "end".
+function tokens_of(text: String): Array[Token]
+do
+  result := []
+  let pos := 0
+  let line := 1
+  from until pos >= text.length do
+    let c := text.char_at(pos)
+    if c = #newline then
+      line := line + 1
+      pos := pos + 1
+    elseif c = #space or c = #tab or c = #return then
+      pos := pos + 1
+    elseif c = #- and pos + 1 < text.length and text.char_at(pos + 1) = #- then
+      -- a comment, to the end of the line
+      from until pos >= text.length or text.char_at(pos) = #newline do
+        pos := pos + 1
+      end
+    elseif is_digit(c) then
+      let start := pos
+      from until pos >= text.length or not (is_digit(text.char_at(pos)) or text.char_at(pos) = #_) do
+        pos := pos + 1
+      end
+      result.add(create Token.make("number", text.substring(start, pos).replace("_", ""), line))
+    elseif is_word_char(c) then
+      let start := pos
+      from until pos >= text.length or not is_word_char(text.char_at(pos)) do
+        pos := pos + 1
+      end
+      result.add(create Token.make("name", text.substring(start, pos), line))
+    elseif c = #" then
+      let start := pos + 1
+      pos := pos + 1
+      from until pos >= text.length or text.char_at(pos) = #" do
+        pos := pos + 1
+      end
+      if pos >= text.length then
+        raise "line " + line.to_string + ": a string is not closed"
+      end
+      result.add(create Token.make("string", text.substring(start, pos), line))
+      pos := pos + 1
+    else
+      let found := ""
+      across symbols() as s do
+        if found = "" and pos + s.length <= text.length and text.substring(pos, pos + s.length) = s then
+          found := s
+        end
+      end
+      if found = "" then
+        raise "line " + line.to_string + ": unexpected character '" + c.to_string + "'"
+      end
+      result.add(create Token.make("symbol", found, line))
+      pos := pos + found.length
+    end
+  end
+  result.add(create Token.make("end", "", line))
+end
+\end{append}
+
+\section{The shape of a routine}
+
+The parser builds three kinds of thing. A \emph{clause} is one labelled
+condition of a contract, such as \code{ordered: low <= high}; we keep its
+line, since obligations will point at it.
+
+\begin{newfile}{parser.nex}
+-- parser.nex: the routines of a Nex program, as data. Expressions become
+-- Terms; statements and routines get classes of their own.
+
+intern Terms
+intern Lexer
+
+-- One clause of a `require`, `ensure`, `invariant` or `assert`, such as
+-- `ordered: low <= high`. A clause without a label has label "".
+class Clause
+create
+  make(l: String, c: Term, n: Integer)
+  do
+    label := l
+    cond := c
+    line := n
+  end
+feature
+  label: String
+  cond: Term
+  line: Integer
+
+  text: String
+  do
+    if label = "" then
+      result := term_text(cond)
+    else
+      result := label + ": " + term_text(cond)
+    end
+  end
+end
+\end{newfile}
+
+A \emph{statement} is one of five kinds. An \code{elseif} needs no kind of
+its own: it is an \code{if} inside the \code{else} part of another.
+
+\begin{append}{parser.nex}
+union Stmt
+  -- `let name := value` (declares is true) or `name := value`
+  Assign(line: Integer, name: String, value: Term, declares: Boolean)
+  If_Stmt(line: Integer, cond: Term, then_part: Array[Stmt], else_part: Array[Stmt])
+  -- from init invariant ... variant ... until stop do body end
+  Loop(line: Integer, init: Array[Stmt], invariants: Array[Clause],
+       variants: Array[Clause], stop: Term, body: Array[Stmt])
+  Assert_Stmt(line: Integer, clause: Clause)
+  Raise_Stmt(line: Integer)
+end
+\end{append}
+
+A \emph{routine} has a name, parameters with sorts, the sort of its result
+(\code{""} when it returns nothing), its contract, and its body.
+
+\begin{append}{parser.nex}
+class Param
+create
+  make(n, s: String)
+  do
+    name := n
+    sort := s
+  end
+feature
+  name: String
+  -- "Int" or "Bool"
+  sort: String
+end
+
+class Routine
+create
+  make(n: String, l: Integer)
+  do
+    name := n
+    line := l
+    params := []
+    returns := ""
+    requires := []
+    ensures := []
+    variants := []
+    body := []
+  end
+feature
+  name: String
+  line: Integer
+  params: Array[Param]
+  -- "Int", "Bool", or "" when it returns nothing
+  returns: String
+  requires: Array[Clause]
+  ensures: Array[Clause]
+  -- What gets smaller at each recursive call: none, or one term.
+  variants: Array[Term]
+  body: Array[Stmt]
+
+  set_returns(s: String)
+  do
+    returns := s
+  end
+
+  -- The header, as `middle(low, high)`.
+  header: String
+  do
+    result := name + "("
+    across params as p do
+      if not result.ends_with("(") then
+        result := result + ", "
+      end
+      result := result + p.name
+    end
+    result := result + ")"
+  end
+end
+\end{append}
+
+\section{The parser}
+
+The parser walks along the tokens with a position, \code{pos}. A few
+small features look at the next token, step past it, or complain when it
+is not what the grammar needs.
+
+\begin{append}{parser.nex}
+-- Words that end a list of clauses or statements.
+function section_word(w: String): Boolean
+do
+  result := ["do", "ensure", "end", "require", "variant", "invariant", "until",
+             "else", "elseif", "then"].contains(w)
+end
+
+class Parser
+create
+  make(text: String)
+  do
+    tokens := tokens_of(text)
+    pos := 0
+  end
+feature
+  tokens: Array[Token]
+  pos: Integer
+
+  peek: Token
+  do
+    result := tokens.get(pos)
+  end
+
+  -- The token after the next one.
+  peek_second: Token
+  do
+    result := tokens.get((pos + 1).min(tokens.length - 1))
+  end
+
+  advance: Token
+  do
+    result := tokens.get(pos)
+    if pos < tokens.length - 1 then
+      pos := pos + 1
+    end
+  end
+
+  fail(what: String)
+  do
+    let t := peek
+    let found := t.text
+    if t.kind = "end" then
+      found := "the end of the file"
+    end
+    raise "line " + t.line.to_string + ": expected " + what + ", found " + found
+  end
+
+  at_word(w: String): Boolean
+  do
+    result := peek.is("name", w)
+  end
+
+  at_symbol(s: String): Boolean
+  do
+    result := peek.is("symbol", s)
+  end
+
+  expect_word(w: String)
+  do
+    if not at_word(w) then
+      fail("'" + w + "'")
+    end
+    let t := advance
+  end
+
+  expect_symbol(s: String)
+  do
+    if not at_symbol(s) then
+      fail("'" + s + "'")
+    end
+    let t := advance
+  end
+
+  name: String
+  do
+    if peek.kind /= "name" or section_word(peek.text) then
+      fail("a name")
+    end
+    result := advance.text
+  end
+
+  -- `Integer` or `Boolean`, as the sort "Int" or "Bool".
+  sort_name: String
+  do
+    let t := advance
+    if t.is("name", "Integer") then
+      result := "Int"
+    elseif t.is("name", "Boolean") then
+      result := "Bool"
+    else
+      raise "line " + t.line.to_string + ": tiny_prove follows Integer and Boolean values only, not " + t.text
+    end
+  end
+\end{append}
+
+\section{Expressions}
+
+Expressions are parsed by \emph{recursive descent}, with one feature per
+level of precedence, following Nex's own grammar: an \code{implication}
+is made of \code{disjunction}s joined by \code{implies}, a
+\code{disjunction} of \code{conjunction}s joined by \code{or}, and so on,
+down to \code{unary} and \code{primary}. Each level calls the next, so
+the operators that bind most tightly end up deepest in the tree. This is
+the mirror image of the printer of Chapter~\ref{ch:terms}, which put
+brackets back by the same precedences.
+
+\begin{continued}{parser.nex}
+  -- Expressions, loosest-binding first, as in Nex's grammar.
+  expression: Term
+  do
+    result := implication
+  end
+
+  -- `implies` groups to the right.
+  implication: Term
+  do
+    result := disjunction
+    if at_word("implies") then
+      let t := advance
+      result := op2("implies", result, implication)
+    end
+  end
+
+  disjunction: Term
+  do
+    result := conjunction
+    from until not at_word("or") do
+      let t := advance
+      result := op2("or", result, conjunction)
+    end
+  end
+
+  conjunction: Term
+  do
+    result := equality
+    from until not at_word("and") do
+      let t := advance
+      result := op2("and", result, equality)
+    end
+  end
+
+  equality: Term
+  do
+    result := comparison
+    from until not (at_symbol("=") or at_symbol("/=")) do
+      let op := advance.text
+      result := op2(op, result, comparison)
+    end
+  end
+
+  comparison: Term
+  do
+    result := addition
+    from until not (at_symbol("<") or at_symbol("<=") or at_symbol(">") or at_symbol(">=")) do
+      let op := advance.text
+      result := op2(op, result, addition)
+    end
+  end
+
+  addition: Term
+  do
+    result := multiplication
+    from until not (at_symbol("+") or at_symbol("-")) do
+      let op := advance.text
+      result := op2(op, result, multiplication)
+    end
+  end
+
+  multiplication: Term
+  do
+    result := unary
+    from until not (at_symbol("*") or at_symbol("/") or at_symbol("%")) do
+      let op := advance.text
+      result := op2(op, result, unary)
+    end
+  end
+
+  unary: Term
+  do
+    if at_symbol("-") then
+      let t := advance
+      -- `-5` is a number; `-x` is the operation
+      let operand := unary
+      match operand of
+        Int_Lit(value) then result := int_lit(-value)
+        _ then result := op1("neg", operand)
+      end
+    elseif at_word("not") then
+      let t := advance
+      result := op1("not", unary)
+    else
+      result := primary
+    end
+  end
+\end{continued}
+
+\code{implies} groups to the right, so its feature calls itself for the
+right side; the others loop, so that \code{a - b - c} becomes
+\code{(a - b) - c}. A \code{-} before a number makes a negative number
+rather than an operation, so that \code{-1} prints as \code{-1}.
+
+A primary is a number, a bracketed expression, \code{true} or
+\code{false}, a \code{when}, a call, or a name, or else one of the two
+constants \code{Integer.MAX} and \code{Integer.MIN}. A name becomes a variable whose sort is still
+\code{"?"}: the parser does not know whether \code{x} is an
+\code{Integer} or a \code{Boolean}. In Chapter~\ref{ch:symbols} each name
+is looked up when the routine runs, and replaced by what it holds.
+
+\begin{continued}{parser.nex}
+  primary: Term
+  do
+    let t := peek
+    if t.kind = "number" then
+      let n := advance
+      result := int_lit(n.text.to_integer)
+    elseif at_symbol("(") then
+      let open := advance
+      result := expression
+      expect_symbol(")")
+    elseif at_word("true") or at_word("false") then
+      result := bool_lit(advance.text = "true")
+    elseif at_word("when") then
+      let w := advance
+      let c := expression
+      expect_word("then")
+      let a := expression
+      expect_word("else")
+      let b := expression
+      expect_word("end")
+      result := ite(c, a, b)
+    elseif at_word("Integer") and peek_second.is("symbol", ".") then
+      let i := advance
+      let dot := advance
+      let which := name
+      if which = "MAX" then
+        result := int_lit(Integer.MAX)
+      elseif which = "MIN" then
+        -- Integer.MIN cannot be written as a number: -9223372036854775808
+        -- would be the negation of a number too large.
+        result := int_lit(Integer.MIN)
+      else
+        raise "line " + t.line.to_string + ": tiny_prove knows Integer.MAX and Integer.MIN only"
+      end
+    else
+      let n := name
+      if at_symbol("(") then
+        let open := advance
+        let args: Array[Term] := []
+        if not at_symbol(")") then
+          args.add(expression)
+          from until not at_symbol(",") do
+            let comma := advance
+            args.add(expression)
+          end
+        end
+        expect_symbol(")")
+        -- what it returns is not known until the routine it names is
+        result := create App.make(n, args, "?")
+      else
+        result := create Var.make(n, "?")
+      end
+    end
+  end
+\end{continued}
+
+\section{Statements and routines}
+
+A list of clauses, or of statements, runs until the next word that starts
+a new section, such as \code{do}, \code{ensure} or \code{end}. A clause
+has a label when it starts with a name and a colon.
+
+\begin{continued}{parser.nex}
+  -- Clauses, up to the next section word: `ordered: low <= high`, or a
+  -- condition without a label.
+  clauses: Array[Clause]
+  do
+    result := []
+    from until peek.kind = "end" or (peek.kind = "name" and section_word(peek.text)) do
+      let line := peek.line
+      let label := ""
+      if peek.kind = "name" and peek_second.is("symbol", ":") then
+        label := name
+        expect_symbol(":")
+      end
+      result.add(create Clause.make(label, expression, line))
+    end
+  end
+
+  -- Statements, up to the next section word.
+  statements: Array[Stmt]
+  do
+    result := []
+    from until peek.kind = "end" or (peek.kind = "name" and section_word(peek.text)) do
+      result.add(statement)
+    end
+  end
+
+  statement: Stmt
+  do
+    let line := peek.line
+    if at_word("let") then
+      let t := advance
+      let n := name
+      if at_symbol(":") then
+        let colon := advance
+        let s := sort_name
+      end
+      expect_symbol(":=")
+      result := create Assign.make(line, n, expression, true)
+    elseif at_word("if") then
+      result := if_rest
+    elseif at_word("from") then
+      result := loop_rest
+    elseif at_word("assert") then
+      let t := advance
+      let label := ""
+      if peek.kind = "name" and peek_second.is("symbol", ":") then
+        label := name
+        expect_symbol(":")
+      end
+      result := create Assert_Stmt.make(line, create Clause.make(label, expression, line))
+    elseif at_word("raise") then
+      let t := advance
+      let message := expression
+      result := create Raise_Stmt.make(line)
+    elseif peek.kind = "name" and peek_second.is("symbol", ":=") then
+      let n := name
+      expect_symbol(":=")
+      result := create Assign.make(line, n, expression, false)
+    else
+      raise "line " + line.to_string + ": expected a statement, found " + peek.text
+    end
+  end
+\end{continued}
+
+\begin{continued}{parser.nex}
+  -- `if c then ... elseif ... else ... end`. An `elseif` is an `if` in
+  -- the `else` part.
+  if_rest: Stmt
+  do
+    let line := peek.line
+    let t := advance
+    let c := expression
+    expect_word("then")
+    let yes := statements
+    let no: Array[Stmt] := []
+    if at_word("elseif") then
+      no.add(if_rest)
+    else
+      if at_word("else") then
+        let e := advance
+        no := statements
+      end
+      expect_word("end")
+    end
+    result := create If_Stmt.make(line, c, yes, no)
+  end
+
+  -- `from init invariant ... variant ... until stop do body end`.
+  loop_rest: Stmt
+  do
+    let line := peek.line
+    expect_word("from")
+    let init := statements
+    let invs: Array[Clause] := []
+    if at_word("invariant") then
+      let t := advance
+      invs := clauses
+    end
+    let vars: Array[Clause] := []
+    if at_word("variant") then
+      -- reported at the line of the word `variant`, as `nex verify` does
+      let t := advance
+      across clauses as c do
+        vars.add(create Clause.make(c.label, c.cond, t.line))
+      end
+    end
+    expect_word("until")
+    let stop := expression
+    expect_word("do")
+    let body := statements
+    expect_word("end")
+    result := create Loop.make(line, init, invs, vars, stop, body)
+  end
+\end{continued}
+
+A routine's parameters come in groups, as in \code{x, low, high:
+Integer}: names collect until a colon gives their sort.
+
+\begin{continued}{parser.nex}
+  -- `function name(params): Sort require ... variant ... do ... ensure ... end`
+  routine: Routine
+  do
+    let line := peek.line
+    expect_word("function")
+    result := create Routine.make(name, line)
+    expect_symbol("(")
+    let names: Array[String] := []
+    from until at_symbol(")") do
+      names.add(name)
+      if at_symbol(":") then
+        let colon := advance
+        let s := sort_name
+        across names as n do
+          result.params.add(create Param.make(n, s))
+        end
+        names := []
+      end
+      if at_symbol(",") then
+        let comma := advance
+      elseif not at_symbol(")") then
+        fail("',' or ')'")
+      end
+    end
+    expect_symbol(")")
+    if at_symbol(":") then
+      let colon := advance
+      result.set_returns(sort_name)
+    end
+    from until at_word("do") do
+      if at_word("require") then
+        let t := advance
+        across clauses as c do
+          result.requires.add(c)
+        end
+      elseif at_word("variant") then
+        let t := advance
+        result.variants.add(expression)
+      else
+        fail("'require', 'variant' or 'do'")
+      end
+    end
+    expect_word("do")
+    across statements as st do
+      result.body.add(st)
+    end
+    if at_word("ensure") then
+      let t := advance
+      across clauses as c do
+        result.ensures.add(c)
+      end
+    end
+    expect_word("end")
+  end
+
+  -- Every routine in the text.
+  program: Array[Routine]
+  do
+    result := []
+    from until peek.kind = "end" do
+      result.add(routine)
+    end
+  end
+end
+
+-- The routines of the program `text`.
+function parse_program(text: String): Array[Routine]
+do
+  let p := create Parser.make(text)
+  result := p.program
+end
+\end{continued}
+
+\section{Try it}
+
+Read the two samples, and print what the parser made of them:
+
+\begin{tryit}{try_parser.nex}
+intern Parser
+intern io/Path
+
+function show(s: Stmt, indent: String)
+do
+  match s of
+    Assign(line, name, value) then
+      console.print_line(indent + line.to_string + ": " + name + " := " + term_text(value))
+    If_Stmt(line, cond, then_part, else_part) then
+      do
+        console.print_line(indent + line.to_string + ": if " + term_text(cond))
+        across then_part as t do show(t, indent + "    ") end
+        console.print_line(indent + "   else")
+        across else_part as t do show(t, indent + "    ") end
+      end
+    Loop(line, stop) then console.print_line(indent + line.to_string + ": loop until " + term_text(stop))
+    Assert_Stmt(line, clause) then console.print_line(indent + line.to_string + ": assert " + clause.text)
+    Raise_Stmt(line) then console.print_line(indent + line.to_string + ": raise")
+  end
+end
+
+across ["samples/middle.nex", "samples/clamp.nex"] as f do
+  across parse_program(create Path.make(f).read_text) as r do
+    console.print_line(r.header + ", line " + r.line.to_string)
+    across r.requires as c do console.print_line("  require " + c.text) end
+    across r.body as s do show(s, "  ") end
+    across r.ensures as c do console.print_line("  ensure " + c.text) end
+  end
+end
+\end{tryit}
+\tryoutput{try_parser}
+
+The \code{elseif} of \code{clamp} has become an \code{if} inside an
+\code{else}, and each statement knows its line. The routine is now data
+we can walk over, and the next chapter walks over it in an unusual way.

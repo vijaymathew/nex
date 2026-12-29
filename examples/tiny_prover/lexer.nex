@@ -1,0 +1,99 @@
+-- lexer.nex: cutting the text of a Nex program into tokens.
+
+-- A word (a name or a keyword), a number, a string, a symbol such as
+-- `:=`, or the end of the text, with the line it is on.
+class Token
+create
+  make(k, t: String, n: Integer)
+  do
+    kind := k
+    text := t
+    line := n
+  end
+feature
+  -- "name", "number", "string", "symbol" or "end"
+  kind: String
+  text: String
+  line: Integer
+
+  is(k, t: String): Boolean
+  do
+    result := kind = k and text = t
+  end
+end
+
+function is_digit(c: Char): Boolean
+do
+  result := "0123456789".contains(c.to_string)
+end
+
+function is_word_char(c: Char): Boolean
+do
+  result := (c >= #a and c <= #z) or (c >= #A and c <= #Z) or c = #_ or is_digit(c)
+end
+
+-- The symbols the subset uses, longest first, so that `:=` is not read
+-- as `:` and `=`.
+function symbols(): Array[String]
+do
+  result := [":=", "/=", "<=", ">=", "(", ")", ",", ":", ".", "=", "<", ">",
+             "+", "-", "*", "/", "%"]
+end
+
+-- Every token of `text`, ending with one of kind "end".
+function tokens_of(text: String): Array[Token]
+do
+  result := []
+  let pos := 0
+  let line := 1
+  from until pos >= text.length do
+    let c := text.char_at(pos)
+    if c = #newline then
+      line := line + 1
+      pos := pos + 1
+    elseif c = #space or c = #tab or c = #return then
+      pos := pos + 1
+    elseif c = #- and pos + 1 < text.length and text.char_at(pos + 1) = #- then
+      -- a comment, to the end of the line
+      from until pos >= text.length or text.char_at(pos) = #newline do
+        pos := pos + 1
+      end
+    elseif is_digit(c) then
+      let start := pos
+      from until pos >= text.length or not (is_digit(text.char_at(pos)) or text.char_at(pos) = #_) do
+        pos := pos + 1
+      end
+      result.add(create Token.make("number", text.substring(start, pos).replace("_", ""), line))
+    elseif is_word_char(c) then
+      let start := pos
+      from until pos >= text.length or not is_word_char(text.char_at(pos)) do
+        pos := pos + 1
+      end
+      result.add(create Token.make("name", text.substring(start, pos), line))
+    elseif c = #" then
+      let start := pos + 1
+      pos := pos + 1
+      from until pos >= text.length or text.char_at(pos) = #" do
+        pos := pos + 1
+      end
+      if pos >= text.length then
+        raise "line " + line.to_string + ": a string is not closed"
+      end
+      result.add(create Token.make("string", text.substring(start, pos), line))
+      pos := pos + 1
+    else
+      let found := ""
+      across symbols() as s do
+        if found = "" and pos + s.length <= text.length and text.substring(pos, pos + s.length) = s then
+          found := s
+        end
+      end
+      if found = "" then
+        raise "line " + line.to_string + ": unexpected character '" + c.to_string + "'"
+      end
+      result.add(create Token.make("symbol", found, line))
+      pos := pos + found.length
+    end
+  end
+  result.add(create Token.make("end", "", line))
+end

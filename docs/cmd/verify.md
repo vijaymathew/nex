@@ -194,18 +194,29 @@ report("Ada", [72, 91])
 ```
 
 ```text
+$ nex verify scores.nex
 scores.nex: 1 call with preconditions
   proved   0
-  unknown  1
+  failed   1
 
-  line 13   best(scores)  not_empty: scores.length > 0
-            nothing here shows that scores.length > 0 holds; an `if` or a `require` that checks it would prove the call
+  line 13   best(scores)  FAILED  not_empty: scores.length > 0
+            nothing here shows that scores.length > 0 holds; an `if` or a `require` that checks it would prove the call; Z3 finds it fails when scores.length is 0, and report("", []) breaks it
+
+scores.nex: 1 routine, 1 obligation
+  proved   1
+
+  best, line 1
+    line 6: this loop has no invariant, so after it nothing is known of result but that `until` holds
 ```
 
-`report` can be called with no scores, and `best` cannot. The answer is
-*unknown*, not *failed*: `report` prints, so `nex verify` does not run it to
-make sure. The reason says what would settle it. Check first, and the call
-is proved:
+`report` can be called with no scores, and `best` cannot. Z3 finds that
+an empty array breaks the call, and `nex verify` makes sure before it calls
+it failed: it runs `report("", [])`, which stops at the call of `best`
+(see [Running what Z3 finds](#running-what-z3-finds)). That `report`
+prints does not stop it being run, and what a run prints is not shown. The
+reason also says what would settle it.
+The note on `best`'s loop is harmless here, since `best` promises nothing
+of its result (see [Loops](#loops)). Check first, and the call is proved:
 
 ```nex
   if scores.length > 0 then
@@ -280,7 +291,7 @@ end
 
 The constructor keeps the invariant, but `withdraw` does not: nothing stops
 it taking 1 from an empty account. The missing rule belongs in its
-precondition, and with it all five obligations are proved:
+precondition, and with it all four obligations are proved:
 
 ```nex
     require
@@ -594,8 +605,8 @@ again when the precondition is, so only where evaluating the call's
 target and arguments changes nothing.
 
 What a routine's postcondition says of its result is known of each call
-of it, where its precondition holds: a query `count` that ensures `result
->= 0` proves a call that requires `0 <= b.count`, and `v2.decide(tier,
+of it, where its precondition holds: a query `count` that ensures `result >= 0`
+proves a call that requires `0 <= b.count`, and `v2.decide(tier,
 risk)`, whose postcondition lists the three strings it may return,
 proves a call that requires `value /= ""`. Only the routine's own
 postcondition is used, not one it inherits, and a clause that reads `old`
@@ -657,6 +668,14 @@ and uses only values and conditions. Install Z3 another way there, such as
 
 When the Z3 used is not 5.5.0, the report ends by saying so, since
 another version may prove more or less.
+
+### How Z3 proves it
+
+[examples/tiny_prover](../../examples/tiny_prover/README.md) builds a
+small verifier and solver in Nex, step by step, with a tutorial: how a
+routine becomes one question per obligation, and how a solver (clauses,
+CDCL, and theories of equality and arithmetic) shows that a question has
+no answer, or finds the values that break the routine.
 
 ## Proving routines
 
@@ -1464,10 +1483,7 @@ pass may reach:
 
 ```text
     line 19   rest: a - result * b >= 0
-              Z3 finds it fails when a is 1000, b is 1; after the loop,
-              result is 9223372036854775807, but quotient(1000, 1) does
-              not break it: the invariant of the loop at line 6 may say
-              too little
+              Z3 finds it fails when a is 1000, b is 1; after the loop, result is 9223372036854775807, but quotient(1000, 1) does not break it: the invariant of the loop at line 6 may say too little
 ```
 
 Here the invariant lacks `left >= 0`, so after the loop it allows a
@@ -1835,8 +1851,7 @@ report.nex: 1 call with preconditions
   failed   1
 
   line 12   percent(a, b - a)  FAILED  whole_positive: whole > 0
-            whole is b - a, which is 1998 or less here; Z3 finds it
-            fails when a is 0, b is 0, and share(0, 0) breaks it
+            whole is b - a, which is 1998 or less here; Z3 finds it fails when a is 0, b is 0, and share(0, 0) breaks it
 
 report.nex: 3 routines, 5 obligations
   proved   3
@@ -1863,7 +1878,8 @@ Only a free function is run, and only one that cannot reach outside the
 program, as `nex check` decides it: one that uses `console`, files, the
 network, the clock or tasks is not, and neither is a method, which needs
 an object Z3's values do not give. The reason then says why it was not
-run. Nothing is run without Z3.
+run. One that prints is run, and what it prints is not shown. Nothing is
+run without Z3.
 
 ## Why a call is unknown
 

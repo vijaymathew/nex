@@ -1,0 +1,623 @@
+% ===========================================================================
+\chapter{Proving routines}\label{ch:prove}
+
+Everything is in place. For each routine of a file, run it on symbols
+(Part~II); for each obligation, ask the solver (Parts~III and~IV) whether
+its question, \emph{assumption} \code{and not} \emph{goal}, has a model;
+and report what it says. This chapter writes the program that does that,
+\code{tiny_prove.nex}, and runs it on our samples, side by side with
+\code{nex verify}.
+
+\section{From an answer to a verdict}
+
+The solver answers \emph{unsat}, \emph{sat} or \emph{unknown}. Each
+obligation gets a verdict from the answer:
+
+\begin{description}[style=nextline, leftmargin=1.2em, itemsep=0.4em]
+  \item[unsat: proved.] No values meet the assumption and break the goal.
+    The obligation holds for every input.
+  \item[sat, with no doubt: failed.] The assumption says exactly which
+    inputs reach the obligation, since nothing before it was a loop or a
+    call known only by its contract. So the model's inputs, given to the
+    routine, reach the obligation and break it there. That is a real bug,
+    and the report says which call shows it.
+  \item[sat, with a doubt: unknown.] The assumption may allow states no
+    run reaches, as Chapter~\ref{ch:loops} explained: a loop known only by
+    its invariant, or a call known only by its contract. The model may be
+    one of those, so we cannot say it is a bug. Most often it means the
+    invariant or the contract says too little.
+  \item[unknown: unknown.] The solver could not decide, and says why.
+\end{description}
+
+The third case is where \code{nex verify} does more than we do: it runs
+the routine on the values Z3 found, and when the run does break the
+routine, it reports a failure after all. Ours just reports the doubt.
+
+\section{The program}
+
+The command line takes a file and three options: \code{--all} to list
+the proved obligations too, \code{--show} to print each obligation's
+question, and \code{--work} to show how hard the solver worked. A few
+helpers first: the \code{nex} launcher runs a program from its own
+folder, so a file named on the command line is found relative to the
+folder the user started in; and a model is shown as a call.
+
+\begin{newfile}{tiny_prove.nex}
+-- tiny_prove.nex: prove the routines of a Nex file, or find inputs that
+-- break them.
+--
+--   nex tiny_prove.nex FILE [--all] [--show] [--work]
+--
+-- --all lists the proved obligations too; --show prints the question
+-- each obligation becomes; --work says how hard the solver worked.
+
+intern Symbolic
+intern Smt
+intern io/Path
+
+-- The full path of a file the user named. The `nex` launcher runs
+-- programs from its own installation folder, so a relative name is
+-- resolved against the folder the program was started from.
+function user_path(raw: String): String
+do
+  if raw.starts_with("/") then
+    result := raw
+  else
+    result := program.working_directory + "/" + raw
+  end
+end
+
+-- A call of `r` with the values `m` gives its parameters: `middle(3, 5)`.
+function call_text(r: Routine, m: Model): String
+do
+  result := r.name + "("
+  across r.params as p do
+    if not result.ends_with("(") then
+      result := result + ", "
+    end
+    if p.sort = "Bool" then
+      result := result + m.bool_of(p.name).to_string
+    else
+      result := result + m.int_of(p.name).to_string
+    end
+  end
+  result := result + ")"
+end
+
+-- The values `m` gives the parameters of `r`: `low = 3, high = 5`.
+function values_text(r: Routine, m: Model): String
+do
+  result := ""
+  across r.params as p do
+    if result /= "" then
+      result := result + ", "
+    end
+    if p.sort = "Bool" then
+      result := result + p.name + " = " + m.bool_of(p.name).to_string
+    else
+      result := result + p.name + " = " + m.int_of(p.name).to_string
+    end
+  end
+end
+\end{newfile}
+
+\begin{append}{tiny_prove.nex}
+-- An obligation, and what the solver said of it.
+class Verdict
+create
+  make(o: Obligation, a: Answer)
+  do
+    obligation := o
+    answer := a
+  end
+feature
+  obligation: Obligation
+  answer: Answer
+
+  -- "proved", "failed" or "unknown"
+  status: String
+  do
+    if answer.status = "unsat" then
+      result := "proved"
+    elseif answer.status = "sat" and obligation.doubt = "" then
+      result := "failed"
+    else
+      result := "unknown"
+    end
+  end
+
+  -- Why it is not proved, or how it was.
+  reason: String
+  do
+    let r := obligation.routine
+    if answer.status = "unsat" then
+      result := "proved"
+    elseif answer.status = "unknown" then
+      result := answer.why
+    elseif obligation.doubt = "" then
+      result := call_text(r, answer.model) + " breaks it"
+    else
+      result := "the solver finds it fails when " + values_text(r, answer.model)
+                + ", but no run may get there: " + obligation.doubt
+    end
+  end
+end
+\end{append}
+
+The report is laid out like \code{nex verify}'s: a count of each verdict,
+then the obligations not proved, routine by routine, then the notes. A
+failure makes the program exit with status 1, so that a script can tell.
+
+\begin{append}{tiny_prove.nex}
+-- "1 routine", "3 obligations".
+function counted(n: Integer, what: String): String
+do
+  result := n.to_string + " " + what
+  if n /= 1 then
+    result := result + "s"
+  end
+end
+
+-- `text`, padded with spaces to `width`.
+function padded(text: String, width: Integer): String
+do
+  result := text.pad_end(" ", width)
+end
+
+function main()
+do
+  let args := program.arguments
+  let files := args.filter(fn (a: String): Boolean do result := not a.starts_with("--") end)
+  if files.length /= 1 then
+    console.print_line("usage: nex tiny_prove.nex FILE [--all] [--show] [--work]")
+    exit(2)
+  end
+  let all := args.contains("--all")
+  let show := args.contains("--show")
+  let work := args.contains("--work")
+  let name := files.get(0)
+  let routines := parse_program(create Path.make(user_path(name)).read_text)
+  let ex := create Executor.make(routines)
+  let verdicts: Array[Verdict] := []
+  let notes: Map[String, Array[String]] := {}
+  across routines as r do
+    ex.run(r)
+    across ex.obligations as o do
+      verdicts.add(create Verdict.make(o, solve(o.question)))
+    end
+    notes.put(r.name, ex.notes)
+  end
+  console.print_line(name + ": " + counted(routines.length, "routine") + ", "
+                     + counted(verdicts.length, "obligation"))
+  across ["proved", "failed", "unknown"] as status do
+    let n := 0
+    across verdicts as v do
+      if v.status = status then
+        n := n + 1
+      end
+    end
+    if n > 0 or status = "proved" then
+      console.print_line("  " + padded(status, 8) + " " + n.to_string)
+    end
+  end
+  let verbose := all or show or work
+  across routines as r do
+    let mine: Array[Verdict] := []
+    across verdicts as v do
+      if v.obligation.routine == r and (verbose or v.status /= "proved") then
+        mine.add(v)
+      end
+    end
+    if not mine.is_empty or not notes.get(r.name).is_empty then
+      console.print_line("")
+      console.print_line("  " + r.name + ", line " + r.line.to_string)
+      across mine as v do
+        let mark := ""
+        if v.status = "failed" then
+          mark := "FAILED  "
+        end
+        console.print_line("    " + padded("line " + v.obligation.line.to_string, 9) + " " + mark + v.obligation.what)
+        console.print_line("              " + v.reason)
+        if show then
+          console.print_line("              asks: can this hold? " + term_text(v.obligation.question))
+        end
+        if work then
+          console.print_line("              work: " + v.answer.work)
+        end
+      end
+      across notes.get(r.name) as n do
+        console.print_line("    " + n)
+      end
+    end
+  end
+  across verdicts as v do
+    if v.status = "failed" then
+      exit(1)
+    end
+  end
+end
+
+main()
+\end{append}
+
+\section{Overflow}
+
+Run it on the routine we started with:
+
+\runoutput{tiny_prove.nex samples/middle.nex}{prove_middle_fails}
+
+That is Chapter~\ref{ch:intro}'s bug, found by our own solver: the
+precondition allows \code{high} to be \code{Integer.MAX}, and then
+\code{low + high} does not fit. \code{nex verify} and ours name
+different calls that show it:
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\code{nex verify} & \code{middle(9223372036854775807, 9223372036854775807)} \\
+\code{tiny_prove} & \code{middle(1, 9223372036854775807)}
+\end{tabular}
+\end{center}
+Both are right; there are many
+counterexamples, and each solver stops at the first it finds. Ours prefers
+whole numbers near 0, as Chapter~\ref{ch:arithmetic} arranged, which is
+why \code{low} is 1, the smallest that works. The other two obligations
+are proved, for every input.
+
+The usual fix computes the halfway point another way, so that nothing is
+ever larger than \code{high}:
+
+\begin{newfile}{samples/middle_fixed.nex}
+function middle(low, high: Integer): Integer
+require
+  ordered: 0 <= low and low <= high
+do
+  result := low + (high - low) / 2
+ensure
+  between: low <= result and result <= high
+end
+\end{newfile}
+
+\runoutput{tiny_prove.nex samples/middle_fixed.nex --all --work}{prove_middle_fixed}
+
+There are four obligations now, one for each operation and one for the
+postcondition, and every one is proved. The work line says what each
+took. The division needs no decision, and not even the theory: its
+question says that \code{2} is 0, or that it is $-1$ while
+\code{high - low} is \code{Integer.MIN}, and those atoms clash once each
+comparison is in its one form, as in Chapter~\ref{ch:dpllt}. The others
+need a decision or two, and the theory finds the rest. A
+person would argue it so: with \code{0 <= low <= high},
+\code{high - low} is between 0 and \code{high}, so it fits; half of it
+is between 0 and \code{high - low}; and adding \code{low} gives a number
+between \code{low} and \code{high}, which fits too, and is what the
+postcondition asks. The solver made no such argument. It showed that no
+counterexample exists, which comes to the same.
+
+\section{A missing precondition}
+
+\runoutput{tiny_prove.nex samples/clamp.nex}{prove_clamp_fails}
+
+As we saw in Chapter~\ref{ch:symbols}, \code{clamp} cannot keep its
+promise when \code{low} is more than \code{high}: no number is between 2
+and 1. The fix is not in the code but in the contract. \code{clamp} must
+ask for bounds in order:
+
+\begin{newfile}{samples/clamp_fixed.nex}
+function clamp(x, low, high: Integer): Integer
+require
+  ordered: low <= high
+do
+  if x < low then
+    result := low
+  elseif x > high then
+    result := high
+  else
+    result := x
+  end
+ensure
+  in_range: low <= result and result <= high
+end
+\end{newfile}
+
+\runoutput{tiny_prove.nex samples/clamp_fixed.nex}{prove_clamp_fixed}
+
+\section{A loop}
+
+The loop of Chapter~\ref{ch:loops}:
+
+\runoutput{tiny_prove.nex samples/add.nex --all}{prove_add}
+
+The invariant does the work. Each pass keeps \code{result = a + i}, and
+\code{i} is between 0 and \code{b}, so \code{result + 1} fits: it is at
+most \code{a + b}, which the precondition \code{fits} says is no more
+than \code{Integer.MAX}. When the loop ends, \code{i = b}, so
+\code{result = a + b}.
+
+Take the second clause out of the invariant:
+
+\begin{newfile}{samples/add_weak.nex}
+-- add, with an invariant that says too little.
+function add(a, b: Integer): Integer
+require
+  counts_up: b >= 0
+  fits: a <= Integer.MAX - b
+do
+  result := a
+  from
+    let i := 0
+  invariant
+    counted: 0 <= i and i <= b
+  variant
+    b - i
+  until
+    i = b
+  do
+    result := result + 1
+    i := i + 1
+  end
+ensure
+  sum: result = a + b
+end
+\end{newfile}
+
+\runoutput{tiny_prove.nex samples/add_weak.nex}{prove_add_weak}
+
+Two obligations are unknown now, and the reasons say why. With
+\code{a = 0} and \code{b = 0}, after the loop, the solver may choose any
+\code{result} it likes, since the invariant says nothing of it; so the
+postcondition may fail, as far as the invariant knows. Yet no run of
+\code{add(0, 0)} gets there with a wrong \code{result}: the loop makes no
+pass at all, and \code{result} is 0. The counterexample is in a state no
+run reaches, and the report does not call it a bug. It is a sign that the
+invariant is too weak to prove what follows it. \code{nex verify} gives the
+same two unknowns, and says, as we do, that the invariant may say too
+little.
+
+\section{Calls}
+
+\runoutput{tiny_prove.nex samples/largest.nex --all}{prove_largest}
+
+\code{largest} is proved from \code{larger}'s contract alone. After
+\code{larger(larger(a, b), c)}, all the solver knows of the two results is
+what \code{larger} promises; Ackermann's reduction turned each call into a
+variable, and the postconditions that were assumed say how those variables
+relate to \code{a}, \code{b} and \code{c}. That is enough.
+
+\section{The limits of a small solver}
+
+Here is Euclid's algorithm, calling itself, with a variant:
+
+\begin{newfile}{samples/gcd.nex}
+function gcd(a, b: Integer): Integer
+require
+  positive: a > 0 and b >= 0
+variant
+  b
+do
+  if b = 0 then
+    result := a
+  else
+    result := gcd(b, a % b)
+  end
+ensure
+  positive: result > 0
+end
+\end{newfile}
+
+\runoutput{tiny_prove.nex samples/gcd.nex}{prove_gcd}
+
+Two obligations are unknown. The recursive call must meet \code{gcd}'s
+precondition, which needs \texttt{a \% b >= 0}, and the variant must get
+smaller, which needs \texttt{a \% b < b}. But \texttt{a \% b} divides by a
+variable, so our purifier made it a value nothing is known of
+(Chapter~\ref{ch:dpllt}), and the solver found a value for it that breaks
+both. Then its check against the formula found that \texttt{a \% b} is not
+what the model said, and it reported \emph{unknown}, honestly. \code{nex
+verify}, with Z3, proves all of \code{gcd}: Z3 knows enough about
+remainders to show that \texttt{a \% b} is between 0 and \code{b} when
+\code{a} and \code{b} are positive. (Appendix~\ref{ch:appendix} has an
+exercise that teaches our solver the same.)
+
+\section{Checks}
+
+Last, a set of checks for every part of the prover, each a small piece of
+the tutorial in one line: that a term prints with the right brackets,
+that the SAT solvers agree, that each theory finds its clash, and that
+each sample gets the verdicts it should. When you change the prover, run
+them.
+
+\begin{newfile}{checks.nex}
+-- checks.nex: executable checks for every piece of the prover.
+-- Run: nex checks.nex
+
+intern Symbolic
+intern Theory
+intern Smt
+intern io/Path
+
+class Checker
+feature
+  passed: Integer
+  failed: Integer
+
+  check(label: String, ok: Boolean)
+  do
+    if ok then
+      passed := passed + 1
+      console.print_line("PASS " + label)
+    else
+      failed := failed + 1
+      console.print_line("FAIL " + label)
+    end
+  end
+
+  summary
+  do
+    console.print_line("---")
+    console.print_line(passed.to_string + " passed, " + failed.to_string + " failed")
+    if failed > 0 then
+      exit(1)
+    end
+  end
+end
+
+-- The first expression of `text`, a condition such as `x + 1 < y`.
+function expr(text: String): Term
+do
+  let p := create Parser.make(text)
+  result := p.expression
+end
+
+-- `t`, with each variable given the sort `Int`, or `Bool` when its name
+-- starts with b: the parser leaves sorts to the routine a term is in.
+function sorted(t: Term): Term
+do
+  match t of
+    Var(name) then
+      if name.starts_with("b") then
+        result := bool_var(name)
+      else
+        result := int_var(name)
+      end
+    Op(name, args) then
+      do
+        let new_args: Array[Term] := []
+        across args as a do
+          new_args.add(sorted(a))
+        end
+        result := create Op.make(name, new_args)
+      end
+    App(fun, args) then
+      do
+        let new_args: Array[Term] := []
+        across args as a do
+          new_args.add(sorted(a))
+        end
+        result := create App.make(fun, new_args, "Int")
+      end
+    _ then result := t
+  end
+end
+
+-- What the solver says of the condition `text`.
+function status_of(text: String): String
+do
+  result := solve(sorted(expr(text))).status
+end
+
+-- The verdicts of the obligations of the program `text`, in order:
+-- "proved", "failed" or "unknown".
+function verdicts(text: String): Array[String]
+do
+  let routines := parse_program(text)
+  let ex := create Executor.make(routines)
+  result := []
+  across routines as r do
+    ex.run(r)
+    across ex.obligations as o do
+      let a := solve(o.question)
+      if a.status = "unsat" then
+        result.add("proved")
+      elseif a.status = "sat" and o.doubt = "" then
+        result.add("failed")
+      else
+        result.add("unknown")
+      end
+    end
+  end
+end
+\end{newfile}
+
+\begin{append}{checks.nex}
+function check_terms(c: Checker)
+do
+  c.check("a term prints as Nex writes it", term_text(expr("(a + b) * c - -d")) = "(a + b) * c - -d")
+  c.check("implies groups to the right", term_text(expr("a implies (b implies c)")) = "a implies b implies c")
+  c.check("not binds tighter than <", term_text(expr("not (a < b)")) = "not (a < b)")
+  let m := create Model.make
+  m.set_int("x", big(-7))
+  c.check("division rounds toward zero", eval_int(sorted(expr("x / 2")), m) = big(-3))
+  c.check("% takes the sign of what is divided", eval_int(sorted(expr("x % 2")), m) = big(-1))
+  c.check("integers in formulas have no limit",
+          eval_bool(sorted(expr("x + 9223372036854775807 + 9223372036854775807 > 0")), m))
+end
+
+function check_parser(c: Checker)
+do
+  let rs := parse_program(create Path.make(program.working_directory + "/samples/add.nex").read_text)
+  c.check("a routine is read with its header", rs.get(0).header = "add(a, b)")
+  c.check("with its contract", rs.get(0).requires.length = 2 and rs.get(0).ensures.length = 1)
+  c.check("tokens know their lines", tokens_of("a\nb\n\nc").get(2).line = 4)
+end
+
+function check_sat(c: Checker)
+do
+  let unsat: Array[Array[Integer]] := [[1, 2], [-1, 2], [1, -2], [-1, -2]]
+  let d := create Dpll.make(unsat, 2)
+  c.check("DPLL finds no assignment for all four clauses of two variables", not d.solve)
+  let s := create Cdcl.make(unsat, 2)
+  c.check("nor does CDCL", s.solve = "unsat")
+  let sat: Array[Array[Integer]] := [[1, 2], [-1, 3], [-3, -2], [2, 3]]
+  let s2 := create Cdcl.make(sat, 3)
+  c.check("CDCL finds one when there is one", s2.solve = "sat")
+  let ok := true
+  across sat as cl do
+    if not cl.any(fn (l: Integer): Boolean do result := value_of_literal(s2.values, l) = 1 end) then
+      ok := false
+    end
+  end
+  c.check("and it makes every clause true", ok)
+  let f := sorted(expr("(b1 or b2) and (b1 implies b3) and not b3"))
+  let cnf := create Cnf.make
+  cnf.add_formula(f)
+  let s3 := create Cdcl.make(cnf.clauses, cnf.count)
+  c.check("the Tseitin clauses keep the formula's answer", s3.solve = "sat" and brute_force(f).satisfiable)
+end
+
+function check_theories(c: Checker)
+do
+  let cl := create Closure.make
+  let a := int_var("a")
+  let args: Array[Term] := [a]
+  let fa: Term := create App.make("f", args, "Int")
+  let args2: Array[Term] := [fa]
+  let ffa: Term := create App.make("f", args2, "Int")
+  cl.merge(fa, a)
+  cl.close
+  c.check("congruence: f(a) = a gives f(f(a)) = a", cl.same(ffa, a))
+  c.check("normalizing rounds the constant", normalized(linear_of(sorted(expr("2 * x - 3")))).constraint_text = "x <= 1")
+  c.check("x < y and y < x cannot hold", status_of("x < y and y < x") = "unsat")
+  c.check("x < y and y < x + 1 cannot hold for integers", status_of("x < y and y < x + 1") = "unsat")
+  c.check("x / 2 > 3 and x < 9 holds for x = 8", status_of("x / 2 > 3 and x < 9") = "sat")
+  c.check("f(x) /= f(y) and x = y cannot hold", status_of("f(x) /= f(y) and x = y") = "unsat")
+  c.check("x * y = 7 is beyond linear arithmetic", status_of("x * y = 7 and x > 1 and y > 1") /= "unsat")
+end
+
+function check_programs(c: Checker)
+do
+  let dir := program.working_directory + "/samples/"
+  c.check("middle's sum may overflow",
+          verdicts(create Path.make(dir + "middle.nex").read_text) = ["failed", "proved", "proved"])
+  c.check("middle, done the other way, is proved",
+          verdicts(create Path.make(dir + "middle_fixed.nex").read_text) = ["proved", "proved", "proved", "proved"])
+  c.check("clamp breaks its promise", verdicts(create Path.make(dir + "clamp.nex").read_text) = ["failed"])
+  c.check("until its bounds are ordered", verdicts(create Path.make(dir + "clamp_fixed.nex").read_text) = ["proved"])
+  c.check("add's loop is proved by its invariant",
+          not verdicts(create Path.make(dir + "add.nex").read_text).any(fn (v: String): Boolean do result := v /= "proved" end))
+  c.check("largest is proved from larger's contract",
+          not verdicts(create Path.make(dir + "largest.nex").read_text).any(fn (v: String): Boolean do result := v /= "proved" end))
+end
+
+let c := create Checker
+check_terms(c)
+check_parser(c)
+check_sat(c)
+check_theories(c)
+check_programs(c)
+c.summary
+\end{append}
+
+\runoutput{checks.nex}{checks}
+
+That is a verifier, from nothing: a parser, a symbolic executor, a CDCL
+solver, two theories, and the glue between them, in about three and a half
+thousand lines of Nex, comments and all. It proves real routines, and finds real bugs.

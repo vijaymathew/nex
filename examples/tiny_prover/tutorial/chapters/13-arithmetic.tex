@@ -1,0 +1,723 @@
+% ===========================================================================
+\chapter{Linear arithmetic}\label{ch:arithmetic}
+
+Most of what a program's obligations say is arithmetic: \code{0 <= low},
+\code{result = a + i}, \code{low + high <= Integer.MAX}. This
+chapter builds the theory that decides it. Its question, as for every
+theory: can these comparisons, all true at once, hold for some whole
+numbers?
+
+We handle \emph{linear} arithmetic: sums of variables multiplied by
+constants, such as \code{2*x - y + 3}. A product of two variables,
+\code{x * y}, is not linear, and Chapter~\ref{ch:dpllt} will say what we
+do about it. Linear arithmetic is enough for the great majority of what
+programs check: bounds, counters, indexes, sums.
+
+\section{One form for every comparison}
+
+There are many ways to compare: \code{x < y}, \code{x + 1 <= y},
+\code{y > x}, \code{not (y <= x)}. For whole numbers, all four say the
+same, and it saves work to write each in one form. Ours is
+\begin{center}
+$c_1 x_1 + c_2 x_2 + \cdots + k \le 0$
+\end{center}
+a sum of multiples of variables, plus a constant, that is at most 0. Each
+comparison is brought to it: \code{a <= b} is \code{a - b <= 0}, and
+\code{a >= b} is \code{b - a <= 0}. And since the numbers are whole,
+\code{a < b} is \code{a + 1 <= b}, that is, \code{a - b + 1 <= 0}. A
+negated comparison flips too: \code{not (s <= 0)} is \code{s >= 1}, which
+is \code{-s + 1 <= 0}. Here is the sum, and turning a term into one:
+
+\begin{newfile}{arith.nex}
+-- arith.nex: linear arithmetic over the integers. A constraint is a sum
+-- of multiples of variables, plus a constant, that is at most 0. Fourier-
+-- Motzkin elimination decides whether constraints can hold together;
+-- branch and bound finds whole numbers that make them.
+
+intern Terms
+
+-- a / b rounded down, for b > 0.
+function floor_div(a, b: Big_Integer): Big_Integer
+do
+  result := a / b
+  if (a % b).sign < 0 then
+    result := result - Big_Integer.ONE
+  end
+end
+
+-- a / b rounded up, for b > 0.
+function ceil_div(a, b: Big_Integer): Big_Integer
+do
+  result := Big_Integer.ZERO - floor_div(Big_Integer.ZERO - a, b)
+end
+
+-- c1 * x1 + c2 * x2 + ... + constant.
+class Linear
+create
+  zero
+  do
+    coeffs := {}
+    constant := Big_Integer.ZERO
+  end
+feature
+  -- each variable's multiple, never 0
+  coeffs: Map[String, Big_Integer]
+  constant: Big_Integer
+
+  coeff(name: String): Big_Integer
+  do
+    result := coeffs.try_get(name, Big_Integer.ZERO)
+  end
+
+  -- Add `k` times variable `name`.
+  add_term(name: String, k: Big_Integer)
+  do
+    let c := coeff(name) + k
+    if c.is_zero then
+      coeffs.remove(name)
+    else
+      coeffs.put(name, c)
+    end
+  end
+
+  add_constant(k: Big_Integer)
+  do
+    constant := constant + k
+  end
+
+  -- The variables, by name.
+  names: Array[String]
+  do
+    result := coeffs.keys.sort
+  end
+
+  is_constant: Boolean
+  do
+    result := coeffs.is_empty
+  end
+
+  plus(other: Linear): Linear
+  do
+    result := scaled(Big_Integer.ONE)
+    across other.names as n do
+      result.add_term(n, other.coeff(n))
+    end
+    result.add_constant(other.constant)
+  end
+
+  scaled(k: Big_Integer): Linear
+  do
+    result := create Linear.zero
+    if not k.is_zero then
+      across names as n do
+        result.add_term(n, coeff(n) * k)
+      end
+    end
+    result.add_constant(constant * k)
+  end
+
+  -- The variable part, as `2*x - y`.
+  sum_text: String
+  do
+    result := ""
+    across names as n do
+      let c := coeff(n)
+      if result = "" then
+        if c.sign < 0 then
+          result := "-"
+        end
+      elseif c.sign < 0 then
+        result := result + " - "
+      else
+        result := result + " + "
+      end
+      if c.abs /= Big_Integer.ONE then
+        result := result + c.abs.to_string + "*"
+      end
+      result := result + n
+    end
+    if result = "" then
+      result := "0"
+    end
+  end
+
+  -- As a constraint, this <= 0, with the constant on the right:
+  -- `2*x - y <= 3`.
+  constraint_text: String
+  do
+    result := sum_text + " <= " + (Big_Integer.ZERO - constant).to_string
+  end
+end
+\end{newfile}
+
+\begin{append}{arith.nex}
+function constant_linear(k: Big_Integer): Linear
+do
+  result := create Linear.zero
+  result.add_constant(k)
+end
+
+function variable_linear(name: String): Linear
+do
+  result := create Linear.zero
+  result.add_term(name, Big_Integer.ONE)
+end
+
+-- An integer term as a Linear. Its only multiplications must be by
+-- constants.
+function linear_of(t: Term): Linear
+do
+  match t of
+    Int_Lit(value) then result := constant_linear(big(value))
+    Var(name) then result := variable_linear(name)
+    Op(name, args) then
+      if name = "+" then
+        result := linear_of(args.get(0)).plus(linear_of(args.get(1)))
+      elseif name = "-" then
+        result := linear_of(args.get(0)).plus(linear_of(args.get(1)).scaled(big(-1)))
+      elseif name = "neg" then
+        result := linear_of(args.get(0)).scaled(big(-1))
+      elseif name = "*" then
+        let a := linear_of(args.get(0))
+        let b := linear_of(args.get(1))
+        if a.is_constant then
+          result := b.scaled(a.constant)
+        elseif b.is_constant then
+          result := a.scaled(b.constant)
+        else
+          raise "not linear: " + term_text(t)
+        end
+      else
+        raise "not linear: " + term_text(t)
+      end
+    _ then raise "not linear: " + term_text(t)
+  end
+end
+\end{append}
+
+Since the variables are whole numbers, a constraint can often be made
+stronger, and simpler. \code{2*x <= 3} says, of whole numbers, exactly
+what \code{x <= 1} says: divide by 2 and round down. In general, divide
+through by the greatest common divisor of the multiples, and round the
+constant. This small step is surprisingly powerful, as we will see.
+
+\begin{append}{arith.nex}
+-- The constraint `l <= 0`, made as strong as it can be for integers:
+-- divided through by the greatest common divisor of its multiples, with
+-- the constant rounded. 2*x <= 3 says the same of integers as x <= 1.
+function normalized(l: Linear): Linear
+do
+  if l.is_constant then
+    result := l
+  else
+    let g := Big_Integer.ZERO
+    across l.names as n do
+      g := g.gcd(l.coeff(n))
+    end
+    g := g.abs
+    result := create Linear.zero
+    across l.names as n do
+      result.add_term(n, l.coeff(n) / g)
+    end
+    -- sum + k <= 0 is sum <= -k; dividing by g and rounding down gives
+    -- sum/g <= floor(-k/g)
+    result.add_constant(Big_Integer.ZERO - floor_div(Big_Integer.ZERO - l.constant, g))
+  end
+end
+\end{append}
+
+\section{Eliminating a variable}
+
+How do we decide whether some constraints can hold together? The oldest
+method, and the easiest to understand, is \emph{Fourier--Motzkin
+elimination}, after Joseph Fourier, who described it in 1826, and
+Theodore Motzkin, who rediscovered it in 1936. It removes the variables
+one at a time.
+
+Take these three constraints:
+\begin{center}
+\code{x >= 1}, \quad \code{y >= x + 1}, \quad \code{x + y <= 10}
+\end{center}
+Look at \code{y}. One constraint bounds it from below, \code{y >= x + 1},
+and one from above, \code{y <= 10 - x}. There is a \code{y} between the
+two exactly when the lower bound is no more than the upper one:
+\code{x + 1 <= 10 - x}. That is, \code{2*x <= 9}, which for a whole
+number is \code{x <= 4}. Now \code{y} is gone, and we have
+\code{x >= 1} and \code{x <= 4}, which plainly can both hold.
+
+That is the whole method. To remove a variable, pair each constraint that
+bounds it from above with each that bounds it from below, and add
+multiples of the two so that the variable cancels. Constraints without
+the variable are kept as they are. The new constraints can hold together
+exactly when the old ones could. When every variable is gone, what is left
+are constants: if one says something like \code{1 <= 0}, the constraints
+could not hold together; otherwise they could.
+
+And if they could, we can find values, by going back. The last variable
+removed has bounds that are numbers: choose a value between them. Then the
+variable removed before it has bounds that involve only that value: choose
+one between those. And so on, back to the first. The bounds are fractions
+in general, so we work with exact ones:
+
+\begin{append}{arith.nex}
+-- An exact fraction num / den, den > 0.
+class Fraction
+create
+  make(n, d: Big_Integer)
+  do
+    if d.sign < 0 then
+      num := Big_Integer.ZERO - n
+      den := Big_Integer.ZERO - d
+    else
+      num := n
+      den := d
+    end
+    let g := num.gcd(den).abs
+    if not g.is_zero and g /= Big_Integer.ONE then
+      num := num / g
+      den := den / g
+    end
+  end
+feature
+  num: Big_Integer
+  den: Big_Integer
+
+  plus(other: Fraction): Fraction
+  do
+    result := create Fraction.make(num * other.den + other.num * den, den * other.den)
+  end
+
+  times(k: Big_Integer): Fraction
+  do
+    result := create Fraction.make(num * k, den)
+  end
+
+  divided_by(k: Big_Integer): Fraction
+  do
+    result := create Fraction.make(num, den * k)
+  end
+
+  less_than(other: Fraction): Boolean
+  do
+    result := num * other.den < other.num * den
+  end
+
+  floor: Big_Integer
+  do
+    result := floor_div(num, den)
+  end
+
+  ceiling: Big_Integer
+  do
+    result := ceil_div(num, den)
+  end
+
+  is_whole: Boolean
+  do
+    result := den = Big_Integer.ONE
+  end
+
+  text: String
+  do
+    if is_whole then
+      result := num.to_string
+    else
+      result := num.to_string + "/" + den.to_string
+    end
+  end
+end
+
+function whole(k: Big_Integer): Fraction
+do
+  result := create Fraction.make(k, Big_Integer.ONE)
+end
+\end{append}
+
+Here is elimination. Each round keeps the constraints, simplified, and
+the variable it removes, so that \code{model} can go back through them. It
+removes the variable that makes the fewest new constraints, since
+elimination has a cost: $m$ upper and $n$ lower bounds make $m \times n$
+constraints, and doing that again and again can make the numbers explode.
+So there is a limit, past which it gives up.
+
+\begin{append}{arith.nex}
+-- Fourier-Motzkin elimination. To remove variable x from constraints,
+-- pair each one that bounds x from above with each one that bounds it
+-- from below, adding multiples of the two so that x cancels. The
+-- constraints left have a solution exactly when the ones before did.
+-- When none are left, either some constant constraint, such as 1 <= 0,
+-- is false, or the constraints have a solution, which is found by going
+-- back up, choosing each variable within the bounds the others give.
+class Fourier_Motzkin
+create
+  make(n: Integer)
+  do
+    limit := n
+    stages := []
+    order := []
+  end
+feature
+  -- the constraints before each elimination, and the variable eliminated
+  stages: Array[Array[Linear]]
+  order: Array[String]
+  -- how many constraints elimination made, and how many it may make
+  made: Integer
+  limit: Integer
+  gave_up: Boolean
+  contradiction: Boolean
+
+  -- `cs` made as strong as they can be, each once (of two with the
+  -- same variable part, the stronger), without the ones that always
+  -- hold. A constant one that never holds sets `contradiction`.
+  simplified(cs: Array[Linear]): Array[Linear]
+  do
+    let by_sum: Map[String, Linear] := {}
+    across cs as c do
+      let n := normalized(c)
+      if n.is_constant then
+        if n.constant.sign > 0 then
+          contradiction := true
+        end
+      else
+        let key := n.sum_text
+        if not by_sum.contains_key(key) or by_sum.get(key).constant < n.constant then
+          by_sum.put(key, n)
+        end
+      end
+    end
+    result := []
+    across by_sum.keys.sort as k do
+      result.add(by_sum.get(k))
+    end
+  end
+
+  -- The variable whose elimination makes the fewest new constraints.
+  cheapest(cs: Array[Linear]): String
+  do
+    result := ""
+    let best := -1
+    let names: Array[String] := []
+    across cs as c do
+      across c.names as n do
+        if not names.contains(n) then
+          names.add(n)
+        end
+      end
+    end
+    across names.sort as x do
+      let above := 0
+      let below := 0
+      across cs as c do
+        let k := c.coeff(x).sign
+        if k > 0 then
+          above := above + 1
+        elseif k < 0 then
+          below := below + 1
+        end
+      end
+      if best < 0 or above * below < best then
+        best := above * below
+        result := x
+      end
+    end
+  end
+
+  -- Can the constraints `cs` hold together (over the rationals, or the
+  -- integers, as far as rounding says)?
+  feasible(cs: Array[Linear]): Boolean
+  do
+    stages := []
+    order := []
+    contradiction := false
+    let system := simplified(cs)
+    from until contradiction or gave_up or system.is_empty do
+      let x := cheapest(system)
+      stages.add(system)
+      order.add(x)
+      let next: Array[Linear] := []
+      let above: Array[Linear] := []
+      let below: Array[Linear] := []
+      across system as c do
+        let k := c.coeff(x).sign
+        if k > 0 then
+          above.add(c)
+        elseif k < 0 then
+          below.add(c)
+        else
+          next.add(c)
+        end
+      end
+      across above as a do
+        across below as b do
+          -- a has x with a positive multiple p, b with a negative one q:
+          -- (-q) * a + p * b has none
+          next.add(a.scaled(Big_Integer.ZERO - b.coeff(x)).plus(b.scaled(a.coeff(x))))
+          made := made + 1
+        end
+      end
+      if made > limit then
+        gave_up := true
+      end
+      system := simplified(next)
+    end
+    result := not contradiction
+  end
+\end{append}
+
+\begin{continued}{arith.nex}
+  -- Values for the variables that satisfy the constraints, after
+  -- `feasible` said they can hold: the last variable eliminated first,
+  -- each chosen within the bounds that the ones chosen already give it,
+  -- a whole number nearest 0 when there is one.
+  model: Map[String, Fraction]
+  do
+    result := {}
+    from let i := stages.length - 1 until i < 0 do
+      let x := order.get(i)
+      let low: Array[Fraction] := []
+      let high: Array[Fraction] := []
+      across stages.get(i) as c do
+        let a := c.coeff(x)
+        if not a.is_zero then
+          -- a*x + rest <= 0
+          let rest := whole(c.constant)
+          across c.names as n do
+            if n /= x then
+              -- A variable that left the constraints without being
+              -- eliminated, along with one bounded from one side only,
+              -- may be anything: 0, say.
+              if not result.contains_key(n) then
+                result.put(n, whole(Big_Integer.ZERO))
+              end
+              rest := rest.plus(result.get(n).times(c.coeff(n)))
+            end
+          end
+          let bound := rest.times(big(-1)).divided_by(a)
+          if a.sign > 0 then
+            high.add(bound)
+          else
+            low.add(bound)
+          end
+        end
+      end
+      result.put(x, choose_between(low, high))
+      i := i - 1
+    end
+  end
+end
+\end{continued}
+
+Between its bounds, a variable gets a whole number if there is one,
+nearest 0 when there is a choice, so that models look natural:
+
+\begin{append}{arith.nex}
+-- A value at least every fraction of `low` and at most every one of
+-- `high`: a whole number nearest 0 if there is one, or else the largest
+-- lower bound (or the smallest upper one, if there is no lower one).
+function choose_between(low, high: Array[Fraction]): Fraction
+do
+  let zero := whole(Big_Integer.ZERO)
+  -- the largest lower bound, and the smallest upper one
+  let lo := zero
+  if not low.is_empty then
+    lo := low.get(0)
+    across low as f do
+      if lo.less_than(f) then
+        lo := f
+      end
+    end
+  end
+  let hi := zero
+  if not high.is_empty then
+    hi := high.get(0)
+    across high as f do
+      if f.less_than(hi) then
+        hi := f
+      end
+    end
+  end
+  -- the whole number nearest 0 that is not below lo, nor above hi
+  let pick := Big_Integer.ZERO
+  if not low.is_empty and zero.less_than(lo) then
+    pick := lo.ceiling
+  elseif not high.is_empty and hi.less_than(zero) then
+    pick := hi.floor
+  end
+  let candidate := whole(pick)
+  if (low.is_empty or not candidate.less_than(lo)) and (high.is_empty or not hi.less_than(candidate)) then
+    result := candidate
+  elseif not low.is_empty then
+    result := lo
+  else
+    result := hi
+  end
+end
+\end{append}
+
+\section{When fractions are not enough}
+
+Elimination looks for any numbers, fractions included. Rounding the
+constraints as it goes helps it with whole numbers, and when it says
+the constraints cannot hold, they cannot, for whole numbers either. But it
+may say they can when only fractions work. Then the model it builds
+has a fraction in it, such as \code{x = 7/2}.
+
+The remedy is called \emph{branch and bound}. Every whole-number solution
+has \code{x <= 3} or \code{x >= 4}, since there is no whole number between.
+So try twice: once with \code{x <= 3} added, once with \code{x >= 4}. Each
+is a smaller problem, and its own model may be whole, or may need another
+split. If neither has a solution, there is no whole one. A real solver
+cannot always split for ever, so ours, too, has a limit, past which it
+says it does not know.
+
+\begin{append}{arith.nex}
+-- Whole numbers for the variables of constraints, by branch and bound:
+-- when the values elimination finds are not all whole, and x = 7/2, say,
+-- every whole solution has x <= 3 or x >= 4; try each.
+class Integer_Search
+create
+  make(n: Integer)
+  do
+    limit := n
+    values := {}
+    status := ""
+  end
+feature
+  -- how many systems it may try, and how many it did
+  limit: Integer
+  tries: Integer
+  -- "sat", "unsat" or "unknown"
+  status: String
+  values: Map[String, Big_Integer]
+
+  solve(cs: Array[Linear]): String
+  do
+    status := ""
+    let todo: Array[Array[Linear]] := [cs]
+    let gave_up := false
+    from until status /= "" do
+      if todo.is_empty then
+        if gave_up then
+          status := "unknown"
+        else
+          status := "unsat"
+        end
+      elseif tries >= limit then
+        status := "unknown"
+      else
+        let system := todo.get(todo.length - 1)
+        todo.remove(todo.length - 1)
+        tries := tries + 1
+        let fm := create Fourier_Motzkin.make(limit * 20)
+        if fm.feasible(system) then
+          if fm.gave_up then
+            gave_up := true
+          else
+            let m := fm.model
+            let split := ""
+            across m.keys.sort as k do
+              if split = "" and not m.get(k).is_whole then
+                split := k
+              end
+            end
+            if split = "" then
+              values := {}
+              across m.keys as k do
+                values.put(k, m.get(k).num)
+              end
+              status := "sat"
+            else
+              let v := m.get(split)
+              -- split <= floor(v), or split >= ceiling(v)
+              let at_most := variable_linear(split)
+              at_most.add_constant(Big_Integer.ZERO - v.floor)
+              let at_least := variable_linear(split).scaled(big(-1))
+              at_least.add_constant(v.ceiling)
+              todo.add(system.concat([at_least]))
+              todo.add(system.concat([at_most]))
+            end
+          end
+        end
+      end
+    end
+    result := status
+  end
+end
+\end{append}
+
+\section{Try it}
+
+Three examples: the constraints above, a pair that only fractions satisfy,
+and an example from William Pugh's paper on the Omega test, a method for
+whole numbers: two bands that cross, but at no whole point.
+
+\begin{tryit}{try_arith.nex}
+intern Arith
+
+-- `t <= 0` for each term
+function constraints(ts: Array[Term]): Array[Linear]
+do
+  result := []
+  across ts as t do
+    result.add(linear_of(t))
+  end
+end
+
+let x := int_var("x")
+let y := int_var("y")
+-- x >= 1, y >= x + 1, x + y <= 10
+let cs := constraints([op2("-", int_lit(1), x), op2("-", op2("+", x, int_lit(1)), y), op2("-", op2("+", x, y), int_lit(10))])
+across cs as c do console.print_line("  " + c.constraint_text) end
+let fm := create Fourier_Motzkin.make(1000)
+console.print_line(fm.feasible(cs).to_string)
+from let i := 0 until i = fm.stages.length do
+  console.print_line("  eliminate " + fm.order.get(i) + " from " + fm.stages.get(i).length.to_string + " constraints")
+  i := i + 1
+end
+let m := fm.model
+across m.keys.sort as k do console.print_line("  " + k + " = " + m.get(k).text) end
+
+-- 2*x = 2*y + 1 has rational solutions but no whole ones
+let odd := constraints([op2("-", op2("*", int_lit(2), x), op2("+", op2("*", int_lit(2), y), int_lit(1))),
+                        op2("-", op2("+", op2("*", int_lit(2), y), int_lit(1)), op2("*", int_lit(2), x))])
+across odd as c do console.print_line("  " + c.constraint_text + "   normalized: " + normalized(c).constraint_text) end
+console.print_line(fm.feasible(odd).to_string)
+
+-- Pugh's example: 27 <= 11x + 13y <= 45 and -10 <= 7x - 9y <= 4
+let pugh := constraints([op2("-", int_lit(27), op2("+", op2("*", int_lit(11), x), op2("*", int_lit(13), y))),
+                         op2("-", op2("+", op2("*", int_lit(11), x), op2("*", int_lit(13), y)), int_lit(45)),
+                         op2("-", int_lit(-10), op2("-", op2("*", int_lit(7), x), op2("*", int_lit(9), y))),
+                         op2("-", op2("-", op2("*", int_lit(7), x), op2("*", int_lit(9), y)), int_lit(4))])
+across pugh as c do console.print_line("  " + c.constraint_text) end
+let fm2 := create Fourier_Motzkin.make(1000)
+console.print_line("rationals: " + fm2.feasible(pugh).to_string)
+let m2 := fm2.model
+across m2.keys.sort as k do console.print_line("  " + k + " = " + m2.get(k).text) end
+let search := create Integer_Search.make(100)
+console.print_line("integers: " + search.solve(pugh) + " after " + search.tries.to_string + " tries")
+let search2 := create Integer_Search.make(100)
+console.print_line("x >= 1, y >= x + 1, x + y <= 10: " + search2.solve(cs) + " " + search2.values.to_string)
+\end{tryit}
+\tryoutput{try_arith}
+
+In the first, elimination removed \code{y}, then \code{x}, and going back
+chose \code{x = 1}, the whole number nearest 0 between 1 and 4, then
+\code{y = 2}, the nearest to 0 between 2 and 9.
+
+The second pair says that \code{2*x} is \code{2*y + 1}: an even number is
+odd. With fractions, \code{x - y = 1/2} satisfies it. But rounding
+catches it at once: \code{2*x - 2*y <= 1} becomes \code{x - y <= 0}, the
+other becomes \code{x - y >= 1}, and they clash.
+
+The third has the solution \code{x = 14/11}, \code{y = 1} in fractions.
+Branch and bound split it seven times to show there is no whole one.
+
+\begin{aside}
+\textbf{What Z3 does instead.} Fourier--Motzkin is easy to understand
+and to explain, but its constraints can multiply quickly. Z3's arithmetic
+uses a variant of the \emph{simplex} method, from the
+optimisation of linear programs, tuned to be undone and redone cheaply as
+the SAT solver guesses and backtracks. It finds the same answers, much
+faster. The branch and bound on top, and the cuts that strengthen it, are
+much like ours. Chapter~\ref{ch:z3} says more.
+\end{aside}

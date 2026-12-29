@@ -1,0 +1,265 @@
+-- euf.nex: the theory of equality with functions nothing is known of
+-- (EUF). Union-find keeps the classes of terms known to be equal, and
+-- congruence closure adds what follows: if a = b, then f(a) = f(b).
+
+intern Theory
+
+-- Classes of equal terms. Each term is a node; each node points towards
+-- another in its class, and the node at the end of the pointers names
+-- the class.
+class Closure
+create
+  make
+  do
+    nodes := []
+    index := {}
+    parent := []
+  end
+feature
+  nodes: Array[Term]
+  index: Map[String, Integer]
+  parent: Array[Integer]
+  merges: Integer
+
+  -- The node of `t`, made, with nodes for its arguments, if need be.
+  node(t: Term): Integer
+  do
+    let key := term_text(t)
+    if index.contains_key(key) then
+      result := index.get(key)
+    else
+      match t of
+        App(args) then
+          across args as a do
+            let n := node(a)
+          end
+        _ then
+          do
+          end
+      end
+      nodes.add(t)
+      parent.add(nodes.length - 1)
+      result := nodes.length - 1
+      index.put(key, result)
+    end
+  end
+
+  -- The node that names the class of node `n`. Each node passed on the
+  -- way is pointed straight at it, so the next look is quicker.
+  find(n: Integer): Integer
+  do
+    result := n
+    from until parent.get(result) = result do
+      result := parent.get(result)
+    end
+    let at := n
+    from until at = result do
+      let next := parent.get(at)
+      parent.set(at, result)
+      at := next
+    end
+  end
+
+  -- Say that terms `a` and `b` are equal.
+  merge(a, b: Term)
+  do
+    join(node(a), node(b))
+  end
+
+  join(m, n: Integer)
+  do
+    let x := find(m)
+    let y := find(n)
+    if x /= y then
+      parent.set(x, y)
+      merges := merges + 1
+    end
+  end
+
+  -- Are nodes `m` and `n` applications of one function to arguments
+  -- that are equal, one by one?
+  congruent(m, n: Integer): Boolean
+  do
+    result := false
+    match nodes.get(m) of
+      App(fun as f, args as xs) then
+        match nodes.get(n) of
+          App(fun as g, args as ys) then
+            if f = g and xs.length = ys.length then
+              result := true
+              from let i := 0 until i = xs.length do
+                if find(node(xs.get(i))) /= find(node(ys.get(i))) then
+                  result := false
+                end
+                i := i + 1
+              end
+            end
+          _ then result := false
+        end
+      _ then result := false
+    end
+  end
+
+  -- Merge every two congruent nodes, until there are none left to merge.
+  close
+  do
+    let changed := true
+    from until not changed do
+      changed := false
+      from let m := 0 until m = nodes.length do
+        from let n := m + 1 until n = nodes.length do
+          if find(m) /= find(n) and congruent(m, n) then
+            join(m, n)
+            changed := true
+          end
+          n := n + 1
+        end
+        m := m + 1
+      end
+    end
+  end
+
+  -- Are `a` and `b` known to be equal? The closure only knows of the
+  -- terms it has nodes for, so new ones mean closing again.
+  same(a, b: Term): Boolean
+  do
+    let before := nodes.length
+    let x := node(a)
+    let y := node(b)
+    if nodes.length > before then
+      close
+    end
+    result := find(x) = find(y)
+  end
+end
+
+-- EUF as a theory for the SAT solver: its atoms are equalities between
+-- terms that are not Booleans.
+class Euf_Theory
+inherit Explaining_Theory
+create
+  make(c: Cnf)
+  do
+    Explaining_Theory.with_cnf(c)
+  end
+feature
+  owns(v: Integer): Boolean
+  do
+    match cnf.atoms.get(v) of
+      Op(name, args) then result := name = "=" and sort_of(args.get(0)) /= "Bool"
+      _ then result := false
+    end
+  end
+
+  -- Merge what the true equalities say, close, then see whether a false
+  -- one has its two sides in one class.
+  consistent(lits: Array[Integer], complete: Boolean): Boolean
+  do
+    let c := create Closure.make
+    across lits as l do
+      match cnf.atoms.get(l.abs) of
+        Op(args) then
+          if l > 0 then
+            c.merge(args.get(0), args.get(1))
+          else
+            let a := c.node(args.get(0))
+            let b := c.node(args.get(1))
+          end
+        _ then
+          do
+          end
+      end
+    end
+    c.close
+    result := true
+    across lits as l do
+      if l < 0 then
+        match cnf.atoms.get(l.abs) of
+          Op(args) then
+            if c.same(args.get(0), args.get(1)) then
+              result := false
+            end
+          _ then
+            do
+            end
+        end
+      end
+    end
+  end
+end
+
+-- Ackermann's reduction: each application, such as f(a), becomes a
+-- variable, f#1; and for each two applications of one function, a
+-- formula says that equal arguments give equal results.
+class Ackermann
+create
+  make
+  do
+    funs := []
+    arguments := []
+    vars := []
+    index := {}
+  end
+feature
+  -- for application k: the function, the arguments (themselves without
+  -- applications), and the variable standing for it
+  funs: Array[String]
+  arguments: Array[Array[Term]]
+  vars: Array[Term]
+  index: Map[String, Integer]
+
+  -- The variable for `fun(args)`, made if need be.
+  variable_for(fun: String, args: Array[Term], sort: String): Term
+  do
+    let key := fun + "(" + list_text(args) + ")"
+    if index.contains_key(key) then
+      result := vars.get(index.get(key))
+    else
+      result := create Var.make(fun + "#" + (vars.length + 1).to_string, sort)
+      funs.add(fun)
+      arguments.add(args)
+      vars.add(result)
+      index.put(key, vars.length - 1)
+    end
+  end
+
+  -- `t` with each application replaced by its variable, innermost first.
+  replace(t: Term): Term
+  do
+    match t of
+      App(fun, args, sort) then result := variable_for(fun, replace_all(args), sort)
+      Op(name, args) then result := create Op.make(name, replace_all(args))
+      _ then result := t
+    end
+  end
+
+  replace_all(ts: Array[Term]): Array[Term]
+  do
+    result := []
+    across ts as t do
+      result.add(replace(t))
+    end
+  end
+
+  -- For each two applications of one function: if their arguments are
+  -- equal, so are they.
+  constraints: Term
+  do
+    let rules: Array[Term] := []
+    from let i := 0 until i = vars.length do
+      from let j := i + 1 until j = vars.length do
+        if funs.get(i) = funs.get(j) and arguments.get(i).length = arguments.get(j).length then
+          let equal_args: Array[Term] := []
+          from let k := 0 until k = arguments.get(i).length do
+            equal_args.add(op2("=", arguments.get(i).get(k), arguments.get(j).get(k)))
+            k := k + 1
+          end
+          rules.add(imply(conj_all(equal_args), op2("=", vars.get(i), vars.get(j))))
+        end
+        j := j + 1
+      end
+      i := i + 1
+    end
+    result := conj_all(rules)
+  end
+end

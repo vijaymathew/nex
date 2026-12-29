@@ -1,0 +1,106 @@
+% ===========================================================================
+\chapter{Setting up}\label{ch:setup}
+
+Make a folder for the project, with a folder inside it for the programs we
+will prove, and go into it. Every file in this tutorial goes in one of the
+two.
+
+\begin{shell}
+mkdir tiny_prover
+cd tiny_prover
+mkdir samples
+\end{shell}
+
+\section{Two routines to prove}
+
+The first sample is the routine from Chapter~\ref{ch:intro}:
+
+\begin{newfile}{samples/middle.nex}
+function middle(low, high: Integer): Integer
+require
+  ordered: 0 <= low and low <= high
+do
+  result := (low + high) / 2
+ensure
+  between: low <= result and result <= high
+end
+\end{newfile}
+
+The second keeps a number within bounds. It is what most people would
+write, and it too has a bug, of a different kind: we will meet it in
+Chapter~\ref{ch:symbols}.
+
+\begin{newfile}{samples/clamp.nex}
+function clamp(x, low, high: Integer): Integer
+do
+  if x < low then
+    result := low
+  elseif x > high then
+    result := high
+  else
+    result := x
+  end
+ensure
+  in_range: low <= result and result <= high
+end
+\end{newfile}
+
+Both are ordinary Nex. You can run them, call them, and give them to
+\code{nex verify}. Our prover will read exactly these files.
+
+\section{The files}
+
+The prover is split into one file per idea, each building on the ones
+before it with \code{intern}, which makes everything one Nex file defines
+available in another:
+
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\code{terms.nex} & formulas as data & Chapter~\ref{ch:terms} \\
+\code{lexer.nex}, \code{parser.nex} & reading a Nex routine & Chapter~\ref{ch:reading} \\
+\code{symbolic.nex} & running it on symbols; obligations & Chapters~\ref{ch:symbols}, \ref{ch:loops} \\
+\code{sat.nex} & trying every assignment; DPLL & Chapters~\ref{ch:brute}, \ref{ch:dpll} \\
+\code{cnf.nex} & formulas as clauses & Chapter~\ref{ch:clauses} \\
+\code{cdcl.nex} & conflict-driven clause learning & Chapter~\ref{ch:cdcl} \\
+\code{theory.nex} & what a theory solver does & Chapter~\ref{ch:theories} \\
+\code{euf.nex} & equality and functions & Chapter~\ref{ch:equality} \\
+\code{arith.nex} & linear arithmetic & Chapter~\ref{ch:arithmetic} \\
+\code{smt.nex} & the SAT solver and a theory together & Chapter~\ref{ch:dpllt} \\
+\code{tiny_prove.nex} & the command line & Chapter~\ref{ch:prove} \\
+\code{checks.nex} & checks of all of the above & Chapter~\ref{ch:prove} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Along the way we write small throwaway programs, called \code{try_}
+something, to see each piece work. Run any of them with \code{nex}:
+
+\begin{shell}
+nex try_terms.nex
+\end{shell}
+
+A Nex program is compiled before it runs, which takes a few seconds; after
+that, our solver answers the questions in this tutorial in well under a
+second each.
+
+Every Nex program has a ready-made \code{console}, and
+\code{console.print_line("hello")} prints the text as it is, on a line of
+its own. The try programs print that way.
+
+\section{Two words}
+
+Two words will come up again and again, so here they are once, plainly.
+
+A \emph{formula} is a condition, written in symbols, that is true or false
+once its variables have values: \code{low <= high} is a formula; it is
+true when \code{low} is 2 and \code{high} is 8, and false when they are
+the other way round.
+
+A formula is \emph{satisfiable} when some values for its variables make it
+true, and \emph{unsatisfiable} when none do. Values that make a formula
+true are called a \emph{model} of it; the solver's job is to find a model
+or show that there is none. \code{x < y} is satisfiable (take 1 and 2);
+\code{x < y and y < x} is unsatisfiable, and the second half of this
+tutorial is about how a program can be sure of that without trying every
+pair of numbers.

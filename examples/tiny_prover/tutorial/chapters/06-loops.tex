@@ -1,0 +1,384 @@
+% ===========================================================================
+\chapter{Loops and calls}\label{ch:loops}
+
+Two things are still missing from our symbolic run: loops and calls. Both
+raise the same problem, and both get the same answer, the one at the heart
+of design by contract. We cannot follow a loop through all its passes, nor
+a call into everything it might do. So we let a contract stand for them:
+an invariant for the loop, and the callee's \code{require} and
+\code{ensure} for the call.
+
+Here is a routine with a loop, our third sample. It adds \code{b} to
+\code{a} by counting up, one at a time:
+
+\begin{newfile}{samples/add.nex}
+-- a + b, counting up from a, one at a time.
+function add(a, b: Integer): Integer
+require
+  counts_up: b >= 0
+  fits: a <= Integer.MAX - b
+do
+  result := a
+  from
+    let i := 0
+  invariant
+    counted: 0 <= i and i <= b
+    so_far: result = a + i
+  variant
+    b - i
+  until
+    i = b
+  do
+    result := result + 1
+    i := i + 1
+  end
+ensure
+  sum: result = a + b
+end
+\end{newfile}
+
+\section{Why a loop needs an invariant}
+
+On numbers, a loop is easy: run it until \code{until} holds. On symbols it
+is not, because how many passes the loop makes depends on the inputs. For
+\code{b} equal to 3 it makes three passes, for \code{b} equal to a million
+it makes a million, and we want to know about every \code{b} at once. We
+cannot follow every number of passes, one after another.
+
+An invariant gets around this. It is a condition that holds every time the
+loop is about to test \code{until}: when it starts, and after each pass.
+If we know that much, we can reason about \emph{one} pass, starting
+anywhere the invariant allows, instead of all of them. Three things must
+be checked, and then one thing is known:
+
+\begin{enumerate}[itemsep=0.2em]
+  \item \textbf{It holds when the loop starts.} Here, after \code{let i :=
+    0} and \code{result := a}: is \code{0 <= i and i <= b} true, and is
+    \code{result = a + i}? Each clause is an obligation.
+  \item \textbf{A pass keeps it.} Take \emph{any} state where the
+    invariant holds and \code{until} is false. Run the body once. Does the
+    invariant hold again? If it does, then by the first point and this
+    one, it holds after one pass, after two, after any number: the
+    reasoning of a proof by induction.
+  \item \textbf{The variant shows the loop ends.} The variant
+    \code{b - i} is an integer that is never negative where a pass starts,
+    and that each pass makes smaller. An integer cannot get smaller for
+    ever without going below 0, so the loop stops.
+  \item \textbf{After the loop}, the invariant holds, and so does
+    \code{until}. Here, \code{result = a + i} and \code{i = b} give
+    \code{result = a + b}: the postcondition.
+\end{enumerate}
+
+``Any state where the invariant holds'' is where symbols shine. Each
+variable the body assigns, here \code{result} and \code{i}, is given a
+\emph{fresh} variable, \texttt{result\#1} and \texttt{i\#2}, a value nothing is
+known of. Then the invariant is assumed of them. The state now stands for
+the top of every pass at once: the first, the hundredth, and the last,
+when \code{until} holds and the loop ends. Variables the loop does not
+assign, such as \code{a} and \code{b}, keep their terms.
+
+This is why a loop without an invariant leaves so little known. Then the
+invariant is \code{true}, and after the loop, \code{result} is a fresh
+variable of which nothing is known but that \code{until} holds. The
+postcondition cannot be proved, and nor can much else.
+
+\section{The loop, in code}
+
+Here is the real \code{run_loop}, with the helper that finds the
+variables a loop assigns. Replace the placeholder of
+Chapter~\ref{ch:symbols} with it:
+
+\begin{replace}{symbolic.nex}{the run_loop placeholder}{  -- Loops: Chapter 6.|  run_loop(line: Integer, init: Array[Stmt], invs: Array[Clause], vars: Array[Clause],|           stop: Term, body: Array[Stmt], s: State)|  do|    raise "line " + line.to_string + ": loops come in Chapter 6"|  end}
+  -- Names that statements `ss` assign, without declaring them.
+  assigned(ss: Array[Stmt]): Array[String]
+  do
+    result := []
+    across ss as st do
+      let more: Array[String] := []
+      match st of
+        Assign(name, declares) then
+          if not declares then
+            more.add(name)
+          end
+        If_Stmt(then_part, else_part) then more := assigned(then_part).concat(assigned(else_part))
+        Loop(init, body) then more := assigned(init).concat(assigned(body))
+        _ then more := []
+      end
+      across more as n do
+        if not result.contains(n) then
+          result.add(n)
+        end
+      end
+    end
+  end
+
+  -- A loop may make any number of passes, so its invariant stands for
+  -- them: it must hold when the loop starts, and again after a pass that
+  -- starts anywhere it holds and `until` is false. After the loop, what
+  -- the loop changes is known only through the invariant and `until`.
+  run_loop(line: Integer, init: Array[Stmt], invs: Array[Clause], vars: Array[Clause],
+           stop: Term, body: Array[Stmt], s: State)
+  do
+    run_statements(init, s)
+    let changed: Array[String] := []
+    across assigned(body) as n do
+      if s.values.contains_key(n) then
+        changed.add(n)
+      end
+    end
+    if invs.is_empty then
+      remark("line " + line.to_string + ": this loop has no invariant, so after it nothing is known of "
+           + names_text(changed) + " but that `until` holds")
+    end
+    if vars.is_empty then
+      remark("line " + line.to_string + ": this loop has no variant, so nothing shows it ends")
+    end
+    across invs as c do
+      oblige(value_of(c.cond, s, c.line, true), c.text + ", when the loop starts", s, c.line)
+    end
+    -- The top of some pass, or the end: what the loop changes is anything
+    -- the invariant allows.
+    let top := s.copy
+    top.set_doubt("what the loop at line " + line.to_string + " does is known only through its invariant")
+    across changed as n do
+      let v := fresh_var(n, sort_of(s.values.get(n)))
+      top.set(n, v)
+      if sort_of(v) = "Int" then
+        top.assume(fits(v))
+      end
+    end
+    across invs as c do
+      top.assume(value_of(c.cond, top, c.line, true))
+    end
+    let done := value_of(stop, top, line, false)
+    -- one more pass; the variant is worked out, as the program does,
+    -- where it starts
+    let pass := top.copy
+    pass.assume(negate(done))
+    across vars as v do
+      let before := value_of(v.cond, pass, v.line, false)
+      oblige(op2(">=", before, int_lit(0)), "variant `" + term_text(v.cond) + "` is not negative", pass, v.line)
+      pass.set("variant before the pass", before)
+    end
+    run_statements(body, pass)
+    across invs as c do
+      oblige(value_of(c.cond, pass, c.line, true), c.text + ", after each pass", pass, c.line)
+    end
+    across vars as v do
+      oblige(op2("<", value_of(v.cond, pass, v.line, true), pass.values.get("variant before the pass")),
+             "each pass makes variant `" + term_text(v.cond) + "` smaller", pass, v.line)
+    end
+    -- after the loop
+    top.assume(done)
+    s.become(top)
+  end
+\end{replace}
+
+The state \code{top} is the top of some pass, or the end. Its
+\code{until} is worked out once, there, with its own obligations. Then
+\code{pass} adds that \code{until} is false, and runs the body once: its
+obligations, such as \code{result + 1} fitting, are checked for every
+state a pass can start in. The variant's value where the pass starts is
+kept in the state under a name no program can use, so that it can be
+compared with its value after the pass. The program works the variant out
+where each pass starts, with its own arithmetic, so that is where its
+operations must fit in an \code{Integer}; the comparison after the pass
+is a contract's, and exact. Finally, the state after the loop
+is \code{top} with \code{until} true.
+
+The state \code{top} also gets a \emph{doubt}. Its facts allow every state
+the invariant allows, including some that no real run reaches. When the
+invariant says too little, the solver may find values that break an
+obligation in such an unreachable state. Those values are no real
+counterexample, and the doubt is how our report will know to say so.
+
+\section{Calls}
+
+Our fourth sample has two routines, one calling the other:
+
+\begin{newfile}{samples/largest.nex}
+function larger(a, b: Integer): Integer
+do
+  if a >= b then
+    result := a
+  else
+    result := b
+  end
+ensure
+  above_a: result >= a
+  above_b: result >= b
+  one_of_them: result = a or result = b
+end
+
+function largest(a, b, c: Integer): Integer
+do
+  result := larger(larger(a, b), c)
+ensure
+  above_all: result >= a and result >= b and result >= c
+  one_of_them: result = a or result = b or result = c
+end
+\end{newfile}
+
+To prove \code{largest}, we could follow each call into the body of
+\code{larger}. That works for a small routine, but not for one that loops,
+nor one that calls itself. Instead, a call is judged by the callee's
+contract, as a caller of \code{larger} would read it:
+
+\begin{itemize}[itemsep=0.1em]
+  \item the callee's precondition, with its parameters replaced by the
+    arguments, is an obligation of the caller, where the call is;
+  \item what the call returns is a value nothing is known of, except that
+    the same arguments give the same result: an application,
+    \code{larger(a, b)}, of a function nothing is known of;
+  \item the callee's postcondition, with its parameters replaced by the
+    arguments and \code{result} by that application, is assumed after the
+    call.
+\end{itemize}
+
+So after \code{larger(larger(a, b), c)}, all we know of the result is what
+\code{larger} promises: it is at least each of its arguments, and is one
+of them. That is enough to prove \code{largest}. Each routine is proved
+once, on its own, and its contract is all its callers need. This is what
+lets verification grow to large programs.
+
+The postcondition is assumed only because \code{larger}'s own proof shows
+it, so a call has a doubt too: if \code{larger} promises too little, the
+solver may find a value for \code{larger(a, b)} that \code{larger} never
+returns.
+
+A routine with a \code{variant} that calls itself gets one more
+obligation at each such call: the variant of the call is at least 0, and
+less than the variant where the routine started. As with a loop, this
+shows the recursion ends.
+
+Replace the placeholder \code{call_value} with:
+
+\begin{replace}{symbolic.nex}{the call_value placeholder}{  -- What a call gives: Chapter 6.|  call_value(e: Term, fun: String, args: Array[Term], s: State, line: Integer, exact: Boolean): Term|  do|    raise "line " + line.to_string + ": calls come in Chapter 6"|  end}
+  -- What a call gives. The call is judged by the callee's contract: its
+  -- precondition must hold here, and its postcondition holds after it.
+  -- What it returns is otherwise a value nothing is known of, the same
+  -- for the same arguments: an application of a function `fun`.
+  call_value(e: Term, fun: String, args: Array[Term], s: State, line: Integer, exact: Boolean): Term
+  do
+    if not routines.contains_key(fun) then
+      raise "line " + line.to_string + ": unknown function " + fun
+    end
+    let callee := routines.get(fun)
+    if callee.returns = "" or args.length /= callee.params.length then
+      raise "line " + line.to_string + ": " + fun + " cannot be called this way"
+    end
+    -- the callee's view: its parameters are the arguments
+    let inside := create State.make
+    from let i := 0 until i = args.length do
+      inside.set(callee.params.get(i).name, value_of(args.get(i), s, line, exact))
+      i := i + 1
+    end
+    across s.facts as f do
+      inside.assume(f)
+    end
+    across callee.requires as c do
+      oblige(value_of(c.cond, inside, line, true),
+             "`" + term_text(e) + "` meets the precondition of " + fun + ", " + c.text, s, line)
+    end
+    if fun = current.name and not current.variants.is_empty then
+      let v := current.variants.get(0)
+      let start := create State.make
+      across entry.keys as k do
+        start.set(k, entry.get(k))
+      end
+      let before := value_of(v, start, line, true)
+      let now := value_of(v, inside, line, true)
+      oblige(conj(op2("<=", int_lit(0), now), op2("<", now, before)),
+             "the recursion ends: `" + term_text(e) + "` makes the variant of " + fun
+             + " smaller, and not below 0", s, line)
+    end
+    let values: Array[Term] := []
+    across callee.params as p do
+      values.add(inside.values.get(p.name))
+    end
+    result := create App.make(fun, values, callee.returns)
+    s.set_doubt("what " + fun + " returns is known only through its postcondition")
+    inside.set(result_name(), result)
+    -- what the postcondition needs is checked in the callee's own proof
+    let kept := obligations.length
+    across callee.ensures as c do
+      s.assume(value_of(c.cond, inside, line, true))
+    end
+    drop_obligations_after(kept)
+  end
+\end{replace}
+
+The callee's view of the call is a state, \code{inside}, in which its
+parameters hold the arguments' terms; its contract is evaluated there.
+What evaluating the postcondition might itself need, such as a divisor
+that is not 0, is checked in the callee's own proof, so those obligations
+are dropped.
+
+\section{Try it}
+
+Print the obligations of \code{add} and \code{largest}. Then take the loop
+of \code{add} without its invariant and variant, and look at what is
+assumed where its obligations are:
+
+\begin{tryit}{try_loops.nex}
+intern Symbolic
+intern io/Path
+
+function show(file: String)
+do
+  let routines := parse_program(create Path.make(file).read_text)
+  let ex := create Executor.make(routines)
+  across routines as r do
+    ex.run(r)
+    console.print_line(r.header + ": " + ex.obligations.length.to_string + " obligations")
+    across ex.obligations as o do
+      console.print_line("  line " + o.line.to_string + ": " + o.what)
+    end
+    across ex.notes as n do
+      console.print_line("  note: " + n)
+    end
+  end
+end
+
+show("samples/add.nex")
+show("samples/largest.nex")
+
+-- the loop of add, without its invariant and variant
+let ex := create Executor.make(parse_program("function count(b: Integer): Integer
+require
+  counts_up: b >= 0
+do
+  from
+    let i := 0
+  until
+    i = b
+  do
+    result := result + 1
+    i := i + 1
+  end
+ensure
+  counted: result = b
+end"))
+ex.run(ex.routines.get("count"))
+across ex.obligations as o do
+  console.print_line("  line " + o.line.to_string + ": " + o.what)
+  console.print_line("    assuming " + term_text(o.assumed))
+end
+across ex.notes as n do
+  console.print_line("  note: " + n)
+end
+\end{tryit}
+\tryoutput{try_loops}
+
+\code{add} has ten obligations: two clauses when the loop starts; the
+variant, which the program works out where each pass starts, so it must
+fit in an \code{Integer}, and must not be negative; two additions in the
+body; two clauses after a pass; the variant again, smaller now; and the
+postcondition. Each is something a test could only sample.
+Without the invariant, look at what is known after the loop:
+\texttt{result\#1} fits in an \code{Integer}, \texttt{i\#2 = b}, and nothing
+else. \code{result = b} cannot follow from that, and the notes say why.
+
+We have now turned routines into questions. Each obligation asks: is
+there a model of \emph{assumption} \code{and not} \emph{goal}? Part~III
+starts building the program that answers.

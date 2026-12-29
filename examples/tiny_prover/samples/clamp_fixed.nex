@@ -1,0 +1,14 @@
+function clamp(x, low, high: Integer): Integer
+require
+  ordered: low <= high
+do
+  if x < low then
+    result := low
+  elseif x > high then
+    result := high
+  else
+    result := x
+  end
+ensure
+  in_range: low <= result and result <= high
+end

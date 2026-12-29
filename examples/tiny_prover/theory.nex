@@ -1,0 +1,118 @@
+-- theory.nex: what a theory solver does for the SAT solver. It reads the
+-- literals the SAT solver has made true, and says whether they can all
+-- hold together; when they cannot, it says why, as a clause.
+
+intern Cnf
+intern Cdcl
+
+-- A theory that only has to say whether some literals can hold
+-- together. It finds the reason for a conflict itself, by leaving the
+-- literals out one at a time and keeping out each one the conflict does
+-- not need.
+deferred class Explaining_Theory
+inherit Theory
+create
+  with_cnf(c: Cnf)
+  do
+    cnf := c
+  end
+feature
+  -- What each variable of the SAT problem stands for.
+  cnf: Cnf
+  -- How many times `consistent` was asked.
+  checks: Integer
+
+  -- Is variable `v` an atom this theory knows about?
+  owns(v: Integer): Boolean deferred
+
+  -- Can the literals `lits`, all of atoms this theory owns, hold
+  -- together? `complete` says the SAT solver has given every variable a
+  -- value.
+  consistent(lits: Array[Integer], complete: Boolean): Boolean deferred
+
+  conflict(trail: Array[Integer], complete: Boolean): Array[Integer]
+  do
+    let mine: Array[Integer] := []
+    across trail as l do
+      if owns(l.abs) then
+        mine.add(l)
+      end
+    end
+    checks := checks + 1
+    if consistent(mine, complete) or gave_up then
+      result := []
+    else
+      -- leave each literal out in turn, and keep it out if the rest
+      -- still cannot hold together
+      let core := mine
+      let i := 0
+      from until i = core.length do
+        let without := core.take(i).concat(core.drop(i + 1))
+        checks := checks + 1
+        if not consistent(without, complete) and not gave_up then
+          core := without
+        else
+          set_gave_up(false)
+          i := i + 1
+        end
+      end
+      -- they cannot all be true: at least one is false
+      result := core.map(fn (l: Integer): Integer do result := -l end)
+    end
+  end
+end
+
+-- A theory small enough to see whole: atoms `x = 3`, saying a variable
+-- has a value. A variable has only one value.
+class One_Value_Theory
+inherit Explaining_Theory
+create
+  make(c: Cnf)
+  do
+    Explaining_Theory.with_cnf(c)
+  end
+feature
+  -- The variable and the value an atom `x = 3` (or `3 = x`) names, as
+  -- ["x", "3"]; [] for any other atom.
+  parts(v: Integer): Array[String]
+  do
+    result := []
+    match cnf.atoms.get(v) of
+      Op(name, args) if name = "=" then
+        match args.get(0) of
+          Var(name as x) then
+            match args.get(1) of
+              Int_Lit(value) then result := [x, value.to_string]
+              _ then result := []
+            end
+          Int_Lit(value) then
+            match args.get(1) of
+              Var(name as x) then result := [x, value.to_string]
+              _ then result := []
+            end
+          _ then result := []
+        end
+      _ then result := []
+    end
+  end
+
+  owns(v: Integer): Boolean
+  do
+    result := not parts(v).is_empty
+  end
+
+  consistent(lits: Array[Integer], complete: Boolean): Boolean
+  do
+    result := true
+    let value_of: Map[String, String] := {}
+    across lits as l do
+      if l > 0 then
+        let p := parts(l)
+        if value_of.contains_key(p.get(0)) and value_of.get(p.get(0)) /= p.get(1) then
+          result := false
+        end
+        value_of.put(p.get(0), p.get(1))
+      end
+    end
+  end
+end

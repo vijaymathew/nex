@@ -1,0 +1,133 @@
+% ===========================================================================
+\chapter{What Z3 adds}\label{ch:z3}
+
+Our solver and Z3 are built on the same plan: a CDCL solver for the logic,
+theory solvers for the meaning of the atoms, clauses passed between them.
+Z3 is the work of Leonardo de Moura, Nikolaj Bj{\o}rner and many others over
+many years. It is faster than ours by orders of magnitude, and it knows
+far more. This chapter is a tour of the difference, so that when you meet
+these words you know where each fits in the picture you now have.
+
+\section{A faster SAT solver}
+
+\begin{description}[style=nextline, leftmargin=1.2em, itemsep=0.4em]
+  \item[Watched literals.] Our propagation scans every clause, over and
+    over. But a clause can only force a literal, or clash, when all but
+    one of its literals are false. So a real solver watches just two
+    literals of each clause that are not false, and looks at a clause only
+    when one of its two watched literals becomes false. Most assignments
+    touch no clause at all, and nothing has to be done when the solver
+    jumps back. This one idea, from the solver Chaff in 2001, made
+    propagation many times faster.
+  \item[Fading activity.] Our solver counts how often each variable was in
+    a conflict. Real solvers make older conflicts count for less, by
+    growing the amount they add a little after each conflict, so that the
+    search follows the conflicts of the moment. This is the VSIDS
+    heuristic, also from Chaff.
+  \item[Restarts.] Now and then, a real solver throws away all its
+    guesses, keeps the clauses it learned, and starts again. With what it
+    has learned, the new search often goes much better. Solvers also
+    remember the value each variable last had (\emph{phase saving}), so a
+    restart does not lose the good parts of the old assignment.
+  \item[Forgetting.] Learned clauses pile up, and propagation slows as
+    they do. Solvers delete those that have not helped lately, keeping
+    the short ones and those that involve few decision levels.
+  \item[Simplifying first.] Before any search, Z3 rewrites the formula:
+    it folds constants, removes variables that are defined by an equation,
+    solves what can be solved at once. Many obligations of programs
+    disappear at this stage, never reaching the search.
+\end{description}
+
+\section{Better theories}
+
+\begin{description}[style=nextline, leftmargin=1.2em, itemsep=0.4em]
+  \item[Simplex.] Z3's arithmetic is a version of the simplex method
+    designed for SMT by Bruno Dutertre and Leonardo de Moura in 2006. It
+    keeps a tableau of the constraints, and when the SAT solver makes an
+    atom true, it tightens one bound and repairs the assignment in a few
+    steps; when the SAT solver jumps back, it loosens the bound again, for
+    almost nothing. Fourier--Motzkin, which redoes its work from the start
+    each time, cannot compete.
+  \item[Explanations for free.] When simplex finds a clash, the rows of
+    its tableau say which bounds were involved. The theory returns a short
+    clause at once, with none of our deletion-based searching.
+  \item[Theory propagation.] Our theory only reports clashes. Z3's also
+    tells the SAT solver what follows: once \code{x <= 3} is true,
+    \code{x <= 5} must be true too, and the theory says so before the SAT
+    solver can guess otherwise. A clash that never happens costs nothing.
+  \item[Cuts.] On top of branch and bound, Z3 adds \emph{cutting
+    planes}: constraints that every whole-number solution satisfies, but
+    that cut off the fractional answer simplex found. They often close a
+    search that splitting alone would take long to finish.
+  \item[Several theories at once.] Instead of Ackermann's reduction, Z3
+    keeps each theory separate and has them exchange the equalities they
+    learn between shared terms, a scheme that grew from the one of Nelson
+    and Oppen. That scales to many calls, and to theories of quite
+    different kinds working together.
+\end{description}
+
+\section{More theories}
+
+\begin{description}[style=nextline, leftmargin=1.2em, itemsep=0.4em]
+  \item[Arrays.] An array is a function from indexes to values, with one
+    rule beyond EUF's: after \code{a[i] := v}, reading at \code{j} gives
+    \code{v} if \code{i = j}, and \code{a[j]} as it was otherwise. That is
+    how \code{nex verify} reasons about indexes.
+  \item[Bit-vectors.] Machine integers with their real overflow and bit
+    operations. Z3 mostly turns them into clauses, one Boolean variable
+    per bit, and hands them to the SAT solver: \emph{bit-blasting}.
+  \item[Strings and sequences.] Length, concatenation, searching, and
+    conversion to and from numbers; \code{nex verify} uses these for
+    \code{String} preconditions.
+  \item[Datatypes, floating point, real numbers] and more, each with
+    its own theory solver in the same framework.
+\end{description}
+
+\section{Quantifiers}
+
+Contracts sometimes say \emph{for all}: \emph{every element of the
+array is positive}. A formula with \code{forall} is not a list of facts
+about particular values, and no theory solver decides it directly. Z3
+handles it by \emph{instantiation}: it picks particular values for the
+bound variable, and adds the facts they give, as ordinary formulas. Which
+values? \emph{E-matching} uses patterns, called triggers: whenever a term
+that matches the pattern appears, such as \code{a[k]}, the quantifier is
+instantiated with \code{k}. \emph{Model-based} instantiation builds a
+candidate model and then looks for a value the quantifier fails at. Both
+work well in practice and neither is complete: with quantifiers, a solver
+may answer \emph{unknown}, or keep instantiating for ever.
+
+\section{Nonlinear arithmetic}
+
+Products of variables, which our solver gave up on, Z3 attacks with
+several methods: one that reasons about polynomials exactly, over the
+real numbers (nlsat, by Dejan Jovanovi\'c and Leonardo de Moura), and,
+over the integers, by adding linear facts about products, such as
+\emph{if both are positive, so is their product}, as they are needed. The
+integer case is undecidable, so no method always works, and
+\emph{unknown} remains a possible answer.
+
+\section{Knowing when to stop}
+
+Some questions take a solver longer than anyone will wait, and some it
+can never decide. So \code{nex verify} gives each question a budget. Not a
+budget of time, which would make the answer depend on how fast the
+computer is, but of Z3's own count of its work, its \emph{resource limit}.
+The same question gets the same answer on any machine. It also fixes Z3's
+random seed, since a solver's choices, such as which variable to guess,
+can depend on one. When the budget runs out, the obligation is
+\emph{unknown}. That is the honest answer: it says nothing about whether
+the routine is right, only that this solver, in this budget, could not
+tell.
+
+\section{Believing the answer}
+
+\emph{Unsat} from Z3 is trusted: Z3 is very well tested, and a proof
+depends on it. A model is easier to check, so \code{nex verify} checks
+it, as ours checks its models against the formula. More than that: it
+runs the routine on the values Z3 found. If the run breaks the routine,
+the failure is certain, whatever doubts the obligation had; if it does
+not, the obligation is \emph{unknown}, and the report says what Z3 found
+and why it may not be real. That is why every \emph{FAILED} in a report
+of \code{nex verify} comes with a call that you can run yourself, and see
+fail.

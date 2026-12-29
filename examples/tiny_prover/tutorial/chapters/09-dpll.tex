@@ -1,0 +1,257 @@
+% ===========================================================================
+\chapter{DPLL}\label{ch:dpll}
+
+In 1962 Martin Davis, George Logemann and Donald Loveland described a
+search for SAT that is still, sixty years later, the skeleton of every
+SAT solver. It is named DPLL after them and Hilary Putnam, whose earlier
+work with Davis it grew from. It works on clauses, and it combines two
+moves.
+
+\begin{description}[style=nextline, leftmargin=1.2em, itemsep=0.4em]
+  \item[Unit propagation.] Look for a clause in which every literal is
+    false but one, which has no value yet. That literal must be true, so
+    make it true. That may leave another clause with one literal open, so
+    repeat, until no clause forces anything. If a clause ends up with
+    \emph{every} literal false, the assignment so far cannot be finished:
+    that is a \emph{conflict}.
+  \item[Decide and backtrack.] When nothing more is forced, guess: give
+    some open variable a value, and carry on. If that leads to a conflict,
+    undo the guess, and try the other value. If both values lead to a
+    conflict, then the guess before this one was wrong too, and so on
+    back.
+\end{description}
+
+The search ends in one of two ways. If every clause is true, the
+assignment is a model: the formula is satisfiable. If every guess has had
+both of its values tried and each ended in a conflict (or there was a
+conflict before any guess at all), there is no model.
+
+The difference from the truth table is propagation. A truth table gives
+every variable a value before it looks at the formula. DPLL looks after
+every step, and most of the values it gives are not guesses at all, but
+forced. In practice, on problems from the real world, almost all of them
+are.
+
+\section{DPLL in code}
+
+An assignment is an array with an entry per variable: 1 for true, $-1$
+for false, 0 for no value yet. A literal's value is its variable's,
+negated when the literal is negative.
+
+\begin{append}{sat.nex}
+-- 1 for a positive literal, -1 for a negative one.
+function sign_of(l: Integer): Integer
+do
+  if l > 0 then
+    result := 1
+  else
+    result := -1
+  end
+end
+
+-- The value of literal `l` when variable k has value values.get(k):
+-- 1 for true, -1 for false, 0 for not decided yet.
+function value_of_literal(values: Array[Integer], l: Integer): Integer
+do
+  if l > 0 then
+    result := values.get(l)
+  else
+    result := -values.get(-l)
+  end
+end
+\end{append}
+
+Propagation goes over the clauses, again and again, until a pass forces
+nothing, or finds a clause with every literal false.
+
+\begin{append}{sat.nex}
+-- DPLL: propagate what the clauses force, then guess, and undo the
+-- guess when it leads to a clause with every literal false.
+class Dpll
+create
+  make(cs: Array[Array[Integer]], n: Integer)
+  do
+    clauses := cs
+    count := n
+    values := create Array.filled(n + 1, 0)
+  end
+feature
+  clauses: Array[Array[Integer]]
+  count: Integer
+  -- the assignment found, when there is one
+  values: Array[Integer]
+  decisions: Integer
+  propagations: Integer
+
+  -- Make every clause with one literal left that literal, until none
+  -- is left, or a clause has every literal false. False on such a
+  -- conflict.
+  propagate(vs: Array[Integer]): Boolean
+  do
+    result := true
+    let changed := true
+    from until not changed or not result do
+      changed := false
+      across clauses as c do
+        if result then
+          let open := 0
+          let last := 0
+          let satisfied := false
+          across c as l do
+            let v := value_of_literal(vs, l)
+            if v = 1 then
+              satisfied := true
+            elseif v = 0 then
+              open := open + 1
+              last := l
+            end
+          end
+          if not satisfied and open = 0 then
+            result := false
+          elseif not satisfied and open = 1 then
+            vs.set(last.abs, sign_of(last))
+            propagations := propagations + 1
+            changed := true
+          end
+        end
+      end
+    end
+  end
+\end{append}
+
+To guess, take a clause not yet true, and make one of its open literals
+true. If every clause is true, there is nothing left to guess, and we have
+a model. (Variables no clause needs may be left without a value; any
+value will do for them.)
+
+\begin{continued}{sat.nex}
+  -- A literal of a clause not yet true, or 0 when every clause is true.
+  choice(vs: Array[Integer]): Integer
+  do
+    result := 0
+    across clauses as c do
+      if result = 0 then
+        let satisfied := false
+        let open := 0
+        across c as l do
+          let v := value_of_literal(vs, l)
+          if v = 1 then
+            satisfied := true
+          elseif v = 0 and open = 0 then
+            open := l
+          end
+        end
+        if not satisfied then
+          result := open
+        end
+      end
+    end
+  end
+\end{continued}
+
+The search is recursive. It propagates, then guesses on a copy of the
+assignment, so that undoing the guess is just going back to the
+assignment before it.
+
+\begin{continued}{sat.nex}
+  -- Can the assignment `vs` be finished so that every clause holds?
+  search(vs: Array[Integer]): Boolean
+  do
+    if not propagate(vs) then
+      result := false
+    else
+      let l := choice(vs)
+      if l = 0 then
+        values := vs
+        result := true
+      else
+        decisions := decisions + 1
+        let guess := vs.clone
+        guess.set(l.abs, sign_of(l))
+        result := search(guess)
+        if not result then
+          let other := vs.clone
+          other.set(l.abs, -sign_of(l))
+          result := search(other)
+        end
+      end
+    end
+  end
+
+  solve: Boolean
+  do
+    result := search(create Array.filled(count + 1, 0))
+  end
+end
+\end{continued}
+
+\section{Try it}
+
+Solve the clauses of the last chapter, then the chain of equalities that
+took the truth table 16\,384 tries:
+
+\begin{tryit}{try_dpll.nex}
+intern Sat
+intern Cnf
+
+let a := bool_var("a")
+let b := bool_var("b")
+let c := bool_var("c")
+let f := conj(disj(a, b), conj(imply(a, c), negate(c)))
+let cnf := create Cnf.make
+cnf.add_formula(f)
+let d := create Dpll.make(cnf.clauses, cnf.count)
+console.print_line(d.solve.to_string + " " + d.values.to_string + ", after "
+                   + d.decisions.to_string + " decisions and "
+                   + d.propagations.to_string + " propagations")
+
+function chain(n: Integer): Term
+do
+  result := negate(op2("=", bool_var("v1"), bool_var("v" + n.to_string)))
+  from let i := 1 until i = n do
+    result := conj(op2("=", bool_var("v" + i.to_string), bool_var("v" + (i + 1).to_string)), result)
+    i := i + 1
+  end
+end
+
+across [4, 14, 100] as n do
+  let ch := create Cnf.make
+  ch.add_formula(chain(n))
+  let dc := create Dpll.make(ch.clauses, ch.count)
+  console.print_line(n.to_string + " variables, " + ch.clauses.length.to_string + " clauses: "
+                     + dc.solve.to_string + " after " + dc.decisions.to_string + " decisions")
+end
+\end{tryit}
+\tryoutput{try_dpll}
+
+The first formula needs no guess at all. The clause \code{[7]} forces
+variable 7, the whole formula, to be true. Then the clauses of its
+\code{and} force variables 3 and 6; those of 6 force 5 and \code{not c};
+\code{not (a implies c) or not a or c}, with 5 true and \code{c} false,
+forces \code{not a}; and \code{not (a or b) or a or b} then forces
+\code{b}. Seven propagations, and the model of Chapter~\ref{ch:brute}
+falls out.
+
+The chain needs one decision, whatever its length: 4 variables, 14, or
+100. DPLL guesses a value for one variable, and propagation runs along
+the chain to a conflict; it tries the other value, and propagation runs
+along the chain to a conflict again. Both values of one variable fail, so
+the formula is unsatisfiable. That is the reasoning a person would do,
+from Chapter~\ref{ch:brute}, done by a program.
+
+\section{Where DPLL goes wrong}
+
+DPLL is a great improvement, but it has a weakness, and it is easy to
+show. Suppose a formula has some variables that do not matter, and three
+variables, $x$, $y$ and $z$, with eight clauses that rule out each of the
+eight ways of choosing them. It is unsatisfiable because of $x$, $y$ and
+$z$ alone. But suppose DPLL happens to guess the unimportant variables
+first. It guesses them, reaches $x$, $y$ and $z$, finds a conflict, and
+backtracks: it undoes the \emph{last} guess, one of the unimportant ones,
+and tries its other value. Then it reaches $x$, $y$ and $z$ again, and
+finds the same conflict again. It will find it once for every way of
+choosing the unimportant variables: exponentially many times.
+
+The trouble is that DPLL forgets. Each conflict teaches it something,
+here, that $x$, $y$ and $z$ cannot be chosen in any way, and it throws the
+lesson away at once. The next chapter keeps it.

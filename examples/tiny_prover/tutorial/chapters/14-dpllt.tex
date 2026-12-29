@@ -1,0 +1,511 @@
+% ===========================================================================
+\chapter{DPLL(T)}\label{ch:dpllt}
+
+We have every part. This chapter joins them into a solver that takes any
+formula of Part~II, logic and arithmetic and calls mixed, and says
+whether it has a model:
+
+\begin{enumerate}[itemsep=0.2em]
+  \item \textbf{Purify} the formula, so that every atom is a linear
+    comparison or a Boolean variable;
+  \item turn it into \textbf{clauses}, with each comparison in the one
+    form of Chapter~\ref{ch:arithmetic};
+  \item let \textbf{CDCL} decide, asking the \textbf{arithmetic theory} as
+    it goes;
+  \item build a \textbf{model} from what they found, and \textbf{check}
+    it against the formula itself before believing it.
+\end{enumerate}
+
+\section{Purifying}
+
+The formulas of Part~II contain things the arithmetic theory cannot take:
+\code{when c then a else b end} of integers, division, calls, and
+sometimes products of variables. Each is given a name, a new variable,
+with formulas that say what the name stands for. This is called
+\emph{purifying} the formula.
+
+\begin{description}[style=nextline, leftmargin=1.2em, itemsep=0.3em]
+  \item[An \code{ite} of integers] becomes a variable \code{v}, with
+    \code{c implies v = a} and \code{not c implies v = b}. The case split
+    has moved from the arithmetic into the logic, where the SAT solver
+    does it.
+  \item[\code{n / k} and \texttt{n \% k}, for a constant \code{k}] become two
+    variables, \code{q} and \code{r}, with \code{n = k*q + r}, and
+    \code{r} between 0 and $|k|$ (on the side of 0 that \code{n} is on,
+    as Nex divides). That is linear: \code{k} is a constant.
+  \item[A call] becomes a variable, by Ackermann's reduction, as in
+    Chapter~\ref{ch:equality}.
+  \item[A product of two variables, or a division by one,] becomes a
+    variable too, as if it were a call of a function nothing is known of.
+    This throws away what multiplying means, so the answer is only an
+    approximation, and we note that it is.
+\end{description}
+
+The last needs a word. Arithmetic with products of variables, called
+\emph{nonlinear} arithmetic, is far harder: over the whole numbers, no
+program can decide it in every case, which is the famous answer to
+Hilbert's tenth problem. Z3 has methods that often work. Ours does the
+simplest thing that is still honest. If the solver finds no model even
+with \code{x * y} free to be anything, then there is none with real
+products either: the answer \emph{unsatisfiable} stands. But a model it
+finds may give \code{x * y} a value that is not the product of \code{x}
+and \code{y}. That is what the check at the end is for.
+
+\begin{newfile}{smt.nex}
+-- smt.nex: DPLL(T). The CDCL solver decides the Boolean structure of a
+-- formula; the arithmetic theory decides whether the comparisons it makes
+-- true can hold together, and when they cannot, gives it a clause to
+-- learn.
+
+intern Euf
+intern Arith
+
+-- Before solving, a formula is brought to a form whose atoms are linear
+-- comparisons, by naming what is not linear:
+--   - an integer `when c then a else b end` becomes a variable v, with
+--     `c implies v = a` and `not c implies v = b`;
+--   - `n / k` and `n % k` for a constant k become variables q and r, with
+--     n = k * q + r and r between 0 and k (or -k and 0 when n is
+--     negative), as Nex divides;
+--   - a call, and a product or quotient of two variables, becomes a
+--     variable too, by Ackermann's reduction. For a product, this forgets
+--     what multiplying means: the answer is then only an approximation.
+class Purifier
+create
+  make
+  do
+    definitions := []
+    ack := create Ackermann.make
+    approximated := []
+    divisions := {}
+    names := []
+  end
+feature
+  -- what the variables made stand for
+  definitions: Array[Term]
+  ack: Ackermann
+  -- the operations treated as functions nothing is known of
+  approximated: Array[String]
+  -- q and r for each division already named, by `n / k`
+  divisions: Map[String, Array[Term]]
+  -- the names of the variables made for `ite`, `/` and `%`
+  names: Array[String]
+
+  fresh(name: String): Term
+  do
+    names.add(name + "#" + (names.length + 1).to_string)
+    result := int_var(names.get(names.length - 1))
+  end
+
+  purify(t: Term): Term
+  do
+    match t of
+      App(fun, args, sort) then result := ack.variable_for(fun, purify_all(args), sort)
+      Op(name, args) then result := purify_op(t, name, purify_all(args))
+      _ then result := t
+    end
+  end
+
+  purify_all(ts: Array[Term]): Array[Term]
+  do
+    result := []
+    across ts as t do
+      result.add(purify(t))
+    end
+  end
+\end{newfile}
+
+\begin{continued}{smt.nex}
+  purify_op(t: Term, name: String, args: Array[Term]): Term
+  do
+    if name = "ite" and sort_of(args.get(1)) = "Int" then
+      result := fresh("ite")
+      definitions.add(imply(args.get(0), op2("=", result, args.get(1))))
+      definitions.add(imply(negate(args.get(0)), op2("=", result, args.get(2))))
+    elseif name = "*" and not is_constant(args.get(0)) and not is_constant(args.get(1)) then
+      result := opaque(t, name, args)
+    elseif name = "/" or name = "%" then
+      match args.get(1) of
+        Int_Lit(value) if value /= 0 then result := division(name, args.get(0), value)
+        Int_Lit then result := int_lit(0)
+        _ then result := opaque(t, name, args)
+      end
+    else
+      result := create Op.make(name, args)
+    end
+  end
+
+  -- An operation treated as a function nothing is known of.
+  opaque(t: Term, name: String, args: Array[Term]): Term
+  do
+    if not approximated.contains(term_text(t)) then
+      approximated.add(term_text(t))
+    end
+    result := ack.variable_for(name, args, "Int")
+  end
+\end{continued}
+
+\begin{continued}{smt.nex}
+  -- n / k or n % k, for a constant k other than 0.
+  division(name: String, n: Term, k: Integer): Term
+  do
+    let key := term_text(n) + " / " + k.to_string
+    if not divisions.contains_key(key) then
+      let q := fresh("q")
+      let r := fresh("r")
+      let size := int_lit(k.abs)
+      definitions.add(op2("=", n, op2("+", op2("*", int_lit(k), q), r)))
+      definitions.add(imply(op2(">=", n, int_lit(0)),
+                            conj(op2("<=", int_lit(0), r), op2("<", r, size))))
+      definitions.add(imply(op2("<", n, int_lit(0)),
+                            conj(op2("<", op1("neg", size), r), op2("<=", r, int_lit(0)))))
+      let qr: Array[Term] := [q, r]
+      divisions.put(key, qr)
+    end
+    if name = "/" then
+      result := divisions.get(key).get(0)
+    else
+      result := divisions.get(key).get(1)
+    end
+  end
+
+  -- The formula to solve in place of `t`: purified, with what its new
+  -- variables stand for.
+  prepare(t: Term): Term
+  do
+    let p := purify(t)
+    result := conj(conj(p, conj_all(definitions)), ack.constraints)
+  end
+end
+\end{continued}
+
+\section{Atoms the theory knows}
+
+The clauses are made as in Chapter~\ref{ch:clauses}, with one change:
+each comparison of integers is brought to the form \code{l <= 0},
+normalised, before it gets a variable. So \code{x < y},
+\code{x + 1 <= y} and \code{not (y <= x)} all become
+\code{x - y <= -1}, and get \emph{one} variable, which costs the SAT
+solver no thought to keep consistent. One more step makes even more
+atoms share: \code{x <= 3} and \code{x >= 4} are each other's negations,
+so they should be one variable, one literal positive, the other negative.
+We arrange it by always making the first multiple positive: \code{-x + 4
+<= 0}, which is \code{x >= 4}, is stored as \code{not (x <= 3)}. An
+equality of integers is two comparisons, \code{a <= b and b <= a}.
+
+\begin{append}{smt.nex}
+function is_comparison(name: String): Boolean
+do
+  result := ["<", "<=", ">", ">=", "=", "/="].contains(name)
+end
+
+-- Clauses whose atoms are linear constraints. Comparisons that say the
+-- same thing get the same variable: `x < y`, `x + 1 <= y` and
+-- `not (y <= x)` are all the constraint x - y <= -1.
+class Smt_Cnf
+inherit Cnf
+create
+  make
+  do
+    Cnf.make
+    linear := {}
+  end
+feature
+  -- for each arithmetic atom: the constraint it says, `l <= 0`
+  linear: Map[Integer, Linear]
+
+  atom_literal(t: Term): Integer
+  do
+    match t of
+      Op(name, args) if is_comparison(name) and sort_of(args.get(0)) = "Int" then
+        result := comparison_literal(t, name, args.get(0), args.get(1))
+      _ then result := variable(term_text(t), t)
+    end
+  end
+
+  comparison_literal(t: Term, name: String, a, b: Term): Integer
+  do
+    if name = "=" then
+      result := literal(conj(op2("<=", a, b), op2("<=", b, a)))
+    elseif name = "/=" then
+      result := -literal(op2("=", a, b))
+    else
+      -- a <= b is a - b <= 0; a < b, for integers, is a - b + 1 <= 0
+      let l := linear_of(a).plus(linear_of(b).scaled(big(-1)))
+      if name = ">=" or name = ">" then
+        l := l.scaled(big(-1))
+      end
+      if name = "<" or name = ">" then
+        l.add_constant(Big_Integer.ONE)
+      end
+      result := bound_literal(t, normalized(l))
+    end
+  end
+
+  -- The literal for `l <= 0`. Its first variable is made to have a
+  -- positive multiple, so that x <= 3 and x >= 4, which is not x <= 3,
+  -- share a variable.
+  bound_literal(t: Term, l: Linear): Integer
+  do
+    if l.is_constant then
+      result := literal(bool_lit(l.constant.sign <= 0))
+    elseif l.coeff(l.names.get(0)).sign > 0 then
+      result := variable(l.constraint_text, t)
+      linear.put(result, l)
+    else
+      -- l <= 0 is not (l >= 1), which is not (-l + 1 <= 0)
+      let flipped := l.scaled(big(-1))
+      flipped.add_constant(Big_Integer.ONE)
+      result := -bound_literal(t, normalized(flipped))
+    end
+  end
+end
+\end{append}
+
+\section{The arithmetic theory}
+
+The theory owns the atoms that are comparisons, and its check reads each
+literal as a constraint: a true atom \code{l <= 0} as it is, and a false
+one as \code{l >= 1}. While the SAT solver is still guessing, it asks
+Fourier--Motzkin, which is quick, and finds most clashes early. When
+every variable has a value, it runs branch and bound, to make sure there
+are whole numbers, and keeps them for the model.
+
+\begin{append}{smt.nex}
+-- Linear integer arithmetic, as a theory: can the constraints the SAT
+-- solver made true, and the negations of those it made false, hold
+-- together? While it guesses, Fourier-Motzkin says; once every variable
+-- has a value, branch and bound looks for whole numbers.
+class Arith_Theory
+inherit Explaining_Theory
+create
+  make(c: Smt_Cnf)
+  do
+    Explaining_Theory.with_cnf(c)
+    smt := c
+    values := {}
+  end
+feature
+  smt: Smt_Cnf
+  -- the whole numbers found, once every variable has a value
+  values: Map[String, Big_Integer]
+
+  owns(v: Integer): Boolean
+  do
+    result := smt.linear.contains_key(v)
+  end
+
+  -- The constraint each literal says: `l <= 0` when true, and when
+  -- false, l >= 1, which is -l + 1 <= 0.
+  constraints(lits: Array[Integer]): Array[Linear]
+  do
+    result := []
+    across lits as lit do
+      let l := smt.linear.get(lit.abs)
+      if lit > 0 then
+        result.add(l)
+      else
+        let opposite := l.scaled(big(-1))
+        opposite.add_constant(Big_Integer.ONE)
+        result.add(opposite)
+      end
+    end
+  end
+
+  consistent(lits: Array[Integer], complete: Boolean): Boolean
+  do
+    if complete then
+      let search := create Integer_Search.make(200)
+      let status := search.solve(constraints(lits))
+      if status = "unknown" then
+        set_gave_up(true)
+      end
+      if status = "sat" then
+        values := search.values
+      end
+      result := status /= "unsat"
+    else
+      -- while guessing, a quick look: if elimination grows too large,
+      -- carry on, and leave the question to the final check
+      let fm := create Fourier_Motzkin.make(20000)
+      result := fm.feasible(constraints(lits)) or fm.gave_up
+    end
+  end
+end
+\end{append}
+
+\section{The answer, checked}
+
+An answer is \emph{sat} with a model, \emph{unsat}, or \emph{unknown} with
+the reason. The model we show leaves out the variables the solver made
+for itself.
+
+\begin{append}{smt.nex}
+-- What the solver says of a formula: "sat", with values that make it
+-- true; "unsat"; or "unknown", with why.
+class Answer
+create
+  make(s: String, m: Model, w: String)
+  do
+    status := s
+    model := m
+    why := w
+    work := ""
+  end
+feature
+  status: String
+  model: Model
+  why: String
+  -- how hard the solver worked, as text
+  work: String
+
+  set_work(w: String)
+  do
+    work := w
+  end
+end
+
+-- The part of model `m` worth showing: without the variables the solver
+-- made, and without tables for operations it treated as functions.
+function shown(m: Model, p: Purifier): Model
+do
+  let hidden := p.names.clone
+  from let i := 0 until i = p.ack.vars.length do
+    hidden.add(term_text(p.ack.vars.get(i)))
+    if is_arith_op(p.ack.funs.get(i)) then
+      hidden.add(application_key(p.ack.funs.get(i), p.ack.arguments.get(i), m))
+    end
+    i := i + 1
+  end
+  result := create Model.make
+  across m.ints.keys as k do
+    if not hidden.contains(k) then
+      result.set_int(k, m.ints.get(k))
+    end
+  end
+  across m.bools.keys as k do
+    if not hidden.contains(k) then
+      result.set_bool(k, m.bools.get(k))
+    end
+  end
+end
+\end{append}
+
+Here, at last, is the solver. Its model comes from three places: the
+whole numbers the theory found, the Boolean variables the SAT solver set,
+and, for each function, a table built from the variables that stood for
+its applications. Then the model is checked against the \emph{original}
+formula, with \code{eval_bool} from Chapter~\ref{ch:terms}, which knows
+what \code{*} really means. If the check fails, the solver has been
+misled by an approximation, and says so: the answer is \emph{unknown}, not
+a model it cannot vouch for. Z3 behaves the same way, and \code{nex
+verify} goes one step further, by running the routine on the model it
+gets, to be sure.
+
+\begin{append}{smt.nex}
+-- Can `t` be made true? Purify it, turn it into clauses, and let the
+-- CDCL solver and the arithmetic theory decide. A model is checked
+-- against `t` itself before it is believed.
+function solve(t: Term): Answer
+do
+  let p := create Purifier.make
+  let cnf := create Smt_Cnf.make
+  cnf.add_formula(p.prepare(t))
+  let theory := create Arith_Theory.make(cnf)
+  let sat := create Cdcl.make(cnf.clauses, cnf.count)
+  sat.set_theory(theory)
+  let status := sat.solve
+  let m := create Model.make
+  let why := ""
+  if status = "sat" then
+    across theory.values.keys as k do
+      m.set_int(k, theory.values.get(k))
+    end
+    from let v := 1 until v > cnf.count do
+      match cnf.atoms.get(v) of
+        Var(name, sort) if sort = "Bool" then m.set_bool(name, sat.values.get(v) = 1)
+        _ then
+          do
+          end
+      end
+      v := v + 1
+    end
+    -- each function's table, from the variables standing for its
+    -- applications
+    from let i := 0 until i = p.ack.vars.length do
+      let key := application_key(p.ack.funs.get(i), p.ack.arguments.get(i), m)
+      match p.ack.vars.get(i) of
+        Var(name, sort) then
+          if sort = "Bool" then
+            m.set_bool(key, m.bool_of(name))
+          else
+            m.set_int(key, m.int_of(name))
+          end
+        _ then
+          do
+          end
+      end
+      i := i + 1
+    end
+    if not eval_bool(t, m) then
+      status := "unknown"
+      why := "it depends on " + p.approximated.to_string.replace("\"", "`").replace("[", "").replace("]", "")
+             + ", which the solver treats as a value it knows nothing of"
+    end
+  elseif status = "unknown" then
+    why := "the arithmetic grew too large, and the solver gave up"
+  end
+  result := create Answer.make(status, shown(m, p), why)
+  result.set_work(sat.decisions.to_string + " decisions, " + sat.conflicts.to_string + " conflicts, "
+                  + theory.checks.to_string + " theory checks")
+end
+\end{append}
+
+\section{Try it}
+
+A few formulas, each with something to show:
+
+\begin{tryit}{try_smt.nex}
+intern Smt
+
+let x := int_var("x")
+let y := int_var("y")
+let b := bool_var("b")
+across [conj(op2("<", x, y), op2("<", y, x)),
+        conj(op2("<", x, y), op2("<", y, op2("+", x, int_lit(2)))),
+        conj(op2("<", x, y), op2("<", y, op2("+", x, int_lit(1)))),
+        conj_all([op2("=", ite(b, x, y), int_lit(10)), op2("<", x, y), b]),
+        conj(op2(">", op2("/", x, int_lit(2)), int_lit(3)), op2("<", x, int_lit(9))),
+        conj_all([op2("=", op2("*", x, y), int_lit(7)), op2("=", x, int_lit(2)), op2("=", y, int_lit(3))])] as f do
+  let a := solve(f)
+  console.print_line(term_text(f))
+  console.print_line("    " + a.status + " " + a.model.text)
+  if a.why /= "" then
+    console.print_line("    " + a.why)
+  end
+  console.print_line("    " + a.work)
+end
+\end{tryit}
+\tryoutput{try_smt}
+
+\begin{itemize}[itemsep=0.3em]
+  \item \code{x < y and y < x}: the SAT solver makes both atoms true, and
+    the theory finds the clash and explains it.
+  \item \code{x < y and y < x + 2}: satisfiable, by \code{x = -1, y = 0}.
+  \item \code{x < y and y < x + 1}: the theory is never asked. Both atoms
+    became \code{x - y <= -1}, one of them negated, so the SAT solver sees
+    \code{p and not p}.
+  \item The \code{ite} became a variable with two implications, and the
+    SAT solver did the case split.
+  \item \code{x / 2 > 3}: purified into \code{x = 2*q + r} with
+    \code{q > 3}, which needs \code{x >= 8}.
+  \item \code{x * y = 7 and x = 2 and y = 3} is unsatisfiable, but with
+    \code{x * y} as a free variable, the solver can give it 7. The check
+    against the formula catches that, and the answer is \emph{unknown},
+    with the reason.
+\end{itemize}
+
+This solver is all a verifier needs. Give it the question of an
+obligation, \emph{assumption} \code{and not} \emph{goal}: \emph{unsat}
+means proved, \emph{sat} gives a counterexample, and \emph{unknown}
+means we cannot say. Part~V does just that.

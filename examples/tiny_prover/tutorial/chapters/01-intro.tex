@@ -1,0 +1,149 @@
+% ===========================================================================
+\chapter{What we are going to build}\label{ch:intro}
+
+Here is a function that finds the point halfway between two positions, as a
+binary search does. It has a contract: it asks for two positions in order,
+and promises an answer between them.
+
+\begin{shell}
+function middle(low, high: Integer): Integer
+require
+  ordered: 0 <= low and low <= high
+do
+  result := (low + high) / 2
+ensure
+  between: low <= result and result <= high
+end
+\end{shell}
+
+Is it right? Try it on a few numbers and it is: \code{middle(2, 8)} is 5,
+\code{middle(0, 1)} is 0, \code{middle(7, 7)} is 7. A hundred tests, or a
+thousand, would very likely say the same. Now ask Nex's own verifier:
+
+\begin{textout}
+$ nex verify middle.nex
+middle.nex: 0 calls with preconditions
+  proved   0
+
+middle.nex: 1 routine, 3 obligations
+  proved   2
+  failed   1
+
+  middle, line 1
+    line 5    FAILED  `low + high` fits in an Integer
+              middle(9223372036854775807, 9223372036854775807) breaks it
+\end{textout}
+
+Without running \code{middle} on a single number, \code{nex verify} has
+found something the tests missed. A Nex \code{Integer} has 64 bits, so it
+is at most 9\,223\,372\,036\,854\,775\,807. When \code{low} and \code{high}
+are both large, \code{low + high} is larger than that, and the addition
+fails. This bug is not made up: it sat for years in the binary search of
+Java's standard library, and in many textbooks, before anyone noticed.
+
+What is more, \code{nex verify} says the other two things it checked hold
+for \emph{every} input: the division can never fail, and whenever the
+addition works, the answer lies between \code{low} and \code{high}. That
+is not ``we tried many inputs''. It covers all
+$2^{64} \times 2^{64}$ pairs of them, about $3.4 \times 10^{38}$, far more
+than any computer could ever try one by one.
+
+How can a program know something about every input without trying them?
+That is what this tutorial is about. \code{nex verify} turns each thing that
+must hold into a question about a formula, and hands the question to a
+program called \emph{Z3}, a \emph{solver}. Z3 is a large, clever program,
+but the ideas inside it are not hard, and they fit together beautifully.
+We are going to build a small solver of our own, from nothing, and a
+verifier around it, and watch it find the same bug.
+
+\section{The idea in one paragraph}
+
+A contract is a promise: \emph{for every input that meets the
+precondition, the postcondition holds}. To check a promise about every
+input, turn it around. Ask instead: \emph{is there an input that meets the
+precondition, and breaks the postcondition?} Write that question down as a
+formula, a condition on the inputs. If some values make the formula true,
+they are a counterexample: an input that breaks the routine. If no values
+can make it true, there is no counterexample, so the promise holds for
+every input: it is \emph{proved}. A solver is a program that takes a
+formula and finds values that make it true, or shows that there are none.
+
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm, every node/.style={font=\small},
+    box/.style={draw=accent, fill=titlebg, rounded corners=2pt, align=center, minimum height=1.0cm},
+    plain/.style={draw=codeframe, fill=white, rounded corners=2pt, align=center, minimum height=1.0cm}]
+  \node[plain] (r) at (0,0) {routine and\\contract};
+  \node[box] (o) at (3.3,0) {obligations:\\what must hold};
+  \node[box] (q) at (6.9,0) {formula: can it\\fail? (Part II)};
+  \node[box] (s) at (10.5,0) {solver\\(Parts III, IV)};
+  \node[plain] (u) at (8.6,-2.1) {no values: \textbf{proved}};
+  \node[plain] (c) at (12.3,-2.1) {values: a call\\that \textbf{breaks it}};
+  \draw[accent, line width=1pt, ->] (r) -- (o);
+  \draw[accent, line width=1pt, ->] (o) -- (q);
+  \draw[accent, line width=1pt, ->] (q) -- (s);
+  \draw[accent, line width=1pt, ->] (s) -- (u);
+  \draw[accent, line width=1pt, ->] (s) -- (c);
+\end{tikzpicture}
+\end{center}
+
+So there are two halves to the work. The first turns a program into
+formulas. The second decides formulas. This tutorial builds both.
+
+\section{What we will build}
+
+By the end you will have a program, \code{tiny_prove.nex}, that reads a Nex
+file and does what \code{nex verify} does for a small part of the
+language: routines with \code{Integer} and \code{Boolean} values,
+assignments, \code{if}, loops with invariants, calls, and contracts. On
+\code{middle} it says:
+
+\laterout{tiny_prove.nex samples/middle.nex}{prove_middle_fails}
+
+Its counterexample is a different pair of numbers from Z3's, since there
+are many, but it is the same bug, and it is found the same way. Underneath
+\code{tiny_prove} are the parts of a real solver, each written out in a few
+dozen lines of Nex:
+
+\begin{description}[style=nextline, leftmargin=1.2em, itemsep=0.4em]
+  \item[Formulas as data.] A formula is a tree, like an arithmetic
+    expression. We give it a representation, a way to print it, and a way
+    to work out whether given values make it true
+    (Chapter~\ref{ch:terms}).
+  \item[From a program to formulas.] We read a Nex routine, and run it,
+    not on numbers, but on \emph{symbols}: each variable holds a formula
+    over the inputs. Along the way we write down each thing that must
+    hold, an \emph{obligation}, and what is known where it must hold
+    (Chapters~\ref{ch:reading} to~\ref{ch:loops}).
+  \item[Deciding true and false.] A formula made only of true-or-false
+    variables can be decided by trying every assignment, which is
+    hopeless beyond a few dozen variables. We build what replaced that:
+    clauses, the DPLL algorithm, and conflict-driven clause learning
+    (CDCL), the heart of every modern SAT solver
+    (Chapters~\ref{ch:brute} to~\ref{ch:cdcl}).
+  \item[Theories.] Our formulas are about numbers, not just true and
+    false. A \emph{theory solver} knows what $<$ and $+$ mean; the SAT
+    solver does the case analysis and asks the theory whether what it has
+    chosen can hold. We build theory solvers for equality and for linear
+    arithmetic over the integers, and join them to the SAT solver as Z3
+    does, in what is called DPLL(T) (Chapters~\ref{ch:theories}
+    to~\ref{ch:dpllt}).
+  \item[Proving routines.] Finally, the verifier itself, with a report
+    like \code{nex verify}'s (Chapter~\ref{ch:prove}), and a look at what
+    a real solver does that ours does not (Chapter~\ref{ch:z3}).
+\end{description}
+
+\section{What you need}
+
+You should be comfortable programming, and able to read Nex. If Nex is new
+to you, its own tutorial and the one-page syntax summary that come with it
+are enough: everything here uses ordinary classes, functions, arrays and
+maps. You need no logic, and no mathematics beyond school algebra. Every
+idea is explained when it is first needed, and every idea comes with code
+you can run.
+
+Our solver is small and slow, and it handles a small language. That is on
+purpose: each part is short enough to read in one sitting. But the ideas
+are the real ones. When you have finished, the inside of Z3 will no
+longer be a mystery, and nor will the reports of \code{nex verify}:
+why it can prove some things and not others, why it sometimes says
+\emph{unknown}, and why a loop needs an invariant.

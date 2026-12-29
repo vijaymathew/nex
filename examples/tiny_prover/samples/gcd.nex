@@ -1,0 +1,14 @@
+function gcd(a, b: Integer): Integer
+require
+  positive: a > 0 and b >= 0
+variant
+  b
+do
+  if b = 0 then
+    result := a
+  else
+    result := gcd(b, a % b)
+  end
+ensure
+  positive: result > 0
+end

@@ -1,0 +1,170 @@
+% ===========================================================================
+\chapter{Trying every answer}\label{ch:brute}
+
+Part~II turned each obligation into a question: does this formula have a
+model? Our formulas mix two kinds of thing. There is \emph{arithmetic},
+such as \code{low + high <= 9223372036854775807}, and there is
+\emph{logic}: \code{and}, \code{or}, \code{not}, \code{implies} joining the
+arithmetic into larger conditions. A solver deals with the two separately,
+and this part of the tutorial is about the logic alone. We take the
+simplest formulas there are, those whose variables are all
+\code{Boolean}, and ask how to decide whether one can be made true. This
+is the \emph{Boolean satisfiability problem}, \emph{SAT} for short, and a
+program that solves it is a \emph{SAT solver}.
+
+SAT may look like a toy, with the arithmetic taken out. It is not. It is
+the most studied problem in computer science, because so much reduces to
+it: scheduling, chip design, package managers choosing versions, planning,
+puzzles. And in Part~IV we will see that the arithmetic of our
+obligations can be handed to a SAT solver too, with a helper for what the
+numbers mean. The SAT solver does the heavy lifting.
+
+\section{The obvious way}
+
+A formula with $n$ Boolean variables has $2^n$ assignments: each variable
+is \code{true} or \code{false}. We can try them all, evaluating the
+formula for each, and stop at the first that makes it true. If none does,
+the formula is unsatisfiable. That is a \emph{truth table}, built a row at
+a time.
+
+To go through the assignments, count from 0 to $2^n - 1$, and read the
+bits of the count: bit $i$ says whether variable $i$ is true. Here are
+the variables of a formula, and the search. The \code{steps} of the result
+count how many assignments were tried; later solvers will count their
+work in it too.
+
+\begin{newfile}{sat.nex}
+-- sat.nex: deciding whether true and false can be given to the variables
+-- of a formula so that it holds. First by trying every way, then by DPLL.
+
+intern Terms
+
+-- The Boolean variables of `t`, each once, by name.
+function bool_vars(t: Term): Array[String]
+do
+  result := []
+  collect_bool_vars(t, result)
+  result := result.sort
+end
+
+function collect_bool_vars(t: Term, into: Array[String])
+do
+  match t of
+    Var(name, sort) then
+      if sort = "Bool" and not into.contains(name) then
+        into.add(name)
+      end
+    Op(args) then
+      across args as a do
+        collect_bool_vars(a, into)
+      end
+    _ then
+      do
+        -- constants have no variables, and an App is no Boolean structure
+      end
+  end
+end
+
+-- What a search found, and how hard it worked.
+class Search_Result
+create
+  make(found: Boolean, m: Model, n: Integer)
+  do
+    satisfiable := found
+    model := m
+    steps := n
+  end
+feature
+  satisfiable: Boolean
+  model: Model
+  -- how many assignments, or decisions, the search tried
+  steps: Integer
+end
+
+-- Try every assignment of the variables of `t`, in order, until one
+-- makes it true.
+function brute_force(t: Term): Search_Result
+do
+  let names := bool_vars(t)
+  let total := 2 ^ names.length
+  let found := false
+  let m := create Model.make
+  let k := 0
+  from until found or k = total do
+    -- the bits of k say which variables are true
+    m := create Model.make
+    let bits := k
+    across names as n do
+      m.set_bool(n, bits % 2 = 1)
+      bits := bits / 2
+    end
+    found := eval_bool(t, m)
+    k := k + 1
+  end
+  result := create Search_Result.make(found, m, k)
+end
+\end{newfile}
+
+\section{Try it}
+
+Try a small formula, then one that grows: a chain of equalities,
+\code{v1 = v2}, \code{v2 = v3}, and so on, with \code{not (v1 = vn)} at the
+end. No assignment can satisfy all of that, so the search must try them
+all.
+
+\begin{tryit}{try_brute.nex}
+intern Sat
+
+let a := bool_var("a")
+let b := bool_var("b")
+let c := bool_var("c")
+let f := conj(disj(a, b), conj(imply(a, c), negate(c)))
+console.print_line(term_text(f))
+let r := brute_force(f)
+console.print_line(r.satisfiable.to_string + " after " + r.steps.to_string + " tries: " + r.model.text)
+
+-- v1 = v2, v2 = v3, ..., and yet v1 /= vn: no assignment works
+function chain(n: Integer): Term
+do
+  result := negate(op2("=", bool_var("v1"), bool_var("v" + n.to_string)))
+  from let i := 1 until i = n do
+    result := conj(op2("=", bool_var("v" + i.to_string), bool_var("v" + (i + 1).to_string)), result)
+    i := i + 1
+  end
+end
+
+console.print_line(term_text(chain(4)))
+across [4, 8, 12, 14] as n do
+  let s := brute_force(chain(n))
+  console.print_line(n.to_string + " variables: " + s.satisfiable.to_string + " after "
+                     + s.steps.to_string + " tries")
+end
+\end{tryit}
+\tryoutput{try_brute}
+
+The first formula needs \code{b} true, since \code{a} cannot be: \code{a}
+would make \code{c} true, and \code{c} must be false. The truth table
+finds that on the third try.
+
+The chain shows the trouble. Each extra variable doubles the work. Our
+14 variables took 16\,384 tries; 30 would take a billion, and 100, at a
+billion tries a second, would take some three thousand times the age of
+the universe. The obligations of
+Part~II, once their arithmetic is in Boolean terms, have hundreds or
+thousands of variables. Brute force is hopeless.
+
+\section{What a better way must do}
+
+Yet look at the chain again. A person sees at once that it is
+unsatisfiable: \code{v1} equals \code{v2}, which equals \code{v3}, and so
+on, so \code{v1} equals \code{vn}, and that contradicts the end. No one
+would try 16\,384 rows. The person reasons: \emph{if} \code{v1} is true,
+\emph{then} \code{v2} must be true, then \code{v3}, \ldots, then
+\code{vn}, and then the last clause fails; and the same if \code{v1} is
+false. Two cases, each settled by following what is forced.
+
+That is the idea of the next three chapters. A good SAT solver makes as
+few guesses as it can, follows each guess to everything it forces, and,
+when it hits a contradiction, learns from it, so that it never makes the
+same mistake twice. First, a form for formulas that makes ``what is
+forced'' easy to see.

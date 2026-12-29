@@ -1,0 +1,105 @@
+% ===========================================================================
+\chapter{SMT-LIB, and exercises}\label{ch:appendix}
+
+\section{Talking to Z3 yourself}
+
+Solvers share a language for questions, called SMT-LIB. It writes every
+operation before its operands, in brackets, as Lisp does:
+\code{low + high} is \code{(+ low high)}, and \code{0 <= low and low <=
+high} is \code{(and (<= 0 low) (<= low high))}. A question declares its
+variables, asserts facts, and asks whether they can all hold.
+
+Here is the first obligation of \code{middle}, as \code{nex verify} would
+ask it. The first lines are the start of every question \code{nex verify}
+sends: the limits of a Nex \code{Integer}, and \code{int64}, which says a
+value lies between them. Then come the inputs, what is known where
+\code{low + high} is worked out, and the goal, negated:
+
+\begin{shell}
+(set-option :produce-models true)
+(set-logic ALL)
+(define-fun nex-min () Int (- 9223372036854775808))
+(define-fun nex-max () Int 9223372036854775807)
+(define-fun int64 ((x Int)) Bool (and (<= nex-min x) (<= x nex-max)))
+
+(declare-const low Int)
+(declare-const high Int)
+
+; what is known where `low + high` is worked out
+(assert (int64 low))
+(assert (int64 high))
+(assert (and (<= 0 low) (<= low high)))
+; and the goal, negated
+(assert (not (int64 (+ low high))))
+
+(check-sat)
+(get-value (low high))
+\end{shell}
+
+Save it as \code{middle.smt2} and give it to Z3. \code{nex verify}
+downloads Z3 into Nex's own folder the first time it runs, and you can
+run that copy directly:
+
+\begin{textout}
+$ z3 middle.smt2
+sat
+((low 1)
+ (high 9223372036854775807))
+\end{textout}
+
+\emph{sat}, with the same counterexample our solver found. Change the
+last assertion to the fixed version's \code{(not (int64 (- high low)))},
+and drop \code{get-value}, since there will be no model, and Z3 answers
+\emph{unsat}.
+
+Nex's own division needs defining, since SMT-LIB's \code{div} rounds
+differently from Nex's \code{/} when the numbers are negative. So
+\code{nex verify}'s questions also begin with:
+
+\begin{shell}
+(define-fun nex-div ((x Int) (y Int)) Int
+  (ite (= (>= x 0) (> y 0)) (div (abs x) (abs y)) (- (div (abs x) (abs y)))))
+(define-fun nex-mod ((x Int) (y Int)) Int (- x (* y (nex-div x y))))
+\end{shell}
+
+That is the whole bridge between a Nex routine and Z3: the obligations
+of Part~II, written in this language, one question for each.
+
+\section{Exercises}
+
+\begin{enumerate}[itemsep=0.6em, leftmargin=1.6em]
+  \item \textbf{Remainders.} Make our solver prove \code{gcd}
+    (Chapter~\ref{ch:prove}). \texttt{a \% b} with a variable \code{b} is
+    not linear, but some facts about it are: when \code{b > 0} and
+    \code{a >= 0}, the remainder \code{r} has \code{0 <= r and r < b}.
+    In \code{Purifier.opaque}, when the operation is \texttt{\%}, add such
+    facts to \code{definitions}, for each sign of \code{b} and of
+    \code{a}. Why is the answer \emph{unsat} still sound, even though the
+    solver knows only these facts about \code{r}?
+  \item \textbf{The smallest integer.} Write a routine \code{magnitude(x:
+    Integer): Integer} that returns \code{-x} for a negative \code{x} and
+    \code{x} otherwise, with the postcondition \code{result >= 0}. Before
+    you run \code{tiny_prove} on it, predict what it will say, and which
+    call it will name. Fix the routine with a precondition.
+  \item \textbf{Watched literals.} Replace the scan in
+    \code{Cdcl.propagate} with two watched literals per clause
+    (Chapter~\ref{ch:z3}). Count how many clauses are looked at, before
+    and after, on the pigeons of Chapter~\ref{ch:cdcl}.
+  \item \textbf{Restarts.} After every 100 conflicts, jump back to level
+    0, keeping the learned clauses. Then add phase saving: when the solver
+    guesses a variable, give it the value it last had, instead of
+    \emph{false}. Which formulas get faster?
+  \item \textbf{Theory propagation.} After each check that finds no clash,
+    let \code{Arith_Theory} look at the atoms with no value yet, and,
+    for each that the literals already make true or false, give the SAT
+    solver that literal with a reason clause. How does the count of
+    theory checks change on the samples?
+  \item \textbf{Run it to be sure.} Write a small interpreter for the
+    statements of Chapter~\ref{ch:reading}, and run each routine on the
+    values of each model that comes with a doubt. When the run breaks the
+    routine, report it as \emph{failed}, as \code{nex verify} does. Try it
+    on \code{add_weak}: why does no run ever break it?
+  \item \textbf{Asking the question.} Run \code{tiny_prove} with
+    \code{--show} on a sample, and write the question of one obligation in
+    SMT-LIB by hand. Does Z3 agree with our solver?
+\end{enumerate}

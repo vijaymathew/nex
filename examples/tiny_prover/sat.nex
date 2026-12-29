@@ -1,0 +1,196 @@
+-- sat.nex: deciding whether true and false can be given to the variables
+-- of a formula so that it holds. First by trying every way, then by DPLL.
+
+intern Terms
+
+-- The Boolean variables of `t`, each once, by name.
+function bool_vars(t: Term): Array[String]
+do
+  result := []
+  collect_bool_vars(t, result)
+  result := result.sort
+end
+
+function collect_bool_vars(t: Term, into: Array[String])
+do
+  match t of
+    Var(name, sort) then
+      if sort = "Bool" and not into.contains(name) then
+        into.add(name)
+      end
+    Op(args) then
+      across args as a do
+        collect_bool_vars(a, into)
+      end
+    _ then
+      do
+        -- constants have no variables, and an App is no Boolean structure
+      end
+  end
+end
+
+-- What a search found, and how hard it worked.
+class Search_Result
+create
+  make(found: Boolean, m: Model, n: Integer)
+  do
+    satisfiable := found
+    model := m
+    steps := n
+  end
+feature
+  satisfiable: Boolean
+  model: Model
+  -- how many assignments, or decisions, the search tried
+  steps: Integer
+end
+
+-- Try every assignment of the variables of `t`, in order, until one
+-- makes it true.
+function brute_force(t: Term): Search_Result
+do
+  let names := bool_vars(t)
+  let total := 2 ^ names.length
+  let found := false
+  let m := create Model.make
+  let k := 0
+  from until found or k = total do
+    -- the bits of k say which variables are true
+    m := create Model.make
+    let bits := k
+    across names as n do
+      m.set_bool(n, bits % 2 = 1)
+      bits := bits / 2
+    end
+    found := eval_bool(t, m)
+    k := k + 1
+  end
+  result := create Search_Result.make(found, m, k)
+end
+
+-- 1 for a positive literal, -1 for a negative one.
+function sign_of(l: Integer): Integer
+do
+  if l > 0 then
+    result := 1
+  else
+    result := -1
+  end
+end
+
+-- The value of literal `l` when variable k has value values.get(k):
+-- 1 for true, -1 for false, 0 for not decided yet.
+function value_of_literal(values: Array[Integer], l: Integer): Integer
+do
+  if l > 0 then
+    result := values.get(l)
+  else
+    result := -values.get(-l)
+  end
+end
+
+-- DPLL: propagate what the clauses force, then guess, and undo the
+-- guess when it leads to a clause with every literal false.
+class Dpll
+create
+  make(cs: Array[Array[Integer]], n: Integer)
+  do
+    clauses := cs
+    count := n
+    values := create Array.filled(n + 1, 0)
+  end
+feature
+  clauses: Array[Array[Integer]]
+  count: Integer
+  -- the assignment found, when there is one
+  values: Array[Integer]
+  decisions: Integer
+  propagations: Integer
+
+  -- Make every clause with one literal left that literal, until none
+  -- is left, or a clause has every literal false. False on such a
+  -- conflict.
+  propagate(vs: Array[Integer]): Boolean
+  do
+    result := true
+    let changed := true
+    from until not changed or not result do
+      changed := false
+      across clauses as c do
+        if result then
+          let open := 0
+          let last := 0
+          let satisfied := false
+          across c as l do
+            let v := value_of_literal(vs, l)
+            if v = 1 then
+              satisfied := true
+            elseif v = 0 then
+              open := open + 1
+              last := l
+            end
+          end
+          if not satisfied and open = 0 then
+            result := false
+          elseif not satisfied and open = 1 then
+            vs.set(last.abs, sign_of(last))
+            propagations := propagations + 1
+            changed := true
+          end
+        end
+      end
+    end
+  end
+
+  -- A literal of a clause not yet true, or 0 when every clause is true.
+  choice(vs: Array[Integer]): Integer
+  do
+    result := 0
+    across clauses as c do
+      if result = 0 then
+        let satisfied := false
+        let open := 0
+        across c as l do
+          let v := value_of_literal(vs, l)
+          if v = 1 then
+            satisfied := true
+          elseif v = 0 and open = 0 then
+            open := l
+          end
+        end
+        if not satisfied then
+          result := open
+        end
+      end
+    end
+  end
+
+  -- Can the assignment `vs` be finished so that every clause holds?
+  search(vs: Array[Integer]): Boolean
+  do
+    if not propagate(vs) then
+      result := false
+    else
+      let l := choice(vs)
+      if l = 0 then
+        values := vs
+        result := true
+      else
+        decisions := decisions + 1
+        let guess := vs.clone
+        guess.set(l.abs, sign_of(l))
+        result := search(guess)
+        if not result then
+          let other := vs.clone
+          other.set(l.abs, -sign_of(l))
+          result := search(other)
+        end
+      end
+    end
+  end
+
+  solve: Boolean
+  do
+    result := search(create Array.filled(count + 1, 0))
+  end
+end
