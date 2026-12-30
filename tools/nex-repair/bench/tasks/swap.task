@@ -1,5 +1,6 @@
 === kind
 write
+=== changes arguments
 === start
 -- Exchange the elements at i and j, and leave the others.
 function swap(xs: Array[Integer], i, j: Integer)

@@ -129,6 +129,7 @@ feature
   approved_path: String   -- the last version with an approved locked change
   others_before: Set[String]   -- what is open outside `routine` at the start
   refused: Integer
+  asked_text: String      -- the changes last put to the person
 
   set_routine(name: String) do
     routine := name
@@ -298,7 +299,8 @@ feature
       if asked.is_empty then
         result := create Decision.yes()
       else
-        result := person.decide("locked", changes_text(asked))
+        asked_text := changes_text(asked)
+        result := person.decide("locked", asked_text)
         if result.approved() then
           write_file(approved_path, read_file(candidate_path))
         end
@@ -320,7 +322,8 @@ feature
       if asked.is_empty then
         result := create Decision.yes()
       else
-        result := person.decide("proposed", changes_text(asked))
+        asked_text := changes_text(asked)
+        result := person.decide("proposed", asked_text)
       end
     end
 
@@ -359,9 +362,9 @@ feature
     end
 
     refusal(level: String, decision: Decision): String do
-      result := "The person who approves changes to contracts refused the " + level + " changes in that version."
-        + (when decision.reason = "" then "" else " They said: " + decision.reason end)
-        + "\n\nStart from the version before it, and repair the file without them."
+      result := "The person who approves changes to contracts refused the " + level + " changes in that version:\n\n"
+        + asked_text + "\n\n" + (when decision.reason = "" then "" else "They said: " + decision.reason + "\n\n" end)
+        + "Start from the version before it, and repair the file without them."
     end
 
     progress(before, now: Version): String do

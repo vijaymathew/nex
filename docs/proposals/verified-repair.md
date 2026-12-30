@@ -630,9 +630,14 @@ Each step is useful without the ones after it.
    proved and yet wrong. No contract was weakened. So the loop works on
    small routines. All 8 wrong answers, of two models, changed the caller's
    array, which their contracts did not speak of: this is what step 7 is
-   for, and `nex contracts` could also name a routine that now changes an
-   argument. Not yet measured with Claude, or on larger files.
+   for. Not yet measured with Claude, or on larger files.
 7. **Bodies that also meet the contract**.
+
+   *Part 1 done:* `nex contracts` proposes a change that makes a routine
+   change what it was given, when it did not before
+   (nex.argument-changes). In the 240 recorded runs of step 6 it names the
+   8 wrong answers, and `swap`, which is meant to, and nothing else.
+   Left: changing a proved body, and showing one that is still proved.
 8. **Results and contract changes in `nex lsp` and VS Code.** This needs
    verifying one routine at a time. Most files take about a second today,
    but `examples/proofs/fibonacci.nex` takes ten.

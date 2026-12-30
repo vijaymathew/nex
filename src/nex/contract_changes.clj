@@ -31,6 +31,7 @@
             [clojure.set :as set]
             [clojure.string :as str]
             [clojure.walk :as walk]
+            [nex.argument-changes :as arguments]
             [nex.ast-walk :as ast-walk]
             [nex.check.model :as model]
             [nex.compiler.jvm.file :as jvm-file]
@@ -373,6 +374,24 @@
        [{:change "effect" :lines (for [e effects] {:sign "+" :text (str "it " e)})
          :text "it may now reach outside the program"}]))))
 
+(defn- call-text [node]
+  (refs/written-names
+   (if (= :member-assign (:type node))
+     (str (fmt/format-expression (:object node)) "." (:field node) " := " (fmt/format-expression (:value node)))
+     (fmt/format-expression node))))
+
+(defn- argument-change
+  "The change, if any, that NEW may change arguments that OLD, nil for a new
+   routine, did not. Each of OLD-ARGUMENTS and NEW-ARGUMENTS is {position
+   node} (nex.argument-changes)."
+  [new old-arguments new-arguments]
+  (when-let [added (seq (sort-by key (apply dissoc new-arguments (keys old-arguments))))]
+    {:change "argument"
+     :lines (for [[i node] added]
+              {:sign "+" :text (str "it changes `" (:name (get (vec (:params new)) i)) "`, by `" (call-text node) "`")})
+     :line (some (comp line-of val) added)
+     :text "it may now change what its caller passed in"}))
+
 (defn- asserts [body]
   (mapcat :assertions (filter #(= :assert (:type %)) (ast-walk/maps body))))
 
@@ -382,8 +401,8 @@
 (defn- routine-changes
   "The changes from the routine OLD to NEW, one of them nil when it is new or
    gone. CTX: :locked and :proposed, what contracts rest on (locked-names,
-   proposed-names), :lemmas and :effects of both."
-  [{:keys [locked proposed old-lemmas new-lemmas old-effects new-effects]} [old new]]
+   proposed-names), :lemmas, :effects and :arguments of both."
+  [{:keys [locked proposed old-lemmas new-lemmas old-effects new-effects old-arguments new-arguments]} [old new]]
   (let [r (or new old)
         name (:name r)
         lemma? (= :lemma (:kind r))
@@ -391,6 +410,7 @@
              (merge {:level level :unit (unit-id r) :title (title r) :line (line-of r)}
                     (into {} (remove (comp nil? val)) change)))
         effects-of (fn [effects u] (get effects [(:owner u) (:name u) (= :constructor (:kind u))]))
+        arguments-of (fn [arguments u] (get arguments (arguments/key-of u)))
         old-tree (partial renamed (:params old))
         new-tree (partial renamed (:params new))
         level (if (and (:public? old) (not lemma?)) :locked :proposed)
@@ -410,7 +430,10 @@
       (nil? old)
       (let [failures (when-not lemma?
                        (map #(of :proposed %)
-                            (new-failures nil new old-tree new-tree nil (effects-of new-effects new))))]
+                            (concat (new-failures nil new old-tree new-tree nil (effects-of new-effects new))
+                                    ;; of a private one, those that call it tell
+                                    (when (:public? new)
+                                      (keep identity [(argument-change new nil (arguments-of new-arguments new))])))))]
         (cons (cond
                 (contains? locked name)
                 (of :locked {:change "new" :text (str "it is new, and has a name that " (get locked name) " reads")})
@@ -461,6 +484,8 @@
            (map #(of :proposed %)
                 (new-failures old new old-tree new-tree
                               (effects-of old-effects old) (effects-of new-effects new))))
+         (when-let [c (argument-change new (arguments-of old-arguments old) (arguments-of new-arguments new))]
+           [(of :proposed c)])
          (cond
            (and meaning? (contains? locked name) (not lemma?))
            [(of :locked {:change "body" :text (str "its body is another, and " (reason locked))})]
@@ -604,13 +629,15 @@
 
 (defn changes
   "The changes from the program OLD to NEW, each {:ast a file's own AST
-   :effects (program-effects)}: [{:level :change :unit :title :line :lines
+   :effects (program-effects) :arguments (nex.argument-changes)}:
+   [{:level :change :unit :title :line :lines
    :direction :text :gone?}], the locked first, then by line."
   [old new]
   (let [o (program (:ast old)) n (program (:ast new))
         ctx {:locked (locked-names o) :proposed (proposed-names o)
              :old-lemmas (:lemmas o) :new-lemmas (:lemmas n)
-             :old-effects (:effects old) :new-effects (:effects new)}
+             :old-effects (:effects old) :new-effects (:effects new)
+             :old-arguments (:arguments old) :new-arguments (:arguments new)}
         ;; a class's own changes say that it is new or gone
         class-names #(set (map :name (:classes %)))
         whole (set/union (set/difference (class-names o) (class-names n))
@@ -655,9 +682,11 @@
    copy kept somewhere else."
   [path other]
   (let [ast (parser/ast (slurp path))
-        merged (fn [p] (jvm-file/augment-ast-with-interns (.getCanonicalPath (io/file p)) ast))]
+        merged (fn [p] (jvm-file/augment-ast-with-interns (.getCanonicalPath (io/file p)) ast))
+        merged (try (merged path) (catch Exception _ (merged other)))]
     {:ast ast
-     :effects (program-effects ast (try (merged path) (catch Exception _ (merged other))))}))
+     :effects (program-effects ast merged)
+     :arguments (arguments/argument-changes (program merged))}))
 
 (defn compare-files
   "changes from the file at OLD-PATH to that at NEW-PATH, shown as OLD-NAME
@@ -748,7 +777,8 @@ changes touch what callers rely on. Neither file is run or type-checked.
   LOCKED    the contract or signature of a public routine, what a class
             inherits, or something such a contract rests on
   PROPOSED  a class invariant, a private routine's contract, something new
-            that is public, or a new way to fail
+            that is public, a new way to fail, or an argument that a
+            routine did not change before
   free      a body, a loop's invariant, a lemma, a private routine
 
 Exits with 0 when nothing is locked or proposed, 1 when something is, and 2
