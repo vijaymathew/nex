@@ -1,0 +1,593 @@
+# Proposal: Verified repair, a loop that writes code against a contract
+
+Status: **draft**. Nothing here is implemented. [Decisions](#decisions) 1
+and 5 are made; 2, 3 and 4 are open.
+
+## Summary
+
+A person states what a routine must do, as a contract. A language model
+writes the body. `nex verify` says what is not proved, and the model tries
+again, until everything is proved or the loop gives up and says why.
+
+That loop needs two things Nex does not have, and this proposal is mostly
+about them:
+
+1. **A report a program can read.** `nex verify --json` gives what the
+   text report gives, as data, with a name for each obligation that stays
+   the same while the code around it is edited.
+2. **Contract-change rules.** A model can make a report clean by weakening
+   an `ensure` as easily as by fixing the code. The rules say which parts
+   of a program it may change, which it may only propose to change, and
+   how a proposed change is shown to the person who decides.
+
+The loop itself, and the editor support on top of it, are outlined at the
+end. They are small once these two are right.
+
+## Background
+
+[Checking code an assistant wrote](../cmd/verify.md#checking-code-an-assistant-wrote)
+describes this loop done by hand, and warns that "an assistant can make a
+report clean by weakening the `ensure` or by asking for more in the
+`require`, so a change to either is yours to approve". Nothing enforces
+that today.
+
+### What a repair looks like
+
+`examples/stack.nex` has 4 obligations of 25 that are not proved:
+
+```text
+  make (constructor of Stack), line 17
+    line 77   invariant valid_top: top_index >= -1 and top_index < max_size, where it ends
+              Z3 finds it fails when capacity is -9223372036854775808
+    line 78   invariant positive_capacity: max_size > 0, where it ends
+              Z3 finds it fails when capacity is 0
+
+  peek (Stack), line 43
+    line 47   `items.get(top_index)` is within the array
+              Z3 finds it fails when max_size is 1, top_index is 0
+
+  pop (Stack), line 60
+    line 64   `items.get(top_index)` is within the array
+              Z3 finds it fails when max_size is 1, top_index is 0
+```
+
+None of the four is best repaired in a body:
+
+- `make` accepts a capacity of 0, which the invariant forbids. It needs
+  `require positive: capacity > 0`, which every caller must then meet.
+- `peek` and `pop` are safe only if `items` has `top_index + 1` elements,
+  which nothing says. The class needs another invariant, `counted:
+  items.length = top_index + 1`.
+
+With both added, one new obligation is not proved:
+
+```text
+  clear (Stack), line 74
+    line 82   invariant counted: items.length = top_index + 1, where it ends
+              Z3 finds it fails when max_size is 1, top_index is 0
+```
+
+This is a bug. `clear` sets `top_index` to -1 and leaves `items` as it
+was, so after `push(1)`, `push(2)`, `clear` and `push(9)`, `peek` returns
+1. With `items := []` in `clear`, all 33 obligations are proved.
+
+So the rule cannot be "the model writes bodies and never touches
+contracts". The right repair here changes a precondition, an invariant and
+a body. What matters is that the person sees the first as a new demand on
+callers.
+
+### What passes today and should not
+
+Each of these bodies is accepted by `nex verify --strict`, with status 0,
+for a `biggest(a, b)` that ensures `result >= a`, `result >= b` and
+`result = a or result = b`:
+
+| Body or contract | Why it passes | `nex check --strict` |
+|---|---|---|
+| `raise "todo"` | the postcondition is asked only where the body ends, and it never does | fails it |
+| a loop whose `until` is `false`, with no variant | the same; the report has a note, but the status is 0 | fails it |
+| `require never: a > b and b > a` | no call is allowed, so there is nothing to show | passes, with a note |
+
+Two more pass because the contract itself says less than it seems to:
+
+- With only `ensure at_least_a: result >= a`, the body `result := a` is
+  proved.
+- With `ensure is_max: result = max_of(a, b)`, where `max_of` is an
+  ordinary function whose body is `result := a`, the body `result := a` is
+  proved. The contract's text has not changed; its meaning is in
+  `max_of`.
+
+None of this is unsound: `nex verify` says what it proves. But a loop that
+stops at status 0 would find these, since they are the shortest way there.
+
+## The JSON report
+
+```text
+nex verify FILE --json [--strict] [--no-z3]
+```
+
+`--json` writes one JSON object to stdout, and nothing else. Proved
+obligations are always included, so `--all` changes nothing. The exit
+status is as without `--json`. A file that does not parse or type-check
+also gives an object, with `status` `"error"`, and exit status 2.
+
+With `--strict`, with or without `--json`, a [gap](#gaps-and-assumptions)
+makes the exit status 1, as an unknown obligation does.
+
+### An example
+
+For `examples/stack.nex`, with most of the routines and obligations left
+out:
+
+```json
+{
+  "format": "nex-verify",
+  "version": 1,
+  "nex": "0.8.7",
+  "file": "examples/stack.nex",
+  "status": "unknown",
+  "prover": {"name": "z3", "state": "used"},
+  "summary": {
+    "calls": {"proved": 0, "failed": 0, "unknown": 0},
+    "obligations": {"proved": 21, "failed": 0, "unknown": 4},
+    "gaps": 0
+  },
+  "calls": [],
+  "routines": [
+    {
+      "id": "Stack.peek",
+      "kind": "method",
+      "class": "Stack",
+      "name": "peek",
+      "line": 43,
+      "status": "unknown",
+      "ends": "reachable",
+      "obligations": [
+        {
+          "id": "Stack.peek/index:items.get(top_index)",
+          "kind": "index",
+          "result": "unknown",
+          "line": 47,
+          "column": 19,
+          "label": null,
+          "text": "`items.get(top_index)` is within the array",
+          "source": "items.get(top_index)",
+          "reason": {
+            "why": "counterexample",
+            "text": "Z3 finds it fails when max_size is 1, top_index is 0",
+            "model": {"max_size": 1, "top_index": 0},
+            "run": null,
+            "depends_on": []
+          }
+        }
+      ],
+      "gaps": [],
+      "assumes": []
+    }
+  ]
+}
+```
+
+### The top level
+
+| Field | Meaning |
+|---|---|
+| `format`, `version` | always `"nex-verify"`, and the version of this format |
+| `nex` | the version of Nex |
+| `file` | the path as it was given |
+| `status` | `"proved"`, `"failed"`, `"unknown"` or `"error"`: the worst result in the file. A gap makes it at best `"unknown"` |
+| `prover` | `state` is `"used"`, `"off"` (`--no-z3`), `"missing"` or `"failed"`; `version` too when it is not the one Nex is tested with |
+| `summary` | the counts the text report gives |
+| `calls` | each call with a precondition |
+| `routines` | each routine that is checked |
+| `errors` | only with status `"error"`: a list of `line`, `column` and `message` |
+
+### Results
+
+A `result` is `"proved"`, `"failed"` or `"unknown"`, as in the text report.
+`"failed"` keeps its strict meaning: the call can never meet its
+precondition, or a run broke the obligation. A counterexample from Z3 that
+no run confirmed is `"unknown"`. A reader must not show it as a failure,
+since it may be a state no run reaches.
+
+### Obligations
+
+`kind` is the kind nex.prove gives: `ensure`, `assert`, `overflow`,
+`division`, `index`, `key`, `invariant-entry`, `invariant-kept`,
+`class-invariant`, `variant-decreases`, and so on. New kinds may be added
+without a new format version, so a reader must accept one it does not know,
+and has `text` to show for it.
+
+`text` is the sentence the text report prints. `source` is the expression
+alone. `from` names the class whose postcondition it is, when the clause is
+inherited.
+
+`reason` is left out when the obligation is proved. Its `why` is one of:
+
+| `why` | Meaning |
+|---|---|
+| `counterexample` | Z3 found values that break it: `model` |
+| `undecided` | Z3 reached its limit |
+| `crashed` | Z3 crashed on it, twice |
+| `not-followed` | it uses something `nex verify` does not follow: `part` |
+| `not-shown` | nothing known here says it holds: `condition` |
+| `changed` | it was checked, but `line` may have changed it since |
+| `never-holds` | it is false for every value the arguments may have |
+
+The text report has more reasons for a call than these. Each maps to one
+of them, and `text` keeps the exact words. `model` maps the names in the
+source to values. An Integer outside the range a double holds exactly, and
+a `Real` that is not finite, is written as a string, since many JSON
+readers would change it.
+
+`run` says what running the routine with those values did: `result` is
+`"failed"`, `"ok"`, `"other"`, `"invalid"`, `"hang"` or `"skipped"`,
+`text` is the call (`"biggest(1, 0)"`), and `message` or `why` gives the
+detail. It is `null` when nothing was run, as for a method.
+
+`depends_on` lists the values nothing is known of that the obligation
+reads: a loop with no invariant, a call beyond its postcondition, a change
+to an object. This is often the most useful field for a repair, because it
+says which *other* line to change.
+
+### Calls
+
+A call has an `id`, `line`, `column`, `caller` (a routine's id, or `null`
+at the top level), `callee`, `text`, `result`, and `clauses`. Each clause
+has a `label`, `source`, `result` and `reason`, as an obligation does.
+
+### Gaps and assumptions
+
+`gaps` lists what stops "every obligation is proved" from meaning "the
+routine is correct". The text report prints these as notes, or not at all:
+
+| `kind` | Meaning | Today |
+|---|---|---|
+| `never-ends` | no input reaches the end of the body | not reported |
+| `never-called` | the precondition can never hold | not reported |
+| `no-variant` | nothing shows a loop ends | a note |
+| `no-invariant` | nothing is known after a loop | a note |
+| `not-followed` | a statement is not checked, such as a block with a `rescue` | a note |
+| `unchecked-clause` | a clause was not checked before a call | a note |
+| `unproved-lemma` | a lemma it assumes is not proved | a note |
+| `unproved-ghost` | its ghost code is not proved | a note |
+
+`never-ends` and `never-called` are new. Each is a question for Z3: is
+there a state that meets the precondition, and one that also reaches the
+end of the body? They are gaps only when Z3 answers that there is none.
+`ends` on the routine gives the answer, `"reachable"`, `"never"` or
+`"unknown"`. A routine meant never to return would be reported too; see
+[Decision 2](#decisions).
+
+`never-ends` finds `raise "todo"` and the endless loop above. It does not
+find a body that raises for only some inputs. That is for the
+contract-change rules (*A new way to fail*, below) and `nex check`.
+
+`assumes` lists what the proof takes as given but is no defect: the
+invariants of an object passed in, and each function used as a definition.
+
+### Obligation ids
+
+A loop must be able to say "this one is fixed, that one is new", and an
+editor must keep its marks in place while lines move. So an id holds no
+line number:
+
+```text
+ROUTINE "/" KIND ":" NAME ["#" N]
+```
+
+- `ROUTINE` is `name` for a free function or lemma, and `Class.name` for a
+  method or constructor.
+- `NAME` is the clause's label when it has one, else its source as `nex
+  format` writes it.
+- `#N` is added from the second obligation on that would have the same id,
+  in the order of the file. Two `x + 1` in one routine are
+  `use/overflow:x + 1` and `use/overflow:x + 1#2`.
+
+An obligation inside a loop or called through another routine adds what it
+needs to be told apart: `.../invariant-kept:counted`,
+`.../callee-require:sum_seq.in_range`.
+
+An id changes when its routine or label is renamed, or its unlabelled
+expression is edited. That is right: it is then another obligation. Ids
+are for comparing two reports on versions of one file, not for storing for
+good.
+
+### Versions
+
+Adding a field, a `kind`, a `why` or a gap is not a new version. Removing
+or renaming a field, or changing what one means, is. While `nex verify` is
+experimental the version may go up in any release, and the CHANGELOG says
+so.
+
+## Contract-change rules
+
+The rules compare two versions of a program: the **baseline**, which a
+person approved, and the **candidate**, which a model wrote. They are
+checked on the syntax trees, by Nex. They are not instructions to the
+model, which may be told of them but is not trusted to keep them.
+
+### Three levels
+
+| Level | What is in it | A change to it |
+|---|---|---|
+| **Free** | bodies; loop invariants and variants; `ghost` code; new `assert`s; new lemmas; new private routines | is accepted |
+| **Proposed** | class invariants; contracts of private routines; a baseline `assert` or lemma | is accepted for the rest of the loop, and must be approved at the end |
+| **Locked** | contracts of public routines and constructors; signatures; everything a locked contract's meaning rests on | is not made: the loop stops and asks |
+
+A loop invariant is free because it cannot hide anything: a wrong one is
+not proved, and one that says too little leaves the postcondition
+unproved. The same holds of a variant, a lemma, and ghost code.
+
+A class invariant is not free. It is checked, so it cannot be false. But a
+stronger one binds every routine and heir, and removing one drops a
+promise. It is not locked either, because finding a missing one is the
+most common useful repair, as in `Stack`.
+
+A model that needs a locked change says so, with the change and the
+obligation that needs it. For `make`, that is
+`require positive: capacity > 0`, for
+`Stack.make/class-invariant:positive_capacity`.
+
+### What a contract rests on
+
+A clause can keep its text and change its meaning. So these are locked too,
+when a locked contract reads them, directly or through one another:
+
+- the body and contract of a function or query it calls, such as `max_of`
+  above;
+- the condition of a refinement type (`declare type Quantity = Integer
+  where n: n > 0`) in the signature or the clause;
+- a constant, and the type of a field;
+- the parents of a class, since a routine inherits its contracts from
+  them;
+- an `extend` that adds a routine the clause calls.
+
+What a clause reads is worked out from the baseline. A function only the
+body calls stays free.
+
+Files that the program interns, top-level statements, and tests are locked
+as a whole. So is every file the person did not name.
+
+### Which way a contract changed
+
+"The precondition changed" is little help to the person deciding. The
+question is who is worse off:
+
+| Change | Clause by clause | Who is affected |
+|---|---|---|
+| `require` accepts more | old implies new | no caller; the body must handle more |
+| `require` accepts less | new implies old | **callers**, who must now meet it |
+| `ensure` promises more | new implies old | no caller; heirs must keep it |
+| `ensure` promises less | old implies new | **callers**, who may rely on it |
+| neither implies the other | | **callers** |
+| both imply each other | | nobody: it is reworded |
+
+The implications are asked of Z3, over all the clauses together, with the
+class invariant known. The two `ensure`s are compared where the old
+`require` holds, since callers of the old contract are the ones who may be
+hurt. When Z3 cannot tell, the answer is "not known", and the change is
+treated as one that affects callers.
+
+For contracts over values, a lemma already asks this question. This one is
+not proved, with `capacity is -1` as the reason, which says that `make`
+now accepts less:
+
+```nex
+lemma accepts_as_much(capacity: Integer)
+do
+ensure
+  positive: capacity > 0
+end
+```
+
+A lemma is not enough in general. One that takes an object is reported as
+"not proved as a lemma: it is not pure", and one cannot read `old`. So the
+comparison is a query of its own, built by nex.prove from the two
+contracts.
+
+Every change to a locked contract is asked about, even one that affects no
+caller. The direction decides how it is shown, not whether.
+
+### A new way to fail
+
+Contracts say nothing about some things a caller would notice. Each of
+these, in the candidate and not in the baseline, is **proposed**:
+
+- a `raise`, or a `rescue`, in a routine that had none;
+- an effect: files, the network, the clock, tasks, or Java, as `nex check`
+  decides it;
+- a gap, or an obligation that was proved and no longer is;
+- a public routine or class that is new, or is gone.
+
+A routine that is new, or whose baseline body is a placeholder, has no
+baseline to compare with, so the first three are shown whenever they
+appear.
+
+### How a change is shown
+
+`nex contracts BASELINE CANDIDATE` compares two files and prints what needs
+a decision:
+
+```text
+$ nex contracts stack.nex stack.new.nex
+stack.new.nex: 2 contract changes
+
+  LOCKED    make (constructor of Stack), line 17
+            + require positive: capacity > 0
+            accepts less: callers must now show capacity > 0
+            a call this no longer allows: make(0)
+
+  PROPOSED  Stack, line 83
+            + invariant counted: items.length = top_index + 1
+            promises more: each routine of Stack, and of its heirs, must keep it
+
+  free: the body of clear
+```
+
+It exits with 0 when nothing needs a decision, 1 when something does, and
+2 when the files cannot be compared. `--json` gives the same as data, with
+`level`, `routine`, `clause`, `change`, `direction` and `example`. It is
+useful without any model: in a code review, or a build script that stops a
+pull request from quietly weakening a contract.
+
+### Is the contract worth proving?
+
+The rules keep a contract from getting weaker. They do not say it was
+strong enough to begin with. For that, Nex can change the finished body in
+small ways (`>` to `>=`, `a` to `b`, a statement left out) and verify each
+changed one. A changed body that is still proved, and that a run shows to
+give another result, is something the contract allows:
+
+```text
+  biggest, line 1
+    this body also meets the contract:  result := a
+    for biggest(0, 1) it returns 0, and yours returns 1
+```
+
+Either the difference does not matter, or a clause is missing. Only the
+person knows which. This is a separate step, and works on any routine
+`nex verify` proves, whoever wrote it.
+
+## The loop
+
+```text
+nex-repair FILE [--routine NAME] [--rounds N]
+```
+
+`nex-repair` is a program of its own, not a command of `nex`. It knows Nex
+only through `nex verify --json`, `nex contracts --json` and `nex check`,
+so the compiler holds no API keys and makes no calls to a model.
+
+1. Take the file as the baseline.
+2. Verify it. Give the model the source, the report, and the levels.
+3. Take its edit. Compare it with the baseline. A locked change stops the
+   loop and is put to the person; it is never made silently.
+4. Verify the candidate. Tell the model which obligations are fixed, which
+   are new, and which remain.
+5. Repeat from 3, until it is done, or a limit is met.
+
+**Done** means all of these: every call and obligation is proved; there
+are no gaps; `nex check --strict` finds no failure; and each proposed
+change is approved. Otherwise the loop ends as **not done**, and lists what
+is left. It never describes an unknown as proved.
+
+**Limits.** The loop stops after N rounds, or when two rounds leave the
+same set of ids unproved. It keeps the best candidate, not the last.
+
+**Running code.** `nex check` runs what the model wrote. It does not call
+routines that may reach outside the program unless told to, and the loop
+never passes `--allow-effects`.
+
+**The model** is reached through a small interface: a prompt in, an edit
+out. The loop holds no provider's details, and its tests replay recorded
+answers, as `examples/coding_agent` does.
+
+**The editor** comes last. The VS Code extension and `nex lsp` can show
+each obligation's result beside its line, from the JSON report, and each
+contract change for approval, from `nex contracts --json`. A separate IDE
+is not proposed.
+
+## Not covered
+
+- Writing the first contract from a description. The loop starts from one.
+  A drafted contract is all new, so every clause of it needs approval.
+- Repairs across several files.
+- What a contract cannot say, such as speed or what is printed.
+
+## Alternatives
+
+- **Parse the text report.** It needs no change to Nex, but the text is
+  meant to change ("its report may change"), and it has no ids and no
+  notes on `never-ends` or `never-called`.
+- **SARIF**, the format many code scanners write. Editors and code hosts
+  read it, but it is built around findings: it has no natural place for a
+  proved obligation, a counterexample, or what a proof assumes. It can be
+  made from this format later.
+- **Tell the model not to change contracts.** It costs nothing and mostly
+  works. But the loop rewards a clean report, and "mostly" is not enough
+  for the one thing the person relies on.
+- **Lock every contract.** It is simpler, and `Stack` could not be
+  repaired.
+- **Compare contracts as text.** It cannot tell a rewording from a
+  weakening, so each would need the same care from the person. It is the
+  fallback where Z3 cannot tell.
+
+## Decisions
+
+1. **Should gaps count under `--strict`?** *Decided: (a).* Today a statement that is not
+   followed does, and a loop with no variant does not. Either:
+   - **(a)** every gap makes `--strict` exit with 1. *Recommended*:
+     `raise "todo"` should not pass a strict check. It can break a build
+     that passes today, so it needs a CHANGELOG entry and a measurement
+     over examples/ and lib/ first.
+   - **(b)** only the JSON report has them, and the loop looks there.
+2. **A routine meant never to return**, such as one that always raises an
+   error. Either:
+   - **(a)** it is a gap like any other, which the person approves.
+     *Recommended* to start with.
+   - **(b)** it can say so, with `ensure false` or a new keyword.
+3. **Where the baseline comes from.** Either:
+   - **(a)** two files, as shown. The loop keeps its own copy, and git can
+     provide one. *Recommended*: Nex then needs to know nothing of git.
+   - **(b)** a git revision, `nex contracts --against main FILE`.
+4. **Are class invariants proposed or locked?** They are *proposed* above.
+   Locking them is safer for a class with heirs in other files, which the
+   loop does not see. A middle way is to lock them only for a class that
+   is not `sealed`.
+5. **Is the repair loop part of Nex?** *Decided: (a).* Either:
+   - **(a)** a separate program that uses `nex verify --json` and `nex
+     contracts --json`. *Recommended*: it changes as fast as models do,
+     and it keeps API keys and network calls out of the compiler.
+   - **(b)** a command of `nex` itself.
+
+## Plan
+
+Each step is useful without the ones after it.
+
+1. **`nex verify --json`**, with ids, and the gaps that are notes today.
+   `verify-file` already returns the calls and the routines as data, so
+   this is a second way to write them, beside `print-report` and
+   `print-routines`. Under `--strict` these gaps now give exit status 1:
+   measure examples/ and lib/ before and after, and say so in the
+   CHANGELOG.
+2. **`never-ends` and `never-called`**, in both reports, and
+   under `--strict`. Decision 2.
+3. **`nex contracts`, comparing trees**: the levels, what a contract rests
+   on, and new ways to fail. The direction is "not known" for any clause
+   that is not the same. Decisions 3 and 4.
+4. **The direction of a change**, asked of Z3, with an example call.
+5. **The loop**, `nex-repair`, with recorded answers in its tests.
+6. **A measurement**: 30 to 50 tasks, each a contract with no body, or a
+   body with a planted bug. Record how many are done, in how many rounds,
+   how often a locked change is tried, and how often a person finds that
+   the finished code is wrong. *Go on to step 8 only if this shows the loop
+   works.*
+7. **Bodies that also meet the contract**.
+8. **Results and contract changes in `nex lsp` and VS Code.** This needs
+   verifying one routine at a time. Most files take about a second today,
+   but `examples/proofs/fibonacci.nex` takes ten.
+
+## Testing plan
+
+- **The two reports agree.** For each file in examples/ and lib/, the
+  counts, results and lines in the JSON are those of the text report.
+- **Ids.** No two obligations in a report share one. Adding a comment, a
+  blank line or an unrelated routine changes none. `nex format` changes
+  none.
+- **Valid output.** Everything on stdout is one JSON object: with Z3
+  missing, with a syntax error, and when the program prints.
+- **`--strict`.** Each kind of gap, alone in a file, gives exit status 1
+  with `--strict` and 0 without.
+- **Cheats.** Each row of *What passes today and should not* is a test, as
+  are: a weaker `ensure`; a stronger `require`; a changed `max_of`; a
+  changed refinement; a changed parent; an `assert` removed; a `raise` for
+  one input only; a public routine made private.
+- **Not cheats.** A reworded clause, a renamed parameter, and clauses in
+  another order have no direction. A stronger loop invariant is free.
+- **Planted bugs.** Compare only the first clause; swap the direction of
+  `require`; compare `ensure`s without the old `require`; treat "not
+  known" as "reworded"; leave out what a called function calls.
+- **`Stack`**, from start to end: the locked `require`, the proposed
+  invariant, the free change to `clear`, and 33 obligations proved.
+- **Full suite**, after each step.
