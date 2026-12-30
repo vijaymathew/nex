@@ -201,7 +201,8 @@
         ;; nex.eval or directly (`java -jar foo.jar arg1 arg2`).
         ;; Hosted: the launcher must not report task failures or exit this
         ;; JVM; run-file reports them for `nex file.nex`.
-        (binding [conc/*hosted-launch* true]
+        (binding [conc/*hosted-launch* true
+                  conc/*hosted-loader* ldr]
           (.invoke m nil (object-array [(into-array String program-args)])))
         (System/setOut real-out)
         (flush-buf!)

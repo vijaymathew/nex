@@ -1289,6 +1289,16 @@ end"]
 
 ;; Mandatory return type tests
 
+(deftest the-text-result-is-not-the-variable
+  (testing "a routine with no return type may use the string \"result\""
+    (is (:success (tc/type-check (p/ast "class A
+feature
+  f()
+  do
+    print(\"result\")
+  end
+end"))))))
+
 (deftest test-method-using-result-without-return-type-fails
   (testing "Method using result without return type should fail"
     (let [code "class Test

@@ -1,0 +1,101 @@
+-- http_model.nex: what the models reached over HTTP have in common: one
+-- POST per answer, tried again when the API is busy.
+
+intern Model
+intern Text
+intern net/Http_Client
+
+deferred class Http_Model inherit Repair_Model
+feature
+  ATTEMPTS = 5             -- tries per answer
+  TIMEOUT_MS = 1800000     -- half an hour: a hard repair takes a while
+
+  tokens_in: Integer
+  tokens_out: Integer
+
+  -- Whose API it is, for messages: "Claude".
+  api_name(): String deferred
+
+  -- Where requests go.
+  url(): String deferred
+
+  headers(): Map[String, String] deferred
+
+  -- The answer that `stream`, a body of server-sent events, holds. Raises
+  -- when it stops early or reports an error.
+  read_stream(stream: String): Json_Value deferred
+
+  usage(): String do
+    result := tokens_in.to_string + " tokens read, " + tokens_out.to_string + " written"
+  end
+
+  count_tokens(read, written: Integer) do
+    tokens_in := tokens_in + read
+    tokens_out := tokens_out + written
+  end
+
+  -- The answer to the request `body`. Being busy (408, 409, 429, 5xx) and
+  -- a network failure are tried again; any other error would only recur,
+  -- and so would a 429 that says there is no money left.
+  send(body: String): Json_Value do
+    let client: Http_Client := create Http_Client.make()
+    let answer: ?Json_Value := nil
+    let attempt: Integer := 0
+    from until answer /= nil do
+      attempt := attempt + 1
+      let trouble: String := ""
+      let final: String := ""
+      do
+        let response: Http_Response := client.request("POST", url(), body, headers(), Http_Model.TIMEOUT_MS)
+        let status: Integer := response.status()
+        if status = 200 then
+          answer := read_stream(response.body())
+        elseif (status = 408 or status = 409 or status = 429 or status >= 500)
+          and not is_out_of_money(response.body()) then
+          trouble := api_error(status, response.body())
+        else
+          final := api_error(status, response.body())
+        end
+      rescue
+        trouble := "" + exception
+      end
+      if final /= "" then
+        raise final
+      end
+      if answer = nil then
+        if attempt >= Http_Model.ATTEMPTS then
+          raise trouble
+        end
+        sleep(delay(attempt))
+      end
+    end
+    if ?answer as got then
+      result := got
+    else
+      raise "no answer"    -- not reached: the loop ends only with one
+    end
+  end
+
+  -- 2, 4, 8, ... seconds.
+  delay(attempt: Integer): Integer do
+    result := 1000
+    repeat attempt do
+      result := result * 2
+    end
+  end
+
+  is_out_of_money(body: String): Boolean do
+    result := body.contains("insufficient_quota") or body.contains("credit_balance")
+      or body.contains("spend_limit_exceeded") or body.contains("usage_limit_exceeded")
+  end
+
+  api_error(status: Integer, body: String): String do
+    result := api_name() + " API error " + status.to_string
+    do
+      let e: Json_Value := json_value(body).get("error")
+      result := result + " (" + string_at(e, "type") + "): " + string_at(e, "message")
+    rescue
+      result := result + ": " + shortened(body, 200)
+    end
+  end
+end

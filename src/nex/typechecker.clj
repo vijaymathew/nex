@@ -9510,6 +9510,7 @@
       :identifier (or (= (:name node) "result") (= (:name node) "Result"))
       :anonymous-function false ;; Skip anonymous functions, they have their own Result scope
       :spawn false              ;; Spawn bodies have their own result scope
+      :string false             ;; the text "result" is not the variable
       ;; Walk all map values for other node types
       (some references-result? (vals node)))
     :else false))

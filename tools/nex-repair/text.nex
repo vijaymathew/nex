@@ -1,0 +1,82 @@
+-- text.nex: JSON, files and small pieces of text.
+
+intern data/Json
+intern io/Path
+
+-- A JSON text read back as a Json_Value.
+function json_value(text: String): Json_Value do
+  result := create Json.make().read(text)
+end
+
+-- Any value built from Nex maps and arrays, as JSON text.
+function json_text(value: Any): String do
+  result := create Json.make().stringify(value)
+end
+
+-- The text of `key` in `json`, or "" when it is not there or is null.
+function string_at(json: Json_Value, key: String): String do
+  result := ""
+  if json.has(key) and json.get(key).is_string then
+    result := json.get(key).as_string
+  end
+end
+
+-- The number of `key` in `json`, or 0.
+function integer_at(json: Json_Value, key: String): Integer do
+  if json.has(key) and json.get(key).is_number then
+    result := json.get(key).as_integer
+  end
+end
+
+-- "1 round", "3 rounds".
+function count_text(n: Integer, thing: String): String do
+  result := n.to_string + " " + thing + (when n = 1 then "" else "s" end)
+end
+
+-- Every line of `text` with `prefix` in front, and no line break at the end.
+function indented(text, prefix: String): String do
+  result := prefix + text.replace("\n", "\n" + prefix)
+end
+
+-- `text` cut to about `limit` characters by dropping its middle.
+function shortened(text: String, limit: Integer): String
+require
+  sensible_limit: limit >= 100
+do
+  if text.length <= limit then
+    result := text
+  else
+    let keep: Integer := (limit - 40) / 2
+    result := text.substring(0, keep) + "\n[... the middle is cut ...]\n"
+      + text.substring(text.length - keep, text.length)
+  end
+end
+
+-- The full path of a file the user named. The `nex` launcher runs programs
+-- from its own folder, so a relative name is resolved against the folder
+-- the program was started from.
+function user_path(raw: String): String do
+  if raw.starts_with("/") or raw.contains(":\\") then
+    result := raw
+  else
+    result := program.working_directory + "/" + raw
+  end
+end
+
+function read_file(path: String): String do
+  result := (create Path.make(path)).read_text()
+end
+
+function write_file(path, text: String) do
+  (create Path.make(path)).write_text(text)
+end
+
+function file_exists(path: String): Boolean do
+  result := (create Path.make(path)).exists()
+end
+
+function delete_file(path: String) do
+  if file_exists(path) then
+    (create Path.make(path)).delete()
+  end
+end

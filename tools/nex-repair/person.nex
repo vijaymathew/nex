@@ -1,0 +1,79 @@
+-- person.nex: whoever approves a change to a contract.
+
+intern Text
+
+-- What was decided of a change.
+class Decision
+create
+  yes() do
+    kind := "yes"
+    reason := ""
+  end
+  no(reason: String) do
+    kind := "no"
+    this.reason := reason
+  end
+  -- There is nobody to ask.
+  none() do
+    kind := "none"
+    reason := ""
+  end
+feature
+  kind: String
+  reason: String   -- why not, in the person's words, or ""
+
+  approved(): Boolean do
+    result := kind = "yes"
+  end
+  unanswered(): Boolean do
+    result := kind = "none"
+  end
+end
+
+deferred class Person
+feature
+  -- Decide on changes, shown as `text`. `level` is "locked" or "proposed".
+  decide(level, text: String): Decision deferred
+end
+
+-- Asks at the terminal. At the end of input there is nobody.
+class Console_Person inherit Person
+create
+  make() do
+  end
+feature
+  decide(level, text: String): Decision do
+    console.print_line("\n" + text + "\n")
+    let line: ?String := console.read_line("Approve? [y / n / what to do instead] ")
+    if ?line as said then
+      let answer: String := said.trim()
+      if answer.to_lower = "y" or answer.to_lower = "yes" then
+        result := create Decision.yes()
+      elseif answer = "" or answer.to_lower = "n" or answer.to_lower = "no" then
+        result := create Decision.no("")
+      else
+        result := create Decision.no(answer)
+      end
+    else
+      result := create Decision.none()
+    end
+  end
+end
+
+-- For a run nobody watches: refuses each locked change, so that the model
+-- tries without it, and leaves the proposed ones for someone to read.
+class Unattended inherit Person
+create
+  make() do
+  end
+feature
+  decide(level, text: String): Decision do
+    console.print_line("\n" + text + "\n")
+    if level = "locked" then
+      console.print_line("Refused: nobody is here to approve it.")
+      result := create Decision.no("")
+    else
+      result := create Decision.none()
+    end
+  end
+end

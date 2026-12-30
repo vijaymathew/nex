@@ -1,0 +1,158 @@
+-- nex_repair.nex: repair a Nex file until `nex verify` proves it.
+--
+--   nex-repair stack.nex
+--
+-- See README.md beside this file.
+
+intern Repair
+intern Claude_Model
+intern OpenAI_Model
+intern Guide
+
+function usage_text(): String do
+  result := "Usage: nex-repair FILE [options]
+
+Asks a model to repair FILE until `nex verify` proves it and `nex check`
+finds no failure. FILE changes only when all is proved and you have
+approved each change to a contract.
+
+Options:
+  --routine NAME   Repair only this routine, and make no other worse
+  --rounds N       The most answers to ask for (default 6)
+  --unattended     Ask nobody: refuse each locked change and go on
+  --model ID       Which model: a claude-... (default claude-opus-5-6) or gpt-...
+  --effort LEVEL   low, medium, high, xhigh or max (default medium)
+  --record FILE    Save the prompts and answers
+  --replay FILE    Use the answers of a recorded run, and no network
+  --help           Show this
+
+FILE is sent to the Claude API, with ANTHROPIC_API_KEY, or a login token in
+ANTHROPIC_AUTH_TOKEN; for a gpt-... model, to the OpenAI API, with
+OPENAI_API_KEY. `nex` is found on the PATH, or is what NEX names.
+
+Exits with 0 when the file is repaired, 1 when it is not, and 2 when the
+repair could not start."
+end
+
+function stop(message: String) do
+  console.print_line("Error: " + message)
+  exit(2)
+end
+
+class Options
+create
+  make(args: Array[String]) do
+    file := ""
+    routine := ""
+    rounds := 6
+    model_id := "claude-opus-5-6"
+    effort := "medium"
+    record := ""
+    replay := ""
+    let i: Integer := 0
+    from until i >= args.length do
+      let arg: String := args.get(i)
+      if arg = "--help" or arg = "-h" then
+        help := true
+      elseif arg = "--unattended" then
+        unattended := true
+      elseif arg.starts_with("--") then
+        i := i + 1
+        if i >= args.length then
+          raise "missing value after " + arg
+        end
+        let value: String := args.get(i)
+        case arg of
+          "--routine" then routine := value
+          "--rounds"  then rounds := value.to_integer
+          "--model"   then model_id := value
+          "--effort"  then effort := value
+          "--record"  then record := value
+          "--replay"  then replay := value
+          else raise "unknown option " + arg
+        end
+      elseif file = "" then
+        file := arg
+      else
+        raise "one file at a time"
+      end
+      i := i + 1
+    end
+    if not help then
+      if not file.ends_with(".nex") then
+        raise "name a .nex file to repair (--help shows the options)"
+      elseif rounds < 1 then
+        raise "--rounds must be at least 1"
+      elseif not ["low", "medium", "high", "xhigh", "max"].contains(effort) then
+        raise "--effort must be low, medium, high, xhigh or max"
+      end
+    end
+  end
+
+feature
+  file: String
+  routine: String
+  rounds: Integer
+  model_id: String
+  effort: String
+  record: String
+  replay: String
+  unattended: Boolean
+  help: Boolean
+end
+
+-- The exit status of a run with `args`.
+function run(args: Array[String]): Integer do
+  let options: Options := create Options.make(args)
+  if options.help then
+    console.print_line(usage_text())
+  else
+    if not file_exists(user_path(options.file)) then
+      raise "there is no file " + options.file
+    end
+    let model: Repair_Model := create Scripted_Model.make([])
+    if options.replay /= "" then
+      model := create Scripted_Model.from_recording(user_path(options.replay))
+    elseif options.model_id.starts_with("gpt-") then
+      if not has_openai_key() then
+        raise "to ask " + options.model_id + ", set OPENAI_API_KEY"
+      end
+      model := create OpenAI_Model.from_environment(options.model_id, options.effort, instructions())
+    elseif options.model_id.starts_with("claude-") then
+      if not has_credentials() then
+        raise "to ask Claude, set ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN"
+      end
+      model := create Claude_Model.from_environment(options.model_id, options.effort, instructions())
+    else
+      raise "unknown model " + options.model_id + ": name a claude-... or gpt-... one"
+    end
+    if options.record /= "" then
+      model := create Recording_Model.make(model, user_path(options.record))
+    end
+    let person: Person := create Console_Person.make()
+    if options.unattended then
+      person := create Unattended.make()
+    end
+    let command: String := when program.env("NEX") = "" then "nex" else program.env("NEX") end
+    let repair: Repair := create Repair.make(user_path(options.file), create Nex_Tool.make(command), model, person)
+    repair.set_routine(options.routine)
+    repair.set_max_rounds(options.rounds)
+    let outcome: Outcome := repair.run()
+    if outcome.rounds = 0 and outcome.done then
+      console.print_line(options.file + ": nothing to repair")
+    end
+    result := when outcome.done then 0 else 1 end
+  end
+end
+
+let status: Integer := 2
+let problem: String := ""
+do
+  status := run(program.arguments)
+rescue
+  problem := "" + exception
+end
+if problem /= "" then
+  stop(problem)
+end
+exit(status)

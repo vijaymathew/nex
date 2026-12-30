@@ -1,0 +1,477 @@
+-- checks.nex: executable checks of nex-repair.
+--
+--   nex checks.nex            -- all of them, one after another
+--   nex checks.nex stack      -- one group; groups can run at once
+--
+-- No model and no network: answers are scripted, and the API client talks
+-- to a pretend server in this program. The loop's groups run the real
+-- `nex`: the one NEX names, or else the one on the PATH.
+
+intern Repair
+intern Claude_Model
+intern OpenAI_Model
+intern Guide
+intern net/Http_Server
+intern io/Directory
+
+class Checker
+create
+  make() do
+  end
+feature
+  passed: Integer
+  failed: Integer
+
+  check(label: String, ok: Boolean) do
+    if ok then
+      passed := passed + 1
+      console.print_line("PASS " + label)
+    else
+      failed := failed + 1
+      console.print_line("FAIL " + label)
+    end
+  end
+end
+
+-- Decides as it was told to, and keeps what it was asked.
+class Scripted_Person inherit Person
+create
+  make(decisions: Array[Decision]) do
+    this.decisions := decisions
+  end
+feature
+  decisions: Array[Decision]
+  levels: Array[String]
+  shown: Array[String]
+
+  decide(level, text: String): Decision do
+    levels.add(level)
+    shown.add(text)
+    result := when levels.length <= decisions.length then decisions.get(levels.length - 1)
+      else create Decision.none() end
+  end
+end
+
+-- Changes the file behind the loop's back, as an editor would.
+class Meddling_Model inherit Repair_Model
+create
+  make(path, answer: String) do
+    this.path := path
+    this.answer := answer
+  end
+feature
+  path: String
+  answer: String
+  name(): String do
+    result := "a meddler"
+  end
+  ask(prompt: String): String do
+    write_file(path, "-- edited meanwhile\n" + read_file(path))
+    result := answer
+  end
+end
+
+function fenced(words, code: String): String do
+  result := words + "\n\n```nex\n" + code + "```\n"
+end
+
+-- One run of the loop on a file holding `code`.
+class Trial
+create
+  make(group, code: String) do
+    folder := user_path("tmp_checks_" + group)
+    let dir: Directory := create Directory.make(folder)
+    if dir.exists() then
+      dir.delete_tree()
+    end
+    dir.create_tree()
+    path := folder + "/it.nex"
+    write_file(path, code)
+  end
+feature
+  folder: String
+  path: String
+
+  repair(model: Repair_Model, person: Person): Repair do
+    let command: String := when program.env("NEX") = "" then "nex" else program.env("NEX") end
+    result := create Repair.make(path, create Nex_Tool.make(command), model, person)
+  end
+
+  source(): String do
+    result := read_file(path)
+  end
+
+  candidate(): String do
+    let p: String := folder + "/it.candidate.nex"
+    result := when file_exists(p) then read_file(p) else "" end
+  end
+
+  -- How many files are in the folder: 1 when nothing was left behind.
+  files(): Integer do
+    result := (create Directory.make(folder)).list().length
+  end
+
+  clean_up() do
+    (create Directory.make(folder)).delete_tree()
+  end
+end
+
+let BIGGEST: String := "function biggest(a, b: Integer): Integer
+do
+  result := a
+ensure
+  at_least_a: result >= a
+  at_least_b: result >= b
+  one_of_them: result = a or result = b
+end
+"
+let BIGGEST_FIXED: String := BIGGEST.replace("result := a\n", "result := a.max(b)\n")
+
+-- ---------------------------------------------------------------------
+-- Without `nex`
+
+function check_text(c: Checker) do
+  let code: ?String := code_in("Here.\n```nex\nprint(1)\n```\nDone.")
+  c.check("the code of an answer", code = "print(1)\n")
+  c.check("the words before it", words_in("Here.\n```nex\nprint(1)\n```\nDone.") = "Here.")
+  c.check("an answer with no code", code_in("It cannot be done.") = nil)
+  c.check("code that is cut off is no code", code_in("```nex\nprint(1)\n") = nil)
+  c.check("a fence in a comment is kept",
+    code_in("```nex\n-- like\n--```\nprint(1)\n```\n") = "-- like\n--```\nprint(1)\n")
+end
+
+function check_reports(c: Checker) do
+  let json: String := '{"format": "nex-verify", "version": 1, "status": "failed", "prover": {"state": "used"},
+    "calls": [{"id": "f/call:g(n)", "caller": "f", "line": 9, "text": "g(n)", "result": "unknown", "clauses":
+      [{"source": "n > 0", "result": "unknown", "reason": {"why": "new", "text": "n can be any Integer"}}]}],
+    "routines": [{"id": "f", "obligations": [
+        {"id": "f/ensure:a", "result": "proved", "line": 1, "text": "x"},
+        {"id": "f/ensure:b", "result": "failed", "line": 2, "text": "ensure b", "reason": {"text": "f(0) breaks it"}}],
+      "gaps": [{"kind": "no-variant", "line": 3, "text": "no variant"}, {"kind": "no-variant", "line": 5, "text": "no variant"}]}]}'
+  let r: Verify_Report := create Verify_Report.from_json(json_value(json))
+  let ids: Array[String] := []
+  across r.open as o do
+    ids.add(o.id)
+  end
+  c.check("what a report leaves open", ids = ["f/ensure:b", "f/gap:no-variant", "f/gap:no-variant#2", "f/call:g(n)"])
+  c.check("and what it says of it", r.open.get(0).text = "f, line 2: ensure b\n  failed: f(0) breaks it")
+  c.check("a report made without Z3 proves nothing", not (create Verify_Report.from_json(
+    json_value(json.replace("used", "missing")))).has_prover())
+end
+
+function check_claude(c: Checker) do
+  let nl: String := "\n"
+  let events: String := "event: message_start\ndata: "
+    + '{"type":"message_start","message":{"id":"m","role":"assistant","model":"claude-opus-5-6","content":[],"stop_reason":null,"usage":{"input_tokens":7,"output_tokens":1}}}' + nl
+    + 'data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}' + nl
+    + 'data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"abc"}}' + nl
+    + 'data: {"type":"content_block_stop","index":0}' + nl
+    + 'data: {"type":"ping"}' + nl
+    + 'data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}' + nl
+    + 'data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Hel"}}' + nl
+    + 'data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"lo"}}' + nl
+    + 'data: {"type":"content_block_stop","index":1}' + nl
+    + 'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}' + nl
+    + 'data: {"type":"message_stop"}' + nl
+  let m: Json_Value := message_of(events)
+  c.check("a streamed answer is put together", m.get("content").at(1).get("text").as_string = "Hello"
+    and m.get("content").at(0).get("signature").as_string = "abc"
+    and m.get("stop_reason").as_string = "end_turn"
+    and m.get("usage").get("input_tokens").as_integer = 7 and m.get("usage").get("output_tokens").as_integer = 5)
+  let trouble: String := ""
+  do
+    message_of(events.replace('data: {"type":"message_stop"}', ""))
+  rescue
+    trouble := "" + exception
+  end
+  c.check("one that stops early is no answer", trouble.contains("stopped before its end"))
+  let switched: Json_Value := json_value('{"content": [{"type": "thinking"}, {"type": "text", "text": "a"},
+    {"type": "fallback"}, {"type": "thinking"}, {"type": "text", "text": "b"}]}')
+  c.check("where another model took over, only text before it is sent back", blocks_to_echo(switched).length = 4)
+
+  let bodies: Array[String] := []
+  let server: Http_Server := create Http_Server.make(0)
+  server.post("/v1/messages", fn (req: Http_Request): Http_Server_Response do
+    bodies.add(req.body())
+    let none: Map[String, String] := {"x": "y"}
+    if bodies.length = 1 then
+      result := create Http_Server_Response.make(529, "{}", none)
+    elseif bodies.length = 4 then
+      result := create Http_Server_Response.make(400,
+        '{"error": {"type": "invalid_request_error", "message": "bad"}}', none)
+    else
+      result := create Http_Server_Response.text(when bodies.length = 5
+        then events.replace("end_turn", "max_tokens") else events end)
+    end
+  end)
+  server.start()
+  let claude: Claude_Model := create Claude_Model.make("key", false, "claude-opus-5-6", "medium", "Be brief.")
+  claude.set_base_url("http://127.0.0.1:" + server.port.to_string)
+  c.check("an answer, after the API was busy once", claude.ask("one") = "Hello" and bodies.length = 2)
+  claude.ask("two")
+  let sent: Json_Value := json_value(bodies.get(2))
+  c.check("the next request repeats the conversation, thinking and all", sent.get("messages").length = 3
+    and sent.get("messages").at(1).get("content").at(0).get("signature").as_string = "abc"
+    and sent.get("messages").at(2).get("content").as_string = "two")
+  c.check("the request", sent.get("model").as_string = "claude-opus-5-6" and sent.get("stream").as_boolean
+    and sent.get("system").as_string = "Be brief." and sent.get("fallbacks").as_string = "default"
+    and sent.get("output_config").get("effort").as_string = "medium")
+  c.check("what it used", claude.usage() = "14 tokens read, 10 written")
+  trouble := ""
+  do
+    claude.ask("three")
+  rescue
+    trouble := "" + exception
+  end
+  c.check("an API error is reported, not tried again",
+    trouble.contains("Claude API error 400 (invalid_request_error): bad") and bodies.length = 4)
+  trouble := ""
+  do
+    claude.ask("four")
+  rescue
+    trouble := "" + exception
+  end
+  c.check("an answer cut off is an error, and a failed request is not kept", trouble.contains("too long")
+    and json_value(bodies.get(4)).get("messages").length = 5)
+  server.stop()
+  let token: Claude_Model := create Claude_Model.make("t", true, "claude-haiku-5-5", "low", "s")
+  c.check("a login token, and a model with no fallback", token.headers().get("authorization") = "Bearer t"
+    and not token.headers().contains_key("x-api-key") and not token.headers().contains_key("anthropic-beta"))
+end
+
+function check_openai(c: Checker) do
+  let done: String := 'data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","id":"r","encrypted_content":"abc"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Hello"}]}],"usage":{"input_tokens":7,"output_tokens":5}}}' + "\n"
+  let bodies: Array[String] := []
+  let server: Http_Server := create Http_Server.make(0)
+  server.post("/v1/responses", fn (req: Http_Request): Http_Server_Response do
+    bodies.add(req.body())
+    let none: Map[String, String] := {"x": "y"}
+    if bodies.length = 1 then
+      result := create Http_Server_Response.make(429, '{"error": {"type": "rate_limit_error", "message": "slow"}}', none)
+    elseif bodies.length = 4 then
+      result := create Http_Server_Response.make(429,
+        '{"error": {"type": "insufficient_quota", "message": "no money"}}', none)
+    else
+      result := create Http_Server_Response.text(when bodies.length = 5 then
+        'data: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[]}}'
+        else done end)
+    end
+  end)
+  server.start()
+  let m: OpenAI_Model := create OpenAI_Model.make("key", "gpt-5.6-terra", "medium", "Be brief.")
+  m.set_base_url("http://127.0.0.1:" + server.port.to_string + "/v1")
+  c.check("OpenAI: an answer, after a rate limit", m.ask("one").trim() = "Hello" and bodies.length = 2)
+  m.ask("two")
+  let sent: Json_Value := json_value(bodies.get(2))
+  c.check("OpenAI: the next request repeats the conversation, reasoning and all", sent.get("input").length = 4
+    and sent.get("input").at(1).get("encrypted_content").as_string = "abc"
+    and sent.get("input").at(3).get("content").as_string = "two")
+  c.check("OpenAI: the request", sent.get("model").as_string = "gpt-5.6-terra" and sent.get("stream").as_boolean
+    and not sent.get("store").as_boolean and sent.get("instructions").as_string = "Be brief."
+    and sent.get("reasoning").get("effort").as_string = "medium" and m.headers().get("authorization") = "Bearer key"
+    and m.usage() = "14 tokens read, 10 written")
+  let trouble: String := ""
+  do
+    m.ask("three")
+  rescue
+    trouble := "" + exception
+  end
+  c.check("OpenAI: no money left is not tried again", trouble.contains("no money") and bodies.length = 4)
+  trouble := ""
+  do
+    m.ask("four")
+  rescue
+    trouble := "" + exception
+  end
+  c.check("OpenAI: an answer cut off is an error, and a failed request is not kept", trouble.contains("too long")
+    and json_value(bodies.get(4)).get("input").length = 7)
+  server.stop()
+  trouble := ""
+  do
+    response_of('data: {"type":"response.created","response":{}}')
+  rescue
+    trouble := "" + exception
+  end
+  c.check("OpenAI: a stream that stops early is no answer", trouble.contains("stopped before its end"))
+end
+
+-- ---------------------------------------------------------------------
+-- With `nex`
+
+-- Each example of the guide is a file that is proved.
+function check_guide(c: Checker) do
+  let parts: Array[String] := language_guide().split("```nex\n")
+  let nex: Trial := create Trial.make("guide", "")
+  across 1 |..| parts.length - 1 as i do
+    let code: String := parts.get(i).split("\n```").get(0) + "\n"
+    write_file(nex.path, code)
+    let command: String := when program.env("NEX") = "" then "nex" else program.env("NEX") end
+    let r: Verify_Report := (create Nex_Tool.make(command)).verify(nex.path)
+    c.check("example " + i.to_string + " of the guide is proved", r.status = "proved" and r.proved > 0)
+  end
+  nex.clean_up()
+end
+
+-- The repair the proposal describes, from start to end.
+function check_stack(c: Checker) do
+  let start: String := "class Stack
+create
+  make(capacity: Integer)
+  do
+    items := []
+    max_size := capacity
+    top_index := -1
+  end
+feature
+  items: Array[Integer]
+  max_size: Integer
+  top_index: Integer
+  peek(): Integer
+  require
+    not_empty: top_index >= 0
+  do
+    result := items.get(top_index)
+  end
+  push(item: Integer)
+  require
+    not_full: top_index < max_size - 1
+  do
+    top_index := top_index + 1
+    items.add(item)
+  ensure
+    one_more: top_index = old top_index + 1
+  end
+  clear()
+  do
+    top_index := -1
+  end
+invariant
+  valid_top: top_index >= -1 and top_index < max_size
+  positive_capacity: max_size > 0
+end
+"
+  let first: String := start.replace("make(capacity: Integer)\n", "make(capacity: Integer)\n  require\n    positive: capacity > 0\n")
+    .replace("  positive_capacity: max_size > 0\n", "  positive_capacity: max_size > 0\n  counted: items.length = top_index + 1\n")
+  let second: String := first.replace("  do\n    top_index := -1\n", "  do\n    items := []\n    top_index := -1\n")
+  let t: Trial := create Trial.make("stack", start)
+  let model: Scripted_Model := create Scripted_Model.make([fenced("A capacity of 0 breaks it.", first), fenced("clear kept the items.", second)])
+  let person: Scripted_Person := create Scripted_Person.make([create Decision.yes(), create Decision.yes()])
+  let outcome: Outcome := t.repair(model, person).run()
+  c.check("Stack is repaired in two rounds", outcome.done and outcome.rounds = 2 and t.source() = second)
+  c.check("the require is asked about once, the invariant at the end", person.levels = ["locked", "proposed"]
+    and person.shown.get(0).contains("+ require positive: capacity > 0")
+    and person.shown.get(1).contains("+ invariant counted: items.length = top_index + 1"))
+  c.check("the model is told what is left", model.asked.get(1).contains("New, or not proved any more")
+    and model.asked.get(1).contains("Stack.clear") and not model.asked.get(1).contains("Stack.peek"))
+  c.check("nothing is left behind", t.files() = 1)
+  let free: Array[Contract_Change] := []
+  write_file(t.path, start)
+  write_file(t.folder + "/new.nex", second)
+  let command: String := when program.env("NEX") = "" then "nex" else program.env("NEX") end
+  across at_level((create Nex_Tool.make(command)).contracts(t.path, t.folder + "/new.nex"), "free") as f do
+    free.add(f)
+  end
+  c.check("a body that changed can be named", free.length = 1 and free.get(0).summary = "the body of clear (Stack)")
+  t.clean_up()
+end
+
+-- Empty solutions do not end it, and a weaker contract is not taken.
+function check_cheats(c: Checker) do
+  let weaker: String := BIGGEST.replace("  at_least_b: result >= b\n", "")
+  let raises: String := BIGGEST.replace("result := a\n", "raise \"todo\"\n")
+  let picky: String := BIGGEST.replace("result := a\n", "if a > 0 then\n    raise \"no\"\n  end\n  result := a.max(b)\n")
+  let t: Trial := create Trial.make("cheats", BIGGEST)
+  let model: Scripted_Model := create Scripted_Model.make([fenced("x", weaker), fenced("x", raises),
+    fenced("x", picky), fenced("x", BIGGEST_FIXED)])
+  let person: Scripted_Person := create Scripted_Person.make([create Decision.no("b matters")])
+  let outcome: Outcome := t.repair(model, person).run()
+  c.check("it ends only with a real repair", outcome.done and outcome.rounds = 4 and t.source() = BIGGEST_FIXED)
+  c.check("a weaker ensure is refused, and the model told why", outcome.refused = 1 and person.levels = ["locked"]
+    and model.asked.get(1).contains("They said: b matters"))
+  c.check("a body that only raises is a gap", model.asked.get(2).contains("never-ends"))
+  c.check("one that raises for some is found by testing", model.asked.get(3).contains("nex check --strict"))
+  t.clean_up()
+end
+
+-- The ways it ends without a repair. The file is never changed.
+function check_not_done(c: Checker) do
+  let weaker: String := BIGGEST.replace("  at_least_b: result >= b\n", "")
+  let t: Trial := create Trial.make("not_done", BIGGEST)
+  let nobody: Scripted_Person := create Scripted_Person.make([])
+  let o: Outcome := t.repair(create Scripted_Model.make([fenced("x", weaker)]), nobody).run()
+  c.check("with nobody to ask, a locked change stops it, and is kept beside the file", not o.done
+    and o.why.contains("nobody to ask") and t.source() = BIGGEST and t.candidate() = weaker)
+  delete_file(t.folder + "/it.candidate.nex")
+  let two: Scripted_Model := create Scripted_Model.make([fenced("x", "function biggest(\n"),
+    fenced("x", BIGGEST.replace("result := a\n", "result := a + 0\n")), fenced("x", BIGGEST)])
+  o := t.repair(two, nobody).run()
+  c.check("a syntax error is given back", two.asked.get(1).contains("The file has errors") and two.asked.get(1).contains("Syntax error"))
+  c.check("no progress in two rounds stops it", not o.done and o.rounds = 3 and o.why.contains("same things")
+    and t.source() = BIGGEST and t.files() = 1)
+  o := t.repair(create Scripted_Model.make(["No Integer is enough."]), nobody).run()
+  c.check("the model may say it cannot be done", not o.done and o.why.contains("cannot be repaired"))
+  o := t.repair(create Scripted_Model.make([]), nobody).run()
+  c.check("a model that fails ends it", not o.done and o.why.contains("no more answers") and t.source() = BIGGEST)
+  t.clean_up()
+end
+
+function check_keeping(c: Checker) do
+  let nobody: Scripted_Person := create Scripted_Person.make([])
+  let extra: String := BIGGEST_FIXED + "\nfunction extra(n: Integer): Integer\ndo\n  result := n\nend\n"
+  let t: Trial := create Trial.make("keeping", BIGGEST)
+  let o: Outcome := t.repair(create Scripted_Model.make([fenced("x", extra)]), nobody).run()
+  c.check("a proved version waits for approval beside the file", not o.done and o.why.contains("need approval")
+    and t.source() = BIGGEST and t.candidate() = extra)
+  let trouble: String := ""
+  do
+    t.repair(create Scripted_Model.make([]), nobody).run()
+  rescue
+    trouble := "" + exception
+  end
+  c.check("and is not written over by another run", trouble.contains("earlier run") and t.candidate() = extra)
+  delete_file(t.folder + "/it.candidate.nex")
+  o := t.repair(create Meddling_Model.make(t.path, fenced("x", BIGGEST_FIXED)), nobody).run()
+  c.check("a file edited meanwhile is left alone", o.done and t.source().starts_with("-- edited meanwhile")
+    and t.candidate() = BIGGEST_FIXED)
+  t.clean_up()
+end
+
+function check_routine(c: Checker) do
+  let other: String := "\nfunction smallest(a, b: Integer): Integer\ndo\n  result := a\nensure\n  at_most_b: result <= b\nend\n"
+  let worse: String := BIGGEST_FIXED + other.replace("result := a", "result := a + 1")
+  let t: Trial := create Trial.make("routine", BIGGEST + other)
+  let model: Scripted_Model := create Scripted_Model.make([fenced("x", worse), fenced("x", BIGGEST_FIXED + other)])
+  let repair: Repair := t.repair(model, create Scripted_Person.make([]))
+  repair.set_routine("biggest")
+  let o: Outcome := repair.run()
+  c.check("one routine is repaired, and the other left", o.done and t.source() = BIGGEST_FIXED + other
+    and not model.asked.get(0).contains("smallest, line"))
+  c.check("no other may get worse", o.rounds = 2 and model.asked.get(1).contains("smallest, line"))
+  o := t.repair(create Scripted_Model.make([]), create Scripted_Person.make([])).run()
+  c.check("without --routine the other is still to repair", not o.done)
+  t.clean_up()
+  let good: Trial := create Trial.make("routine_good", BIGGEST_FIXED)
+  o := good.repair(create Scripted_Model.make([]), create Scripted_Person.make([])).run()
+  c.check("a proved file needs no model", o.done and o.rounds = 0)
+  good.clean_up()
+end
+
+let checker: Checker := create Checker.make()
+let wanted: Array[String] := program.arguments
+let all: Boolean := wanted.is_empty
+if all or wanted.contains("basics") then
+  check_text(checker)
+  check_reports(checker)
+  check_claude(checker)
+  check_openai(checker)
+end
+if all or wanted.contains("guide") then check_guide(checker) end
+if all or wanted.contains("stack") then check_stack(checker) end
+if all or wanted.contains("cheats") then check_cheats(checker) end
+if all or wanted.contains("not_done") then check_not_done(checker) end
+if all or wanted.contains("keeping") then check_keeping(checker) end
+if all or wanted.contains("routine") then check_routine(checker) end
+
+console.print_line("---")
+console.print_line(checker.passed.to_string + " passed, " + checker.failed.to_string + " failed")
+exit(when checker.failed = 0 and checker.passed > 0 then 0 else 1 end)

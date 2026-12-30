@@ -1,0 +1,389 @@
+-- repair.nex: the loop. Verify, ask the model, compare, verify again.
+--
+-- The file is not touched until everything is proved and approved. Until
+-- then each version is in the file's own folder, where what it interns is
+-- found, as NAME.candidate.nex.
+
+intern Text
+intern Nex_Tool
+intern Model
+intern Person
+
+-- The Nex file in `answer`: what is between its first ```nex and the last
+-- ```, or nil when it has none.
+function code_in(answer: String): ?String do
+  result := nil
+  let from_here: Integer := answer.index_of("```nex\n")
+  if from_here >= 0 then
+    let rest: String := answer.substring(from_here + 7, answer.length)
+    let parts: Array[String] := ("\n" + rest).split("\n```")
+    if parts.length > 1 then
+      let kept: Array[String] := []
+      across 0 |..| parts.length - 2 as i do
+        kept.add(parts.get(i))
+      end
+      let code: String := "\n```".join(kept)
+      result := trim_end_lines(code.substring(1.min(code.length), code.length)) + "\n"
+    end
+  end
+end
+
+-- What `answer` says before its code.
+function words_in(answer: String): String do
+  let at: Integer := answer.index_of("```nex\n")
+  result := (when at < 0 then answer else answer.substring(0, at) end).trim()
+end
+
+-- `text` without the line breaks it ends with.
+function trim_end_lines(text: String): String do
+  result := text
+  from until not result.ends_with("\n") do
+    result := result.substring(0, result.length - 1)
+  end
+end
+
+-- What is known of one version of the file.
+class Version
+create
+  make(source: String, open: Array[Open_Item], proved: Integer, broken: Boolean) do
+    this.source := source
+    this.open := open
+    this.proved := proved
+    this.broken := broken
+  end
+
+feature
+  source: String
+  open: Array[Open_Item]   -- what is left to repair
+  proved: Integer
+  broken: Boolean          -- it has a syntax or type error
+
+  ids(): Set[String] do
+    across open as o do
+      result.add(o.id)
+    end
+  end
+
+  is_better_than(other: Version): Boolean do
+    if broken or other.broken then
+      result := other.broken and not broken
+    else
+      result := open.length < other.open.length
+    end
+  end
+
+  open_text(): String do
+    let texts: Array[String] := []
+    across open as o do
+      texts.add(o.text)
+    end
+    result := "\n".join(texts)
+  end
+end
+
+-- How a repair went.
+class Outcome
+create
+  make(done: Boolean, why: String, rounds: Integer, refused: Integer) do
+    this.done := done
+    this.why := why
+    this.rounds := rounds
+    this.refused := refused
+  end
+feature
+  done: Boolean
+  why: String
+  rounds: Integer
+  refused: Integer   -- locked changes that were not approved
+end
+
+class Repair
+create
+  make(path: String, nex: Nex_Tool, model: Repair_Model, person: Person)
+  require
+    a_nex_file: path.ends_with(".nex")
+  do
+    this.path := path
+    this.nex := nex
+    this.model := model
+    this.person := person
+    baseline := read_file(path)
+    routine := ""
+    max_rounds := 6
+    let stem: String := path.substring(0, path.length - 4)
+    candidate_path := stem + ".candidate.nex"
+    approved_path := stem + ".approved.nex"
+  end
+
+feature
+  path: String
+  nex: Nex_Tool
+  model: Repair_Model
+  person: Person
+  baseline: String        -- the file as it was
+  routine: String         -- repair only this one, "" for all
+  max_rounds: Integer
+  candidate_path: String
+  approved_path: String   -- the last version with an approved locked change
+  others_before: Set[String]   -- what is open outside `routine` at the start
+  refused: Integer
+
+  set_routine(name: String) do
+    routine := name
+  end
+
+  set_max_rounds(n: Integer)
+  require
+    some: n > 0
+  do
+    max_rounds := n
+  end
+
+  -- Repair the file. Raises when it cannot be started.
+  run(): Outcome do
+    across [candidate_path, approved_path] as p do
+      if file_exists(p) then
+        raise p + " is there from an earlier run: move it or delete it first"
+      end
+    end
+    let report: Verify_Report := nex.verify(path)
+    if not report.has_prover() then
+      raise "nothing can be proved without Z3 (`nex verify --install-z3`)"
+    end
+    if report.is_error() then
+      -- Only a type error leaves something to compare with.
+      nex.contracts(path, path)
+    end
+    if routine /= "" then
+      across report.open as o do
+        if not is_wanted(o) then
+          others_before.add(o.id)
+        end
+      end
+    end
+    let start: Version := examine(path, baseline, report)
+    if start.open.is_empty then
+      result := create Outcome.make(true, "nothing to repair", 0, 0)
+    else
+      console.print_line(count_text(start.open.length, "thing") + " to repair:\n"
+        + indented(start.open_text(), "  "))
+      result := create Outcome.make(false, "", 0, 0)
+      let failure: String := ""
+      do
+        result := repair_from(start)
+      rescue
+        failure := "" + exception
+      end
+      if failure /= "" then
+        result := create Outcome.make(false, failure, rounds_run, refused)
+      end
+      delete_file(approved_path)
+      finish(result, start)
+    end
+  end
+
+  private feature
+    best: ?Version
+    rounds_run: Integer
+
+    is_wanted(o: Open_Item): Boolean do
+      result := routine = "" or o.owner = "" or o.owner = routine
+        or o.owner.ends_with("." + routine)
+    end
+
+    -- What there is to repair in the version `source`, which is at `at`:
+    -- what is not proved, or, when all is, what testing finds.
+    examine(at, source: String, report: Verify_Report): Version do
+      let open: Array[Open_Item] := []
+      across report.open as o do
+        if is_wanted(o) or not others_before.contains(o.id) then
+          open.add(o)
+        end
+      end
+      if open.is_empty then
+        let simple: String := routine.substring(routine.index_of(".") + 1, routine.length)
+        let found: String := nex.check(at, simple)
+        if found /= "" then
+          open.add(create Open_Item.make("check", "",
+            "All is proved, but `nex check --strict` finds:\n" + shortened(found, 6000)))
+        end
+      end
+      result := create Version.make(source, open, report.proved, report.is_error())
+    end
+
+    repair_from(start: Version): Outcome do
+      let prompt: String := first_prompt(start)
+      let last: Version := start
+      let compared: Boolean := false    -- whether `last` is a round's
+      let end_reason: String := ""
+      let done: Boolean := false
+      from until done or end_reason /= "" do
+        rounds_run := rounds_run + 1
+        console.print_line("\nRound " + rounds_run.to_string + ": asking " + model.name())
+        let answer: String := model.ask(prompt)
+        let words: String := words_in(answer)
+        if words /= "" then
+          console.print_line(indented(words, "  | "))
+        end
+        prompt := ""
+        if ?code_in(answer) as code then
+          write_file(candidate_path, code)
+          let now: Version := examine(candidate_path, code, nex.verify(candidate_path))
+          console.print_line("  " + now.proved.to_string + " proved, "
+            + now.open.length.to_string + " left to repair")
+          if now.broken then
+            prompt := "The file has errors:\n\n" + now.open_text()
+          else
+            let decision: Decision := locked_decision()
+            if decision.unanswered() then
+              end_reason := "the locked changes above need approval, and there is nobody to ask"
+              if is_best(now, start) then
+                best := now    -- kept beside the file, for someone to read
+              end
+            elseif not decision.approved() then
+              refused := refused + 1
+              prompt := refusal("locked", decision)
+            else
+              if is_best(now, start) then
+                best := now
+              end
+              if now.open.is_empty then
+                let review: Decision := proposed_decision()
+                if review.approved() then
+                  done := true
+                elseif review.unanswered() then
+                  end_reason := "all is proved, and the proposed changes above need approval"
+                else
+                  prompt := refusal("proposed", review)
+                end
+              elseif compared and now.ids() = last.ids() then
+                end_reason := "two rounds left the same things unproved"
+              else
+                prompt := progress(last, now)
+              end
+              last := now
+              compared := true
+            end
+          end
+        else
+          end_reason := when words = "" then "the model gave no answer"
+            else "the model says it cannot be repaired as asked" end
+        end
+        if not done and end_reason = "" and rounds_run >= max_rounds then
+          end_reason := "it is not done after " + count_text(max_rounds, "round")
+        end
+      end
+      result := create Outcome.make(done, when done then "all is proved" else end_reason end,
+        rounds_run, refused)
+    end
+
+    is_best(now, start: Version): Boolean do
+      if ?best as b then
+        result := now.is_better_than(b)
+      else
+        result := now.is_better_than(start)
+      end
+    end
+
+    -- Whether the candidate's locked changes may be made. One approved
+    -- before is not asked about again, unless something locked is
+    -- different from the version it was approved in.
+    locked_decision(): Decision do
+      let asked: Array[Contract_Change] := at_level(nex.contracts(path, candidate_path), "locked")
+      if not asked.is_empty and file_exists(approved_path) then
+        asked := at_level(nex.contracts(approved_path, candidate_path), "locked")
+      end
+      if asked.is_empty then
+        result := create Decision.yes()
+      else
+        result := person.decide("locked", changes_text(asked))
+        if result.approved() then
+          write_file(approved_path, read_file(candidate_path))
+        end
+      end
+    end
+
+    proposed_decision(): Decision do
+      let changes: Array[Contract_Change] := nex.contracts(path, candidate_path)
+      let asked: Array[Contract_Change] := at_level(changes, "proposed")
+      -- No approval is needed for these, but a body may do something new
+      -- that no contract speaks of, so they are named.
+      let bodies: Array[String] := []
+      across at_level(changes, "free") as c do
+        bodies.add(c.summary)
+      end
+      if not bodies.is_empty then
+        console.print_line("\nAlso changed, and only as good as the contracts: " + "; ".join(bodies))
+      end
+      if asked.is_empty then
+        result := create Decision.yes()
+      else
+        result := person.decide("proposed", changes_text(asked))
+      end
+    end
+
+    -- Put the finished version in the file, or keep the best one beside it.
+    finish(outcome: Outcome, start: Version) do
+      if outcome.done and read_file(path) = baseline then
+        write_file(path, read_file(candidate_path))
+        delete_file(candidate_path)
+        console.print_line("\nDone: " + path + " is repaired.")
+      elseif outcome.done then
+        console.print_line("\nDone, but " + path + " was changed while this ran, and is left as it is."
+          + "\nThe repaired version is in " + candidate_path)
+      else
+        console.print_line("\nNot done: " + outcome.why + (when outcome.why.ends_with(".") then "" else "." end) + "\n" + path + " is as it was.")
+        if ?best as b then
+          write_file(candidate_path, b.source)
+          console.print_line("The best version is in " + candidate_path
+            + (when b.open.is_empty then "." else ". It leaves:\n" + indented(b.open_text(), "  ") end))
+        else
+          delete_file(candidate_path)
+          console.print_line("No version was better, so all of the above is left to repair.")
+        end
+      end
+      if model.usage() /= "" then
+        console.print_line("(" + model.usage() + ")")
+      end
+    end
+
+    -- ------------------------------------------------------------------
+    -- What the model is told
+
+    first_prompt(start: Version): String do
+      result := (when routine = "" then "Repair this file." else "Repair `" + routine
+          + "` in this file, and leave nothing else worse than it is." end)
+        + "\n\n```nex\n" + trim_end_lines(baseline) + "\n```\n\nNot proved yet:\n\n" + start.open_text()
+    end
+
+    refusal(level: String, decision: Decision): String do
+      result := "The person who approves changes to contracts refused the " + level + " changes in that version."
+        + (when decision.reason = "" then "" else " They said: " + decision.reason end)
+        + "\n\nStart from the version before it, and repair the file without them."
+    end
+
+    progress(before, now: Version): String do
+      let fixed: Integer := 0
+      let fresh: Array[String] := []
+      let left: Array[String] := []
+      across before.open as o do
+        if not now.ids().contains(o.id) then
+          fixed := fixed + 1
+        end
+      end
+      across now.open as o do
+        if before.ids().contains(o.id) then
+          left.add(o.text)
+        else
+          fresh.add(o.text)
+        end
+      end
+      result := count_text(fixed, "item") + " repaired."
+      if not left.is_empty then
+        result := result + "\n\nStill not proved:\n\n" + "\n".join(left)
+      end
+      if not fresh.is_empty then
+        result := result + "\n\nNew, or not proved any more:\n\n" + "\n".join(fresh)
+      end
+    end
+end

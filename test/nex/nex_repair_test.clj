@@ -1,0 +1,48 @@
+(ns nex.nex-repair-test
+  "tools/nex-repair, the program that asks a model to repair a file until it
+   is proved (docs/proposals/verified-repair.md, step 5), through its own
+   checks.nex: with scripted answers, a pretend API and the real `nex`.
+
+   Three groups of its checks run here, at once: what needs no `nex`, the
+   repair of a Stack from start to end, and the cheats. The others, `guide`,
+   `not_done`, `keeping` and `routine`, take minutes in a source checkout,
+   where each `nex` it runs loads Nex from source: run
+   `bin/nex tools/nex-repair/checks.nex` for all."
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]))
+
+(defn- run-group
+  "{:exit :out} of the checks named GROUP, run in the folder DIR."
+  [^java.io.File dir group]
+  (let [nex (.getAbsolutePath (io/file "bin/nex"))
+        builder (doto (ProcessBuilder.
+                       ^java.util.List [nex (.getAbsolutePath (io/file "tools/nex-repair/checks.nex")) group])
+                  (.directory dir)
+                  (.redirectErrorStream true))]
+    (doto (.environment builder)
+      (.put "NEX" nex)
+      ;; no check may reach the real API
+      (.remove "ANTHROPIC_API_KEY")
+      (.remove "ANTHROPIC_AUTH_TOKEN")
+      (.remove "ANTHROPIC_BASE_URL"))
+    (let [process (.start builder)]
+      (.close (.getOutputStream process))
+      (let [out (slurp (.getInputStream process))]
+        {:exit (.waitFor process) :out out}))))
+
+(deftest nex-repair-checks
+  (if (str/starts-with? (System/getProperty "os.name") "Windows")
+    (println "SKIP nex-repair: bin/nex is a bash script")
+    (let [dir (.toFile (java.nio.file.Files/createTempDirectory
+                        "nex_repair" (make-array java.nio.file.attribute.FileAttribute 0)))]
+      (try
+        (doseq [[group result] (mapv (fn [[g f]] [g @f])
+                                     (mapv (fn [g] [g (future (run-group dir g))])
+                                           ["basics" "stack" "cheats"]))]
+          (testing group
+            (is (zero? (:exit result)) (:out result))))
+        (testing "nothing is left behind"
+          (is (empty? (.list dir))))
+        (finally
+          (doseq [f (reverse (file-seq dir))] (.delete ^java.io.File f)))))))

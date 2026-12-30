@@ -1,0 +1,85 @@
+-- model.nex: the model, as the loop sees it: a prompt in, an answer out.
+--
+-- The loop knows no provider. Claude_Model (claude_model.nex) asks Claude;
+-- the models here play back answers, for checks and for recorded runs.
+
+intern Text
+
+deferred class Repair_Model
+feature
+  name(): String deferred
+
+  -- The answer to `prompt`, which follows what was asked and answered
+  -- before. Raises when there is none.
+  ask(prompt: String): String
+  require
+    something_asked: prompt /= ""
+  deferred
+
+  -- What it used so far, for the last line of a run; "" when free.
+  usage(): String do
+    result := ""
+  end
+end
+
+-- Gives the answers it was given, in order, whatever it is asked.
+class Scripted_Model inherit Repair_Model
+create
+  make(answers: Array[String]) do
+    this.answers := answers
+  end
+
+  -- The answers of a run recorded by Recording_Model.
+  from_recording(path: String) do
+    answers := []
+    across json_value(read_file(path)).get("turns").items as turn do
+      answers.add(string_at(turn, "answer"))
+    end
+  end
+
+feature
+  answers: Array[String]
+  asked: Array[String]
+
+  name(): String do
+    result := "a recording"
+  end
+
+  ask(prompt: String): String do
+    if asked.length >= answers.length then
+      raise "the recording has no more answers"
+    end
+    result := answers.get(asked.length)
+    asked.add(prompt)
+  end
+end
+
+-- Passes each prompt on, and saves the run after every answer.
+class Recording_Model inherit Repair_Model
+create
+  make(inner: Repair_Model, path: String) do
+    this.inner := inner
+    this.path := path
+  end
+
+feature
+  inner: Repair_Model
+  path: String
+  turns: Array[Any]
+
+  name(): String do
+    result := inner.name()
+  end
+
+  usage(): String do
+    result := inner.usage()
+  end
+
+  ask(prompt: String): String do
+    result := inner.ask(prompt)
+    let turn: Map[String, Any] := {"prompt": prompt, "answer": result}
+    turns.add(turn)
+    let run: Map[String, Any] := {"model": inner.name(), "turns": turns}
+    write_file(path, json_text(run))
+  end
+end

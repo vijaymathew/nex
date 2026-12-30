@@ -190,7 +190,8 @@
   (^Object __outer []))
 
 (defn make-repl-state
-  ([] (make-repl-state nil))
+  ;; what a compiled program makes for itself
+  ([] (make-repl-state conc/*hosted-loader*))
   ([loader]
    (->NexReplState (atom (HashMap.))
                    (atom (HashMap.))
