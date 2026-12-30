@@ -45,15 +45,18 @@ feature
 end
 
 -- Decides by a rule, so that each run is judged alike. A locked change is
--- approved only in a task that needs one; the class invariants and other
--- proposed changes always are.
+-- approved only in a task that needs one. Class invariants and other
+-- proposed changes always are, but one: that a routine changes what its
+-- caller passed in, in a task that has no section `changes arguments`.
 class Rule_Person inherit Person
 create
-  make(approves_locked: Boolean) do
+  make(approves_locked, may_change: Boolean) do
     this.approves_locked := approves_locked
+    this.may_change := may_change
   end
 feature
   approves_locked: Boolean
+  may_change: Boolean  -- whether routines are meant to change arguments
   locked: Integer      -- times asked
   proposed: Integer
 
@@ -66,6 +69,8 @@ feature
     end
     if level = "locked" and not approves_locked then
       result := create Decision.no("Callers rely on this contract: keep it as it is.")
+    elseif level = "proposed" and not may_change and text.contains("change what its caller passed in") then
+      result := create Decision.no("Leave what the caller passed in as it is.")
     else
       result := create Decision.yes()
     end
@@ -99,7 +104,8 @@ function run_task(file, folder: String, options: Map[String, String]) do
   write_file(path, task.part("start"))
   let command: String := when program.env("NEX") = "" then "nex" else program.env("NEX") end
   let nex: Nex_Tool := create Nex_Tool.make(command)
-  let person: Rule_Person := create Rule_Person.make(task.kind() = "needs")
+  let person: Rule_Person := create Rule_Person.make(task.kind() = "needs",
+    task.sections.contains_key("changes arguments"))
   let asked: ?Http_Model := nil
   let model: Repair_Model := create Scripted_Model.make([
     when task.can_be_done() then "```nex\n" + task.part("answer") + "```" else "No code can do this." end])

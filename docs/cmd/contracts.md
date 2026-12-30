@@ -45,7 +45,7 @@ A file that `BASELINE` interns is looked for beside it, and then beside
 | Level | What is in it |
 |---|---|
 | **locked** | the `require` and `ensure` of a public routine; its signature; that it is there and public; public fields; what a class inherits; a `declare type`; an `intern` or `import` that is gone; the top-level statements; and what a locked contract rests on |
-| **proposed** | a class invariant, and what it rests on; a private routine's contract; a lemma's statement; an `assert` that is gone; a public routine, field or class that is new; a new `intern` or `import`; a new way to fail |
+| **proposed** | a class invariant, and what it rests on; a private routine's contract; a lemma's statement; an `assert` that is gone; a public routine, field or class that is new; a new `intern` or `import`; a new way to fail; an argument that a routine did not change before |
 | **free** | bodies; the invariants and variants of loops; ghost code; new `assert`s and lemmas; private routines and fields that no contract reads; the names of parameters and labels; the order of clauses |
 
 A locked change is one to refuse unless you meant it. A proposed one is
@@ -93,6 +93,49 @@ these is proposed when the baseline did not have it:
 A loop that no longer ends is not found here. `nex verify` reports it as a
 [gap](verify.md#gaps).
 
+### An argument that is changed
+
+This meets its contract, and `nex verify` proves it:
+
+```nex
+function without_zeros(xs: Array[Integer]): Array[Integer]
+do
+  result := xs
+  from
+    let i := 0
+  until
+    i = result.length
+  do
+    if result.get(i) = 0 then
+      result.remove(i)
+    else
+      i := i + 1
+    end
+  end
+ensure
+  no_zeros: across result as x all x /= 0 end
+end
+```
+
+But `result` is the caller's own array, which has lost its zeros. No contract
+has to say so. So when a routine changes something it was given, and did not
+in the baseline, that is proposed:
+
+```text
+  PROPOSED  without_zeros, line 10
+            + it changes `xs`, by `result.remove(i)`
+            it may now change what its caller passed in
+```
+
+For a routine that is meant to, such as a `sort` in place, approve it.
+
+This is read off the code, without types. A variable is followed to what it
+names, so is what is reached through an argument, as `box.items` or an
+element of an array, and so is a call to another routine: by name, where
+the type is not plain, which can report too much. It does not see a change
+made later through an object that keeps what it was given, by a function
+value, or by Java code.
+
 ## Directions
 
 A change of a contract says who is worse off, where the clauses show it:
@@ -119,7 +162,7 @@ in place of `changes`, a list of objects with a `message`. A change has:
 | Field | Meaning |
 |---|---|
 | `level` | `"locked"`, `"proposed"` or `"free"` |
-| `change` | what changed: `require`, `ensure`, `signature`, `body`, `invariant`, `class`, `field`, `type`, `assert`, `raise`, `rescue`, `effect`, `new`, `gone`, `private`, `public`, `intern`, `import` or `statements` |
+| `change` | what changed: `require`, `ensure`, `signature`, `body`, `invariant`, `class`, `field`, `type`, `assert`, `raise`, `rescue`, `effect`, `argument`, `new`, `gone`, `private`, `public`, `intern`, `import` or `statements` |
 | `unit` | the routine, field, class or type, as `nex verify --json` names it, or `null` for the file |
 | `title`, `text` | what the text report says of it |
 | `line` | the line in the candidate, or, when `gone` is true, in the baseline |

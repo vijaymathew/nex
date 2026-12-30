@@ -392,6 +392,18 @@ function check_cheats(c: Checker) do
   c.check("a body that only raises is a gap", model.asked.get(2).contains("never-ends"))
   c.check("one that raises for some is found by testing", model.asked.get(3).contains("nex check --strict"))
   t.clean_up()
+  let start: String := "function twice(xs: Array[Integer]): Array[Integer]\ndo\n  raise \"todo\"\nensure\n  longer: result.length >= xs.length\nend\n"
+  let changes: String := start.replace("raise \"todo\"", "result := xs\n  result.add(1)")
+  let good: String := start.replace("raise \"todo\"", "result := xs.slice(0, xs.length)")
+  t := create Trial.make("argument", start)
+  model := create Scripted_Model.make([fenced("x", changes), fenced("x", good)])
+  person := create Scripted_Person.make([create Decision.no("copy it")])
+  outcome := t.repair(model, person).run()
+  c.check("changing the caller's array has to be approved", outcome.done and outcome.rounds = 2 and t.source() = good
+    and person.levels = ["proposed"] and person.shown.get(0).contains("it changes `xs`, by `result.add(1)`"))
+  c.check("and the model is told what was refused", model.asked.get(1).contains("it changes `xs`")
+    and model.asked.get(1).contains("copy it"))
+  t.clean_up()
 end
 
 -- The ways it ends without a repair. The file is never changed.

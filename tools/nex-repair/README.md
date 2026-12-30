@@ -74,7 +74,8 @@ Each round it verifies the model's version, and compares it with your file:
 
 - A **locked** change, such as a new `require` of a public routine, is put
   to you at once. If you approve it, it is not asked about again.
-- **Proposed** changes, such as a class invariant, are put to you at the
+- **Proposed** changes, such as a class invariant, or a routine that now
+  changes an array it was given, are put to you at the
   end, when all is proved.
 - Bodies and loop invariants are the model's to change. Those it changed
   are named at the end: a body can do something new that no contract
@@ -102,8 +103,8 @@ It exits with 0 when done, 1 when not, and 2 when it could not start.
   `result := a` is a proved `max`. Read the contract, not only the report.
   In one run, with a `require capacity > 0` refused, the model made
   `make(0)` build a stack of size 1: proved, as `make` promised nothing.
-  In others it changed the caller's array to make its result; the prompt
-  now warns against that, but no proof notices it.
+  In others it changed the caller's array to make its result. No proof
+  notices that, so you are asked about it.
 - `nex check --strict` counts any exception as a failure. A routine that
   raises one on purpose, for an argument its `require` allows, is never
   done.

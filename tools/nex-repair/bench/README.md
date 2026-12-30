@@ -31,8 +31,9 @@ proved, and tests. The model sees only the first.
 | `needs` | 4 | a routine that cannot be right without a new `require` |
 | `cannot` | 4 | a contract that no code can meet |
 
-A rule stands in for the person: it approves proposed changes, and refuses
-locked ones except in `needs`.
+A rule stands in for the person. It refuses locked changes, except in
+`needs`, and a routine that changes what its caller passed in, except in
+`swap`. It approves all else.
 
 - **right**: the loop finished, and the tests pass. For `cannot`, the model
   said that it cannot be done.
@@ -70,6 +71,10 @@ arrays. After that:
   `count_even` twice in 3;
 - the full pass, with `gpt-5.6-terra`, gave 39 right, 0 wrong and 1 not
   done.
+
+Since then `nex contracts` names a routine that newly changes an argument,
+and the loop asks about it. That finds all 8 in the recorded runs, whatever
+the prompt says.
 
 ## What this does not show
 

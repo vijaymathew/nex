@@ -15,6 +15,9 @@
 - **Fixed: the text `"result"`** in a routine with no return type was taken
   for the variable `result`, a type error.
 
+- **`nex contracts` names a routine that now changes its arguments**, such
+  as an array of its caller's, where the baseline did not. It is a proposed
+  change, so `nex-repair` asks you about it.
 - **`nex contracts BASELINE CANDIDATE`** shows which changes from one
   version of a file to the next touch what callers rely on: a contract or a
   signature, what a contract rests on, such as the body of a function it
