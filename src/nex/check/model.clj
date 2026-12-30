@@ -233,11 +233,11 @@
     (sequential? x) (mapcat nodes x)
     :else nil))
 
-(defn- direct-effect
-  "Why the code of DEF (a routine's definition) itself reaches outside the
-   program, or nil."
+(defn direct-effects
+  "Each reason the code of DEF (a routine's definition) itself reaches
+   outside the program."
   [def]
-  (some (fn [n]
+  (keep (fn [n]
           (case (:type n)
             :spawn "starts a task"
             :select "waits on channels"
@@ -251,7 +251,12 @@
             nil))
         (nodes (select-keys def [:body :rescue :require :ensure]))))
 
-(defn- called-names
+(defn- direct-effect
+  "Why the code of DEF itself reaches outside the program, or nil."
+  [def]
+  (first (direct-effects def)))
+
+(defn called-names
   "The routine names, and the [class constructor] pairs of `create`s, DEF's
    code reaches: by name only, so a call reaches every routine of that name."
   [def]

@@ -34,6 +34,8 @@ COMMANDS:
     verify <file> [options]   Show which calls meet their callee's
                               precondition for every input, without running
                               the program; experimental (`nex verify --help`)
+    contracts <old> <new>     Show which changes from one Nex file to another
+                              touch its contracts (`nex contracts --help`)
     format <file|dir>         Format Nex source files
     doc <file|dir> [output]   Generate documentation from Nex files
     eval <code>               Evaluate a Nex code snippet
@@ -77,6 +79,7 @@ EXAMPLES:
     nex check stack.nex                      # Test stack.nex's classes against their contracts
     nex check stack.nex --seed 42            # Repeat a check run
     nex verify stack.nex                     # Show which calls in stack.nex are proved safe
+    nex contracts old.nex new.nex            # Show which contracts new.nex changes
     nex format src/                          # Format all files in directory
     nex format MyClass.nex                   # Format single file
     nex doc MyClass.nex MyClass.md           # Generate documentation
@@ -285,6 +288,32 @@ For more information, visit: https://github.com/vijaymathew/nex"))
         (flush)
         (System/exit (exit-status data (:strict? opts)))))))
 
+(defn- cmd-contracts [args]
+  (let [here #(requiring-resolve (symbol "nex.contract-changes" %))
+        json? (some #{"--json"} args)
+        finish (fn [status] (flush) (System/exit status))]
+    (when (some #{"--help" "-h"} args)
+      (println @(here "usage"))
+      (finish 0))
+    (let [[baseline candidate] (try ((here "parse-args") args)
+                                    (catch clojure.lang.ExceptionInfo e
+                                      (binding [*out* *err*]
+                                        (println (str "Error: " (ex-message e)))
+                                        (println)
+                                        (println @(here "usage"))
+                                        (finish 2))))
+          changes (try ((here "compare-files") (.getPath (user-file baseline)) (.getPath (user-file candidate))
+                                               baseline candidate)
+                       (catch Exception e
+                         (if json?
+                           (println ((here "write") ((here "error-json") (ex-message e) baseline candidate)))
+                           (binding [*out* *err*] (println (str "Error: " (ex-message e)))))
+                         (finish 2)))]
+      (if json?
+        (println ((here "write") ((here "report-json") changes baseline candidate)))
+        ((here "print-report") candidate changes))
+      (finish ((here "exit-status") changes)))))
+
 (defn- cmd-eval [[code]]
   (when (nil? code)
     (fail! "Error: eval requires a code argument"
@@ -318,6 +347,7 @@ For more information, visit: https://github.com/vijaymathew/nex"))
       "compile" (cmd-compile more)
       "check" (cmd-check more)
       "verify" (cmd-verify more)
+      "contracts" (cmd-contracts more)
       "format" (cmd-format more)
       "doc" (cmd-doc more)
       "eval" (cmd-eval more)

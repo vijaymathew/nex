@@ -792,7 +792,7 @@
         out (str/join "\n" lines)]
     (if crlf? (str/replace out "\n" "\r\n") out)))
 
-(defn- without-positions
+(defn without-positions
   "AST without source positions, and with the names the parser makes up
    (`__across_c_1__`, `AnonymousFunction_2`) unnumbered, since each parse
    numbers them anew."
