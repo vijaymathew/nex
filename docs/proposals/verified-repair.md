@@ -1,7 +1,7 @@
 # Proposal: Verified repair, a loop that writes code against a contract
 
-Status: **in progress**. Steps 1 and 2 are done: see [Plan](#plan).
-[Decisions](#decisions) 1, 2 and 5 are made; 3 and 4 are open.
+Status: **in progress**. Steps 1 to 3 are done: see [Plan](#plan). All five
+[decisions](#decisions) are made.
 
 ## Summary
 
@@ -403,7 +403,13 @@ these, in the candidate and not in the baseline, is **proposed**:
 - an effect: files, the network, the clock, tasks, or Java, as `nex check`
   decides it;
 - a gap, or an obligation that was proved and no longer is;
-- a public routine or class that is new, or is gone.
+- a public routine or class that is new.
+
+The third is seen by comparing two reports of `nex verify --json`, which is
+for the loop to do: `nex contracts` proves nothing.
+
+A public routine or class that is gone is **locked**. Its contract is gone
+with it, which is worse for callers than any clause less.
 
 A routine that is new, or whose baseline body is a placeholder, has no
 baseline to compare with, so the first three are shown whenever they
@@ -532,11 +538,11 @@ is not proposed.
    - **(a)** it is a gap like any other, which the person approves.
      *Recommended* to start with.
    - **(b)** it can say so, with `ensure false` or a new keyword.
-3. **Where the baseline comes from.** Either:
+3. **Where the baseline comes from.** *Decided: (a).* Either:
    - **(a)** two files, as shown. The loop keeps its own copy, and git can
      provide one. *Recommended*: Nex then needs to know nothing of git.
    - **(b)** a git revision, `nex contracts --against main FILE`.
-4. **Are class invariants proposed or locked?** They are *proposed* above.
+4. **Are class invariants proposed or locked?** *Decided: proposed.* They are *proposed* above.
    Locking them is safer for a class with heirs in other files, which the
    loop does not see. A middle way is to lock them only for a class that
    is not `sealed`.
@@ -584,7 +590,15 @@ Each step is useful without the ones after it.
    None has `never-called`. The 50 files that passed `--strict` still do.
 3. **`nex contracts`, comparing trees**: the levels, what a contract rests
    on, and new ways to fail. The direction is "not known" for any clause
-   that is not the same. Decisions 3 and 4.
+   that is not the same.
+
+   *Done:* nex.contract-changes, documented in docs/cmd/contracts.md. The
+   direction is known without Z3 where clauses are only added or only
+   taken away. A public routine that is gone is locked, where
+   the first draft had it proposed; a gap or a proof that is lost is left to the loop.
+   Tests in test/nex/contract_changes_test.clj. Each file of examples/ and
+   lib/, compared with itself and with its formatted text, has no change,
+   and each of their 2,241 clauses, taken out one at a time, is reported.
 4. **The direction of a change**, asked of Z3, with an example call.
 5. **The loop**, `nex-repair`, with recorded answers in its tests.
 6. **A measurement**: 30 to 50 tasks, each a contract with no body, or a

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **`nex contracts BASELINE CANDIDATE`** shows which changes from one
+  version of a file to the next touch what callers rely on: a contract or a
+  signature, what a contract rests on, such as the body of a function it
+  calls, a class invariant, or a new way to fail. It exits with 1 when
+  there is something to decide, and `--json` writes it as data. See
+  docs/cmd/contracts.md. Step 3 of docs/proposals/verified-repair.md.
+
 - **`nex verify --json` writes the report as data**, for a program to
   read: each call and obligation, proved or not, with its reason, the
   values Z3 found and what a run with them did. Each has an id with no line
