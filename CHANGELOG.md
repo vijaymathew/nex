@@ -15,6 +15,12 @@
 - **Fixed: the text `"result"`** in a routine with no return type was taken
   for the variable `result`, a type error.
 
+- **`nex weak FILE` looks for contracts that say too little.** It changes
+  the body of each proved routine in small ways, and shows a changed body
+  that is proved too and does something else when run, with a call that
+  tells the two apart. It exits with 1 when it finds one, and `--json`
+  writes the report as data. See docs/cmd/weak.md. Step 7 of
+  docs/proposals/verified-repair.md.
 - **`nex contracts` names a routine that now changes its arguments**, such
   as an array of its caller's, where the baseline did not. It is a proposed
   change, so `nex-repair` asks you about it.

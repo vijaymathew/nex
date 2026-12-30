@@ -734,7 +734,8 @@
    (Functions as definitions) once proved is then used as a definition, and
    the routines that may use it are proved again; each proof has
    :defs-used, and :definition-notes, which says why a function it calls
-   is not used so. Without Z3, nil."
+   is not used so. Without Z3, nil. A CTX with :only, a routine-key, proves
+   that routine, and the functions whose definitions its proof may use."
   ([routines z3-path] (prove-routines routines z3-path nil nil))
   ([routines z3-path runner] (prove-routines routines z3-path runner nil))
   ([routines z3-path runner ctx]
@@ -761,8 +762,13 @@
           reaches (reaching (into {} (for [[n r] contracts] [n (called-functions r contracts)])))
           reaches-of (fn [r] (let [direct (called-functions r contracts)]
                                (into direct (mapcat reaches direct))))
+          wanted? (if-let [only (:only ctx)]
+                    (let [reached (into #{} (mapcat reaches-of) (filter #(= only (routine-key %)) routines))]
+                      (fn [r] (or (= only (routine-key r))
+                                  (and (= :function (:kind r)) (contains? reached (:name r))))))
+                    (constantly true))
           prove-some (fn [rs defs]
-                       (ask-z3 (vec (for [r rs :when (prove/in-scope? r)]
+                       (ask-z3 (vec (for [r rs :when (and (prove/in-scope? r) (wanted? r))]
                                       (assoc (prove/obligations r contracts (assoc opts :definitions defs :own (own-of r)))
                                              :routine r)))
                                z3-path runner))
@@ -1460,6 +1466,25 @@
                        :else :used)
           :version z3-version
           :path (:path z3)}}))
+
+(defn routine-proved?
+  "Whether all there is to prove of the routine with KEY (routine-key) of
+   PREPARED (nex.eval/prepare-file, with :call-sites?) is proved by Z3 at
+   Z3-PATH, with no gap: its contract, and each call in it."
+  [{:keys [call-sites routines purity effects]} key z3-path]
+  (let [[kind _ n] key
+        caller (if (= :function kind) [:function n] key)
+        routine (first (filter #(= key (routine-key %)) routines))]
+    (boolean
+     (and routine
+          (prove/in-scope? routine)
+          (every? #(= :proved (:result %))
+                  (verify-call-sites (filter #(= caller (:caller %)) call-sites) purity effects z3-path))
+          (every? (fn [p] (and (every? #(= :proved (:result %)) (:obligations p))
+                               (empty? (routine-gaps p))))
+                  (filter #(= key (routine-key (:routine %)))
+                          (prove-routines routines z3-path nil
+                                          (assoc (context (or purity {}) effects) :only key))))))))
 
 (defn no-prover?
   "Whether DATA (verify-data) is of a file with routines, none of which was
