@@ -697,6 +697,28 @@
     (str "it assumes the lemma `" (first (sort (filter unproved (:lemmas-used proof))))
          "`, which is not proved")))
 
+(defn- ask-unreached
+  "PROOFS, proved, each with :unreached: :never-called when nothing meets
+   what is known where the routine starts, its precondition first of all,
+   else :never-ends when nothing gets to the end of its body, else nil. Z3
+   says so only when it shows there is no such state: not knowing is no
+   gap. A postcondition it found values against was asked where the body
+   ends, so those get there, and that proof is not asked about."
+  [proofs z3-path]
+  (let [proofs (vec proofs)
+        ends-seen? (fn [p] (some #(and (= :ensure (:kind %)) (= :z3 (:why (:reason %)))) (:obligations p)))
+        ask (fn [k is]
+              (let [is (vec is)
+                    answers (z3/check z3-path (mapv #(prove/query (get proofs %) (get-in proofs [% k])) is))]
+                (zipmap is (map :status (or answers (repeat nil))))))
+        ends (ask :ends (keep-indexed (fn [i p] (when (and (:ends p) (not (ends-seen? p))) i)) proofs))
+        ;; where one can start, and nothing shows it can end
+        starts (ask :starts (for [[i status] (sort-by key ends) :when (not= :sat status)] i))]
+    (vec (map-indexed (fn [i p]
+                        (assoc p :unreached (cond (= :unsat (get starts i)) :never-called
+                                                  (= :unsat (get ends i)) :never-ends)))
+                      proofs))))
+
 (defn prove-routines
   "Each routine of ROUTINES (nex.typechecker/record-routine!) that
    nex.prove can prove, with its obligations proved by Z3 at Z3-PATH:
@@ -785,8 +807,8 @@
           (if (seq again)
             (let [redone (into {} (map (fn [p] [(routine-key (:routine p)) p]) (prove-some again defs)))]
               (recur (mapv #(get redone (routine-key (:routine %)) %) proofs) defs why (inc pass)))
-            (vec (for [p proofs
-                       :when (or (seq (:obligations p)) (seq (:unfollowed p)) (seq (:loops p)))]
+            (vec (for [p (ask-unreached proofs z3-path)
+                       :when (or (seq (:obligations p)) (seq (:unfollowed p)) (seq (:loops p)) (:unreached p))]
                    (assoc p :definition-notes
                           (vec (for [n (sort (:called p))
                                      :when (and (not ((own-of (:routine p)) n))
@@ -1205,6 +1227,20 @@
        (when (seq forgotten)
          (str ", and nothing is known of " (str/join ", " forgotten) " after it"))))
 
+(defn- unreached-gaps
+  "The gap in a routine's proof P when no state gets to its start or to its
+   end (ask-unreached): what must hold at the end is then proved of nothing."
+  [{:keys [unreached routine]}]
+  (case unreached
+    :never-called [{:kind :never-called
+                    :text (if (seq (:require routine))
+                            "its precondition can never hold, so it can never be called, and what is proved of it says nothing"
+                            "what it relies on where it starts can never hold, so what is proved of it says nothing")}]
+    :never-ends [{:kind :never-ends
+                  :text (str "no call of it gets to the end of its body"
+                             (when (seq (:ensure routine)) ", so its postcondition is proved of nothing"))}]
+    []))
+
 (defn- own-lemmas
   "The lemmas the proof P assumes that are its own routine, or not proved."
   [p]
@@ -1246,6 +1282,7 @@
   (-> (mapv (fn [u] {:kind :not-followed :line (line-of (:node u)) :text (unfollowed-text u)})
             (:unfollowed p))
       (into (filter #(= :no-variant (:kind %))) (loop-remarks p))
+      (into (unreached-gaps p))
       (into (lemma-gaps p))
       (into (other-gaps p))))
 
@@ -1299,7 +1336,7 @@
       (println (str "  and " (plural unfollowed "statement") " not followed yet")))
     (doseq [{:keys [routine obligations] :as p} (sort-by #(or (:line (:routine %)) 0) proofs)
             :let [shown-os (filter #(or all? (not= :proved (:result %))) obligations)
-                  notes (cond-> (loop-notes p)
+                  notes (cond-> (into (mapv :text (unreached-gaps p)) (loop-notes p))
                           (seq (:assumed-invariants p))
                           (conj (str "assumes the invariants of "
                                      (str/join " and " (map #(str "`" % "`") (:assumed-invariants p)))

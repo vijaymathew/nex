@@ -4288,7 +4288,9 @@
         ;; the terms of its precondition, when its definition is read
         pre (atom [])
         ;; whether its body may change an array, a map, a set or a field
-        changed (atom false)]
+        changed (atom false)
+        starts (atom nil)
+        ends (atom nil)]
     ;; The precondition held, or the routine did not run. A redefinition's
     ;; own may not: it runs where an ancestor's holds, and what holds is
     ;; what Nex checks in its place.
@@ -4315,6 +4317,8 @@
                                      (str "(not (= " ps " " this-sym "))"))])]]
       (swap! (:assumed ctx) conj (:name p))
       (in-state ctx st #(invariant! ctx ps c (invariant-of ctx c) guard :assume nil nil)))
+    ;; What is known where the body starts: Z3 can tell when nothing meets it.
+    (reset! starts {:kind :never-called :reach? true :guard "true" :goal "false" :assumes @(:assumes ctx)})
     (let [;; a routine with a variant in a cycle of calls: each call in
           ;; the cycle its body makes must make the variant smaller
           ;; (recursion-obligation!), than this, where it starts
@@ -4325,6 +4329,8 @@
           start-heap (heap-of st)
           end (statements ctx st (:body routine))
           _ (reset! changed (not= start-heap (heap-of end)))
+          ;; and where it ends, before what must hold there is assumed
+          _ (reset! ends {:kind :never-ends :reach? true :guard (:path end) :goal "false" :assumes @(:assumes ctx)})
           _ (reset! (:recursion ctx) nil)
           _ (when (:defining? opts)
               (reset! (:defined ctx) {:result (get-in end [:store "result"]) :pre @pre
@@ -4365,6 +4371,10 @@
      :lemmas-used @(:lemmas-used ctx)
      :ghost-changes @(:ghost-changes ctx)
      :changes? @changed
+     ;; that no state gets where its body starts, and where it ends, each as
+     ;; an obligation would ask it: proved, it is a gap (nex.verify)
+     :starts @starts
+     :ends @ends
      ;; the definitions its queries need, in the order they were made
      :definitions (definitions-text (:definitions ctx) @(:defs-used ctx))
      :defined @(:defined ctx)
@@ -4513,9 +4523,10 @@
   "OBLIGATION of a routine whose obligations are PROVED (obligations), as a
    query for nex.z3/check: {:script :names :small}, SMALL what keeps the
    values of the names small enough for a run, beyond each Integer's
-   bounds."
-  [{:keys [decls facts params arrays objects definitions]} {:keys [guard goal assumes loop-values]}]
-  (let [[facts assumes guard] (if (goal-reads-real? goal assumes) [facts assumes guard] (without-reals facts assumes guard))
+   bounds. With :reach?, whether any state gets there at all, it is told
+   what holds of Reals too: that is all there is to go by."
+  [{:keys [decls facts params arrays objects definitions]} {:keys [guard goal assumes loop-values reach?]}]
+  (let [[facts assumes guard] (if (or reach? (goal-reads-real? goal assumes)) [facts assumes guard] (without-reals facts assumes guard))
         ;; values of a type parameter's sort, nothing a run can be given
         arrays (into {} (remove (comp tparam val)) arrays)
         av (array-values arrays)
@@ -4532,6 +4543,8 @@
               (into (:names objects))
               (into (sort (keys loop-values))))
    :small (:small av)
+   ;; asked with a small work limit (nex.z3/reach-rlimit)
+   :reach? (boolean reach?)
    :script (let [lines (vec
             (concat
              ;; function values', of which nothing is known

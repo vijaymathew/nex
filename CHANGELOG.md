@@ -18,6 +18,13 @@
   docs/cmd/verify.md, Gaps. It also fails when Z3 is not found or cannot
   be run, for a file with routines, unless `--no-z3` is given.
 
+- **`nex verify` reports a routine that never ends, or can never be
+  called.** A body that is only `raise "todo"` has every postcondition
+  proved, since none is asked for where the body ends. So has a routine
+  whose precondition can never hold. Each is now a gap, `never-ends` and
+  `never-called`, shown in the report and failing `--strict`. Step 2 of
+  docs/proposals/verified-repair.md.
+
 - **`nex verify` names the routines it does not check**, for a `rescue` or
   a parameter of a type it does not follow. They were left out of the
   report. Each is a gap, and fails `--strict`.

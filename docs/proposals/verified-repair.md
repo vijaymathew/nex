@@ -1,7 +1,7 @@
 # Proposal: Verified repair, a loop that writes code against a contract
 
-Status: **in progress**. Step 1 is done: see [Plan](#plan). [Decisions](#decisions) 1
-and 5 are made; 2, 3 and 4 are open.
+Status: **in progress**. Steps 1 and 2 are done: see [Plan](#plan).
+[Decisions](#decisions) 1, 2 and 5 are made; 3 and 4 are open.
 
 ## Summary
 
@@ -78,7 +78,7 @@ callers.
 
 ### What passes today and should not
 
-Each of these bodies is accepted by `nex verify --strict`, with status 0,
+Before steps 1 and 2, each of these bodies was accepted by `nex verify --strict`, with status 0,
 for a `biggest(a, b)` that ensures `result >= a`, `result >= b` and
 `result = a or result = b`:
 
@@ -243,8 +243,8 @@ routine is correct". The text report prints these as notes, or not at all:
 
 | `kind` | Meaning | Today |
 |---|---|---|
-| `never-ends` | no input reaches the end of the body | not reported |
-| `never-called` | the precondition can never hold | not reported |
+| `never-ends` | no input reaches the end of the body | a note (step 2) |
+| `never-called` | the precondition can never hold | a note (step 2) |
 | `no-variant` | nothing shows a loop ends | a note |
 | `not-followed` | a statement is not checked, such as a block with a `rescue` | a note |
 | `not-checked` | nothing in the routine is checked, for its `rescue` or the type of a parameter | not reported |
@@ -255,12 +255,12 @@ routine is correct". The text report prints these as notes, or not at all:
 A loop with no invariant is a note in the text report, but no gap: less is
 known after it, and what is proved is still proved.
 
-`never-ends` and `never-called` are new, for step 2. Each is a question for Z3: is
+`never-ends` and `never-called` are step 2's. Each is a question for Z3: is
 there a state that meets the precondition, and one that also reaches the
 end of the body? They are gaps only when Z3 answers that there is none.
-`ends` on the routine gives the answer, `"reachable"`, `"never"` or
-`"unknown"`. A routine meant never to return would be reported too; see
-[Decision 2](#decisions).
+The other answers are not reported: a state Z3 finds may be one no run
+reaches, so it does not show that the routine ends. A routine meant never
+to return is reported too ([Decision 2](#decisions)).
 
 `never-ends` finds `raise "todo"` and the endless loop above. It does not
 find a body that raises for only some inputs. That is for the
@@ -527,7 +527,7 @@ is not proposed.
      over examples/ and lib/ first.
    - **(b)** only the JSON report has them, and the loop looks there.
 2. **A routine meant never to return**, such as one that always raises an
-   error. Either:
+   error. *Decided: (a).* Either:
    - **(a)** it is a gap like any other, which the person approves.
      *Recommended* to start with.
    - **(b)** it can say so, with `ensure false` or a new keyword.
@@ -569,7 +569,18 @@ Each step is useful without the ones after it.
    files that passed `--strict`, 50 still do. Of the 11 others, 9 have a
    routine that is not checked, and 2 a loop with no variant.
 2. **`never-ends` and `never-called`**, in both reports, and
-   under `--strict`. Decision 2.
+   under `--strict`.
+
+   *Done:* nex.prove/obligations keeps what is known where a routine's body
+   starts and where it ends (`:starts`, `:ends`), and nex.verify,
+   ask-unreached, asks Z3 whether anything meets it. It is asked with a
+   small work limit (nex.z3/reach-rlimit): with the full one, looking for a
+   state that does get there took longer than all the obligations, and
+   found no more gaps. A class invariant that can never hold gives its
+   methods `never-called` too. Over examples/ and lib/, no result changed,
+   and the time grew by about 9%. Five routines have `never-ends`, each
+   rightly: four only raise an error, and one loops for ever on purpose.
+   None has `never-called`. The 50 files that passed `--strict` still do.
 3. **`nex contracts`, comparing trees**: the levels, what a contract rests
    on, and new ways to fail. The direction is "not known" for any clause
    that is not the same. Decisions 3 and 4.
