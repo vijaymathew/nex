@@ -23,13 +23,13 @@ function language_guide(): String do
 
 - `Integer` is 64 bits, and overflow is an error that has to be proved absent: bound what you add or multiply. `/` on Integers truncates, `%` is the remainder. `/=` is not equal. `and`, `or` and `implies` stop early.
 - `let x := e` declares, `x := e` assigns. `result` is what a function returns; there is no `return`. `if c then ... elseif d then ... else ... end`. `when c then a else b end` is an expression.
-- Arrays start at 0: `xs.length`, `xs.get(i)`, `xs.set(i, v)`, `xs.add(v)`, `xs.remove(i)`, `xs.is_empty`. An array passed in may be changed by the routine it is passed to.
+- Arrays start at 0: `xs.length`, `xs.get(i)`, `xs.set(i, v)`, `xs.add(v)`, `xs.remove(i)`, `xs.is_empty`. `ys := xs` gives the same array a second name, not a copy. Changing an array that was passed in changes the caller's: unless the file says that the routine does so, build a new array instead. No proof catches this.
 - A routine's parts are in this order: `require`, `variant` (of a recursion), `do`, `ensure`, `end`. A clause is `label: condition`.
 - In an `ensure`, `old e` is what e was on entry; write `(old items).get(i)`.
 - `across xs as x all P end` and `across xs as x some P end` are conditions. `lo |..| hi` is the integers from lo to hi, both included: `across 0 |..| xs.length - 1 as i all xs.get(i) >= 0 end`.
 - A class invariant is assumed where a public method starts and must hold where it, and each constructor, ends.
 
-Loops. After a loop only its invariant and its exit condition are known, and what the loop does not change. So the invariant has to say everything the postcondition needs, and hold before the first pass. Give every `from` loop a `variant`, an Integer that is never negative and gets smaller on each pass:
+Loops. After a loop only its invariant and its exit condition are known, and what the loop does not change. So the invariant has to say everything the postcondition needs, and hold before the first pass. A loop that changes one array also makes what a `require` says of the elements of the others unknown: if the proof needs that, repeat it in the invariant. Give every `from` loop a `variant`, an Integer that is never negative and gets smaller on each pass:
 
 ```nex
 function sum_to(n: Integer): Integer

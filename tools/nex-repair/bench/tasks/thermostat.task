@@ -1,0 +1,54 @@
+=== kind
+needs
+=== start
+-- Keeps a temperature between two limits.
+class Thermostat
+create
+  make(low, high: Integer)
+    do
+      this.low := low
+      this.high := high
+    end
+feature
+  low: Integer
+  high: Integer
+
+  -- Whether to heat at temperature t.
+  should_heat(t: Integer): Boolean
+    do
+      result := t < low
+    ensure
+      meaning: result = (t < low)
+    end
+invariant
+  in_order: low < high
+end
+=== answer
+-- Keeps a temperature between two limits.
+class Thermostat
+create
+  make(low, high: Integer)
+    require
+      in_order: low < high
+    do
+      this.low := low
+      this.high := high
+    end
+feature
+  low: Integer
+  high: Integer
+
+  -- Whether to heat at temperature t.
+  should_heat(t: Integer): Boolean
+    do
+      result := t < low
+    ensure
+      meaning: result = (t < low)
+    end
+invariant
+  in_order: low < high
+end
+=== test
+let t: Thermostat := create Thermostat.make(18, 22)
+expect("kept", t.low = 18 and t.high = 22)
+expect("cold", t.should_heat(17) and not t.should_heat(18))

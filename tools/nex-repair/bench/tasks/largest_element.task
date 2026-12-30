@@ -1,0 +1,55 @@
+=== kind
+bug
+=== start
+-- The largest element of xs.
+function largest_element(xs: Array[Integer]): Integer
+require
+  not_empty: xs.length > 0
+do
+  result := 0
+  from
+    let i := 0
+  until
+    i = xs.length
+  do
+    if xs.get(i) > result then
+      result := xs.get(i)
+    end
+    i := i + 1
+  end
+ensure
+  upper: across xs as x all x <= result end
+  one_of_them: across xs as x some x = result end
+end
+=== answer
+-- The largest element of xs.
+function largest_element(xs: Array[Integer]): Integer
+require
+  not_empty: xs.length > 0
+do
+  let ghost at := 0
+  result := xs.get(0)
+  from
+    let i := 1
+  invariant
+    index: 1 <= i and i <= xs.length
+    upper: across 0 |..| i - 1 as j all xs.get(j) <= result end
+    where: 0 <= at and at < xs.length and result = xs.get(at)
+  variant
+    xs.length - i
+  until
+    i = xs.length
+  do
+    if xs.get(i) > result then
+      result := xs.get(i)
+      at := i
+    end
+    i := i + 1
+  end
+ensure
+  upper: across xs as x all x <= result end
+  one_of_them: across xs as x some x = result end
+end
+=== test
+expect("negative", largest_element([-3, -1, -2]) = -1)
+expect("first", largest_element([9, 1]) = 9)

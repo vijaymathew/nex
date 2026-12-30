@@ -1,0 +1,41 @@
+=== kind
+write
+=== start
+-- The square root of n, rounded down.
+function integer_root(n: Integer): Integer
+require
+  in_range: 0 <= n and n <= 1000000
+do
+  raise "not written yet"
+ensure
+  not_negative: result >= 0
+  not_above: result * result <= n
+  next_is_above: (result + 1) * (result + 1) > n
+end
+=== answer
+-- The square root of n, rounded down.
+function integer_root(n: Integer): Integer
+require
+  in_range: 0 <= n and n <= 1000000
+do
+  result := 0
+  from
+  invariant
+    below: 0 <= result and result <= 1000 and result * result <= n
+  variant
+    1000 - result
+  until
+    (result + 1) * (result + 1) > n
+  do
+    result := result + 1
+  end
+ensure
+  not_negative: result >= 0
+  not_above: result * result <= n
+  next_is_above: (result + 1) * (result + 1) > n
+end
+=== test
+expect("zero", integer_root(0) = 0)
+expect("exact", integer_root(49) = 7)
+expect("rounded", integer_root(48) = 6)
+expect("largest", integer_root(1000000) = 1000)

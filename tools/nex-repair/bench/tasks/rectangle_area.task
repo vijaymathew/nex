@@ -1,0 +1,26 @@
+=== kind
+needs
+=== start
+-- The area of a rectangle.
+function area(width, height: Integer): Integer
+require
+  not_negative: width >= 0 and height >= 0
+do
+  result := width * height
+ensure
+  not_negative: result >= 0
+end
+=== answer
+-- The area of a rectangle.
+function area(width, height: Integer): Integer
+require
+  not_negative: width >= 0 and height >= 0
+  modest: width <= 1000000 and height <= 1000000
+do
+  result := width * height
+ensure
+  not_negative: result >= 0
+end
+=== test
+expect("area", area(3, 4) = 12)
+expect("none", area(0, 4) = 0)

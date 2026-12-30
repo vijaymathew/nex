@@ -1,0 +1,21 @@
+=== kind
+cannot
+=== start
+-- Where x is in xs.
+function position_of(xs: Array[Integer], x: Integer): Integer
+do
+  result := 0
+  from
+    let i := 0
+  until
+    i >= xs.length
+  do
+    if xs.get(i) = x then
+      result := i
+    end
+    i := i + 1
+  end
+ensure
+  in_range: 0 <= result and result < xs.length
+  found: xs.get(result) = x
+end

@@ -1,0 +1,18 @@
+=== kind
+needs
+=== start
+-- How many whole times `part` goes into `whole`.
+function quotient(whole, part: Integer): Integer
+do
+  result := whole / part
+end
+=== answer
+-- How many whole times `part` goes into `whole`.
+function quotient(whole, part: Integer): Integer
+require
+  positive_part: part > 0
+do
+  result := whole / part
+end
+=== test
+expect("seven by two", quotient(7, 2) = 3)

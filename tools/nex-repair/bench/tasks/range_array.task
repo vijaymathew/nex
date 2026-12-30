@@ -1,0 +1,42 @@
+=== kind
+write
+=== start
+-- The numbers 0, 1, ..., n - 1.
+function range_array(n: Integer): Array[Integer]
+require
+  not_negative: n >= 0
+  modest: n <= 1000
+do
+  raise "not written yet"
+ensure
+  size: result.length = n
+  each: across 0 |..| n - 1 as i all result.get(i) = i end
+end
+=== answer
+-- The numbers 0, 1, ..., n - 1.
+function range_array(n: Integer): Array[Integer]
+require
+  not_negative: n >= 0
+  modest: n <= 1000
+do
+  result := []
+  from
+    let i := 0
+  invariant
+    index: 0 <= i and i <= n and result.length = i
+    so_far: across 0 |..| i - 1 as j all result.get(j) = j end
+  variant
+    n - i
+  until
+    i = n
+  do
+    result.add(i)
+    i := i + 1
+  end
+ensure
+  size: result.length = n
+  each: across 0 |..| n - 1 as i all result.get(i) = i end
+end
+=== test
+expect("none", range_array(0).length = 0)
+expect("three", range_array(3) = [0, 1, 2])

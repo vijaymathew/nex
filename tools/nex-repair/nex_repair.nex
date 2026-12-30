@@ -5,9 +5,7 @@
 -- See README.md beside this file.
 
 intern Repair
-intern Claude_Model
-intern OpenAI_Model
-intern Guide
+intern Models
 
 function usage_text(): String do
   result := "Usage: nex-repair FILE [options]
@@ -113,18 +111,8 @@ function run(args: Array[String]): Integer do
     let model: Repair_Model := create Scripted_Model.make([])
     if options.replay /= "" then
       model := create Scripted_Model.from_recording(user_path(options.replay))
-    elseif options.model_id.starts_with("gpt-") then
-      if not has_openai_key() then
-        raise "to ask " + options.model_id + ", set OPENAI_API_KEY"
-      end
-      model := create OpenAI_Model.from_environment(options.model_id, options.effort, instructions())
-    elseif options.model_id.starts_with("claude-") then
-      if not has_credentials() then
-        raise "to ask Claude, set ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN"
-      end
-      model := create Claude_Model.from_environment(options.model_id, options.effort, instructions())
     else
-      raise "unknown model " + options.model_id + ": name a claude-... or gpt-... one"
+      model := model_named(options.model_id, options.effort)
     end
     if options.record /= "" then
       model := create Recording_Model.make(model, user_path(options.record))

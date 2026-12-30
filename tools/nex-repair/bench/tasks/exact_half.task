@@ -1,0 +1,10 @@
+=== kind
+cannot
+=== start
+-- Half of n.
+function half(n: Integer): Integer
+do
+  result := n / 2
+ensure
+  exact: 2 * result = n
+end

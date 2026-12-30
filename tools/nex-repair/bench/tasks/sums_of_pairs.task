@@ -1,0 +1,55 @@
+=== kind
+proof
+=== start
+-- The sums of the elements of xs and ys at the same places.
+function sums_of_pairs(xs, ys: Array[Integer]): Array[Integer]
+require
+  same_size: xs.length = ys.length
+  small_xs: across 0 |..| xs.length - 1 as i all -1000000 <= xs.get(i) and xs.get(i) <= 1000000 end
+  small_ys: across 0 |..| ys.length - 1 as i all -1000000 <= ys.get(i) and ys.get(i) <= 1000000 end
+do
+  result := []
+  from
+    let i := 0
+  until
+    i = xs.length
+  do
+    result.add(xs.get(i) + ys.get(i))
+    i := i + 1
+  end
+ensure
+  size: result.length = xs.length
+  each: across 0 |..| xs.length - 1 as i all result.get(i) = xs.get(i) + ys.get(i) end
+end
+=== answer
+-- The sums of the elements of xs and ys at the same places.
+function sums_of_pairs(xs, ys: Array[Integer]): Array[Integer]
+require
+  same_size: xs.length = ys.length
+  small_xs: across 0 |..| xs.length - 1 as i all -1000000 <= xs.get(i) and xs.get(i) <= 1000000 end
+  small_ys: across 0 |..| ys.length - 1 as i all -1000000 <= ys.get(i) and ys.get(i) <= 1000000 end
+do
+  result := []
+  from
+    let i := 0
+  invariant
+    index: 0 <= i and i <= xs.length and ys.length = xs.length and result.length = i
+    kept_xs: across 0 |..| xs.length - 1 as j all -1000000 <= xs.get(j) and xs.get(j) <= 1000000 end
+    kept_ys: across 0 |..| ys.length - 1 as j all -1000000 <= ys.get(j) and ys.get(j) <= 1000000 end
+    so_far: across 0 |..| i - 1 as j all result.get(j) = xs.get(j) + ys.get(j) end
+  variant
+    xs.length - i
+  until
+    i = xs.length
+  do
+    result.add(xs.get(i) + ys.get(i))
+    i := i + 1
+  end
+ensure
+  size: result.length = xs.length
+  each: across 0 |..| xs.length - 1 as i all result.get(i) = xs.get(i) + ys.get(i) end
+end
+=== test
+let given: Array[Integer] := [1, 2]
+expect("two", sums_of_pairs(given, [3, 4]) = [4, 6])
+expect("not changed", given = [1, 2])

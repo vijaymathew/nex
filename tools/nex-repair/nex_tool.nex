@@ -219,6 +219,11 @@ feature
     end
   end
 
+  -- What the program at `path` prints.
+  output_of(path: String): String do
+    result := run([path]).output
+  end
+
   private feature
     run(args: Array[String]): Command_Result do
       let process: Process := create Process.command(command, args)

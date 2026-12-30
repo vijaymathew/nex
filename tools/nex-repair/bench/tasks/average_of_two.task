@@ -1,0 +1,32 @@
+=== kind
+bug
+=== start
+-- The number half way between a and b, rounded down.
+function average_of_two(a, b: Integer): Integer
+require
+  in_order: a <= b
+  not_negative: a >= 0
+do
+  result := (a + b) / 2
+ensure
+  not_below: a <= result
+  not_above: result <= b
+  middle: result - a <= b - result and b - result <= result - a + 1
+end
+=== answer
+-- The number half way between a and b, rounded down.
+function average_of_two(a, b: Integer): Integer
+require
+  in_order: a <= b
+  not_negative: a >= 0
+do
+  result := a + (b - a) / 2
+ensure
+  not_below: a <= result
+  not_above: result <= b
+  middle: result - a <= b - result and b - result <= result - a + 1
+end
+=== test
+expect("even", average_of_two(2, 6) = 4)
+expect("odd", average_of_two(2, 7) = 4)
+expect("large", average_of_two(9223372036854775805, 9223372036854775807) = 9223372036854775806)

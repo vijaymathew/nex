@@ -1,0 +1,53 @@
+=== kind
+write
+=== start
+-- Whether `year` is a leap year in the Gregorian calendar.
+function is_leap(year: Integer): Boolean
+do
+  result := year % 4 = 0 and (year % 100 /= 0 or year % 400 = 0)
+end
+
+-- How many days month 1..12 of `year` has.
+function days_in_month(month, year: Integer): Integer
+require
+  a_month: 1 <= month and month <= 12
+do
+  raise "not written yet"
+ensure
+  february: month = 2 implies result = (when is_leap(year) then 29 else 28 end)
+  short: month = 4 or month = 6 or month = 9 or month = 11 implies result = 30
+  long: month /= 2 and month /= 4 and month /= 6 and month /= 9 and month /= 11 implies result = 31
+end
+=== answer
+-- Whether `year` is a leap year in the Gregorian calendar.
+function is_leap(year: Integer): Boolean
+do
+  result := year % 4 = 0 and (year % 100 /= 0 or year % 400 = 0)
+end
+
+-- How many days month 1..12 of `year` has.
+function days_in_month(month, year: Integer): Integer
+require
+  a_month: 1 <= month and month <= 12
+do
+  if month = 2 then
+    if is_leap(year) then
+      result := 29
+    else
+      result := 28
+    end
+  elseif month = 4 or month = 6 or month = 9 or month = 11 then
+    result := 30
+  else
+    result := 31
+  end
+ensure
+  february: month = 2 implies result = (when is_leap(year) then 29 else 28 end)
+  short: month = 4 or month = 6 or month = 9 or month = 11 implies result = 30
+  long: month /= 2 and month /= 4 and month /= 6 and month /= 9 and month /= 11 implies result = 31
+end
+=== test
+expect("leap", days_in_month(2, 2024) = 29)
+expect("century", days_in_month(2, 1900) = 28)
+expect("april", days_in_month(4, 2023) = 30)
+expect("december", days_in_month(12, 2023) = 31)

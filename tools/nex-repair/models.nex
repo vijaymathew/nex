@@ -1,0 +1,23 @@
+-- models.nex: which class asks which model.
+
+intern Claude_Model
+intern OpenAI_Model
+intern Guide
+
+-- The model `id`, told how to repair, with the credentials of the
+-- environment.
+function model_named(id, effort: String): Http_Model do
+  if id.starts_with("gpt-") then
+    if not has_openai_key() then
+      raise "to ask " + id + ", set OPENAI_API_KEY"
+    end
+    result := create OpenAI_Model.from_environment(id, effort, instructions())
+  elseif id.starts_with("claude-") then
+    if not has_credentials() then
+      raise "to ask Claude, set ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN"
+    end
+    result := create Claude_Model.from_environment(id, effort, instructions())
+  else
+    raise "unknown model " + id + ": name a claude-... or gpt-... one"
+  end
+end

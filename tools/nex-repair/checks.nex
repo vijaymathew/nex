@@ -135,6 +135,7 @@ function check_text(c: Checker) do
   c.check("the code of an answer", code = "print(1)\n")
   c.check("the words before it", words_in("Here.\n```nex\nprint(1)\n```\nDone.") = "Here.")
   c.check("an answer with no code", code_in("It cannot be done.") = nil)
+  c.check("code may end the answer", code_in("```nex\nprint(1)\n```") = "print(1)\n")
   c.check("code that is cut off is no code", code_in("```nex\nprint(1)\n") = nil)
   c.check("a fence in a comment is kept",
     code_in("```nex\n-- like\n--```\nprint(1)\n```\n") = "-- like\n--```\nprint(1)\n")

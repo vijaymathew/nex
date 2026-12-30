@@ -1,0 +1,13 @@
+=== kind
+cannot
+=== start
+-- A number strictly between a and b.
+function between(a, b: Integer): Integer
+require
+  in_order: a < b
+do
+  result := a + 1
+ensure
+  above: result > a
+  below: result < b
+end

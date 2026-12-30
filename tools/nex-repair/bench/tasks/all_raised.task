@@ -1,0 +1,52 @@
+=== kind
+bug
+=== start
+-- A new array with `amount` added to each element of xs.
+function all_raised(xs: Array[Integer], amount: Integer): Array[Integer]
+require
+  small: -1000 <= amount and amount <= 1000
+  elements: across xs as x all -1000000 <= x and x <= 1000000 end
+do
+  result := []
+  from
+    let i := 0
+  until
+    i >= xs.length - 1
+  do
+    result.add(xs.get(i) + amount)
+    i := i + 1
+  end
+ensure
+  same_size: result.length = xs.length
+  each: across 0 |..| xs.length - 1 as i all result.get(i) = xs.get(i) + amount end
+end
+=== answer
+-- A new array with `amount` added to each element of xs.
+function all_raised(xs: Array[Integer], amount: Integer): Array[Integer]
+require
+  small: -1000 <= amount and amount <= 1000
+  elements: across xs as x all -1000000 <= x and x <= 1000000 end
+do
+  result := []
+  from
+    let i := 0
+  invariant
+    index: 0 <= i and i <= xs.length and result.length = i
+    kept: across xs as x all -1000000 <= x and x <= 1000000 end
+    done: across 0 |..| i - 1 as j all result.get(j) = xs.get(j) + amount end
+  variant
+    xs.length - i
+  until
+    i = xs.length
+  do
+    result.add(xs.get(i) + amount)
+    i := i + 1
+  end
+ensure
+  same_size: result.length = xs.length
+  each: across 0 |..| xs.length - 1 as i all result.get(i) = xs.get(i) + amount end
+end
+=== test
+let given: Array[Integer] := [1, 2, 3]
+expect("raised", all_raised(given, 10) = [11, 12, 13])
+expect("not changed", given = [1, 2, 3])

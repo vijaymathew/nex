@@ -1,0 +1,36 @@
+=== kind
+write
+=== start
+-- Exchange the elements at i and j, and leave the others.
+function swap(xs: Array[Integer], i, j: Integer)
+require
+  first: 0 <= i and i < xs.length
+  second: 0 <= j and j < xs.length
+do
+  raise "not written yet"
+ensure
+  same_size: xs.length = old xs.length
+  at_i: xs.get(i) = old xs.get(j)
+  at_j: xs.get(j) = old xs.get(i)
+end
+=== answer
+-- Exchange the elements at i and j, and leave the others.
+function swap(xs: Array[Integer], i, j: Integer)
+require
+  first: 0 <= i and i < xs.length
+  second: 0 <= j and j < xs.length
+do
+  let kept: Integer := xs.get(i)
+  xs.set(i, xs.get(j))
+  xs.set(j, kept)
+ensure
+  same_size: xs.length = old xs.length
+  at_i: xs.get(i) = old xs.get(j)
+  at_j: xs.get(j) = old xs.get(i)
+end
+=== test
+let given: Array[Integer] := [1, 2, 3]
+swap(given, 0, 2)
+expect("swapped", given = [3, 2, 1])
+swap(given, 1, 1)
+expect("itself", given = [3, 2, 1])

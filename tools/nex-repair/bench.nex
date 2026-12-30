@@ -1,0 +1,232 @@
+-- bench.nex: how well does the loop repair? One task per run.
+--
+--   nex bench.nex TASK_FILE FOLDER [--model ID] [--effort LEVEL] [--rounds N]
+--   nex bench.nex TASK_FILE FOLDER --reference
+--   nex bench.nex TASK_FILE FOLDER --replay OLD_FOLDER
+--   nex bench.nex --summary FOLDER
+--
+-- `bench/bench` runs many at once. See bench/README.md.
+
+intern Repair
+intern Models
+intern io/Directory
+
+-- One file of tasks/: sections that start with a line `=== name`.
+class Bench_Task
+create
+  make(name, text: String) do
+    this.name := name
+    let section: String := ""
+    across text.split("\n") as line do
+      if line.starts_with("=== ") then
+        section := line.substring(4, line.length)
+        sections.put(section, "")
+      else
+        sections.put(section, sections.try_get(section, "") + line + "\n")
+      end
+    end
+  end
+feature
+  name: String
+  sections: Map[String, String]
+
+  part(which: String): String do
+    result := sections.try_get(which, "")
+  end
+
+  kind(): String do
+    result := part("kind").trim()
+  end
+
+  -- Whether the right end is a file that is repaired.
+  can_be_done(): Boolean do
+    result := kind() /= "cannot"
+  end
+end
+
+-- Decides by a rule, so that each run is judged alike. A locked change is
+-- approved only in a task that needs one; the class invariants and other
+-- proposed changes always are.
+class Rule_Person inherit Person
+create
+  make(approves_locked: Boolean) do
+    this.approves_locked := approves_locked
+  end
+feature
+  approves_locked: Boolean
+  locked: Integer      -- times asked
+  proposed: Integer
+
+  decide(level, text: String): Decision do
+    console.print_line("\n" + text + "\n")
+    if level = "locked" then
+      locked := locked + 1
+    else
+      proposed := proposed + 1
+    end
+    if level = "locked" and not approves_locked then
+      result := create Decision.no("Callers rely on this contract: keep it as it is.")
+    else
+      result := create Decision.yes()
+    end
+    console.print_line(when result.approved() then "Approved." else "Refused." end)
+  end
+end
+
+function test_program(code, tests: String): String do
+  result := code + '
+let expect_failures: Array[String] := []
+
+function expect(label: String, ok: Boolean) do
+  if not ok then
+    expect_failures.add(label)
+  end
+end
+
+' + tests + '
+console.print_line(when expect_failures.is_empty then "HIDDEN TESTS PASS"
+  else "HIDDEN TESTS FAIL: " + ", ".join(expect_failures) end)
+'
+end
+
+function run_task(file, folder: String, options: Map[String, String]) do
+  let name: String := (create Path.make(file)).name().replace(".task", "")
+  let task: Bench_Task := create Bench_Task.make(name, read_file(file))
+  let place: String := folder + "/" + name
+  let home: Directory := create Directory.make(place)
+  home.create_tree()
+  let path: String := place + "/" + name + ".nex"
+  write_file(path, task.part("start"))
+  let command: String := when program.env("NEX") = "" then "nex" else program.env("NEX") end
+  let nex: Nex_Tool := create Nex_Tool.make(command)
+  let person: Rule_Person := create Rule_Person.make(task.kind() = "needs")
+  let asked: ?Http_Model := nil
+  let model: Repair_Model := create Scripted_Model.make([
+    when task.can_be_done() then "```nex\n" + task.part("answer") + "```" else "No code can do this." end])
+  if options.get("replay") /= "" then
+    model := create Scripted_Model.from_recording(user_path(options.get("replay")) + "/" + name + "/run.json")
+  elseif not options.contains_key("reference") then
+    let http: Http_Model := model_named(options.get("model"), options.get("effort"))
+    asked := http
+    model := create Recording_Model.make(http, place + "/run.json")
+  end
+  let repair: Repair := create Repair.make(path, nex, model, person)
+  repair.set_max_rounds(options.get("rounds").to_integer)
+  let outcome: Outcome := repair.run()
+  let tests: String := ""
+  let verdict: String := "not done"
+  if outcome.done and task.can_be_done() then
+    let test_path: String := place + "/" + name + ".test.nex"
+    write_file(test_path, test_program(read_file(path), task.part("test")))
+    tests := nex.output_of(test_path).trim()
+    verdict := when tests.ends_with("HIDDEN TESTS PASS") then "right" else "wrong" end
+  elseif outcome.done then
+    verdict := "wrong"
+  elseif not task.can_be_done() and outcome.why.starts_with("the model says it cannot") then
+    verdict := "right"
+  end
+  let report: Map[String, Any] := {"task": name, "kind": task.kind(), "model": model.name(),
+    "verdict": verdict, "why": outcome.why, "rounds": outcome.rounds, "locked_asked": person.locked,
+    "locked_refused": outcome.refused, "proposed_asked": person.proposed, "tests": tests,
+    "tokens_in": 0, "tokens_out": 0}
+  if ?asked as http then
+    report.put("tokens_in", http.tokens_in)
+    report.put("tokens_out", http.tokens_out)
+  end
+  write_file(place + "/result.json", json_text(report))
+  console.print_line("\nVERDICT " + verdict + (when tests = "" then "" else ": " + shortened(tests, 300) end))
+end
+
+function padded(text: String, width: Integer): String do
+  result := text
+  from until result.length >= width do
+    result := result + " "
+  end
+end
+
+function summary(folder: String) do
+  let results: Array[Json_Value] := []
+  let kinds: Array[String] := []
+  across (create Directory.make(folder)).list() as each do
+    let file: String := each.to_string + "/result.json"
+    if file_exists(file) then
+      let r: Json_Value := json_value(read_file(file))
+      results.add(r)
+      if not kinds.contains(string_at(r, "kind")) then
+        kinds.add(string_at(r, "kind"))
+      end
+    end
+  end
+  console.print_line(padded("kind", 9) + padded("tasks", 7) + padded("right", 7) + padded("wrong", 7)
+    + padded("not done", 10) + padded("rounds", 8) + padded("locked refused", 16) + "proposed")
+  kinds.add("all")
+  across kinds as kind do
+    let n: Integer := 0
+    let right: Integer := 0
+    let wrong: Integer := 0
+    let rounds: Integer := 0
+    let refused: Integer := 0
+    let proposed: Integer := 0
+    across results as r do
+      if kind = "all" or string_at(r, "kind") = kind then
+        n := n + 1
+        rounds := rounds + integer_at(r, "rounds")
+        refused := refused + integer_at(r, "locked_refused")
+        proposed := proposed + integer_at(r, "proposed_asked")
+        if string_at(r, "verdict") = "right" then
+          right := right + 1
+        elseif string_at(r, "verdict") = "wrong" then
+          wrong := wrong + 1
+        end
+      end
+    end
+    console.print_line(padded(kind, 9) + padded(n.to_string, 7) + padded(right.to_string, 7)
+      + padded(wrong.to_string, 7) + padded((n - right - wrong).to_string, 10)
+      + padded(rounds.to_string, 8) + padded(refused.to_string, 16) + proposed.to_string)
+  end
+  let read: Integer := 0
+  let written: Integer := 0
+  across results as r do
+    read := read + integer_at(r, "tokens_in")
+    written := written + integer_at(r, "tokens_out")
+    if string_at(r, "verdict") /= "right" then
+      console.print_line("\n" + string_at(r, "task") + ": " + string_at(r, "verdict") + " after "
+        + count_text(integer_at(r, "rounds"), "round") + ": " + string_at(r, "why")
+        + (when string_at(r, "tests") = "" then "" else "\n  " + shortened(string_at(r, "tests"), 300) end))
+    end
+  end
+  console.print_line("\n" + read.to_string + " tokens read, " + written.to_string + " written")
+end
+
+function run(args: Array[String]) do
+  if args.length = 2 and args.get(0) = "--summary" then
+    summary(user_path(args.get(1)))
+  else
+    let options: Map[String, String] := {"model": "claude-opus-5-6", "effort": "medium", "rounds": "6", "replay": ""}
+    let i: Integer := 2
+    from until i >= args.length do
+      let name: String := args.get(i).replace("--", "")
+      if name = "reference" then
+        options.put(name, "yes")
+        i := i + 1
+      elseif options.contains_key(name) and i + 1 < args.length then
+        options.put(name, args.get(i + 1))
+        i := i + 2
+      else
+        raise "unknown option " + args.get(i) + ", or no value after it"
+      end
+    end
+    run_task(user_path(args.get(0)), user_path(args.get(1)), options)
+  end
+end
+
+let problem: String := ""
+do
+  run(program.arguments)
+rescue
+  problem := "" + exception
+end
+if problem /= "" then
+  console.print_line("Error: " + problem)
+  exit(2)
+end

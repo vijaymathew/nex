@@ -7,6 +7,8 @@
   nothing. A change to a contract callers rely on is put to you, and the
   file changes only when all is proved and approved. Step 5 of
   docs/proposals/verified-repair.md.
+  40 small tasks in tools/nex-repair/bench measure how well it does.
+
 - **Fixed: HTTP in an installed Nex.** A program run with `nex FILE` from a
   release stopped with `Error: nex.file....Http_Response` when it got an
   HTTP response. It worked in a source checkout.
