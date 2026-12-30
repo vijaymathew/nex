@@ -116,6 +116,15 @@
                                (flush)))))))
     (:owner new)))
 
+(def ^:dynamic *hosted-loader*
+  "The loader of a compiled program that `nex FILE` runs in this JVM, or nil
+   for one run from its jar, whose classes this runtime's own loader finds.
+   A builtin that makes an object of the program's, such as an
+   Http_Response, looks its class up there. In a source checkout the
+   runtime's loader happens to find it too, in Clojure's class cache; in a
+   release, compiled ahead of time, it does not."
+  nil)
+
 (def ^:dynamic *hosted-launch*
   "True while a host runs a compiled program's launcher in its own JVM
    (nex.eval/run-compiled), rather than the launcher starting the JVM itself

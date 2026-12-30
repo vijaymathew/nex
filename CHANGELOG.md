@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **`nex-repair`**, a separate program in tools/nex-repair, asks Claude,
+  or an OpenAI model, to repair a file until `nex verify` proves it and `nex check --strict` finds
+  nothing. A change to a contract callers rely on is put to you, and the
+  file changes only when all is proved and approved. Step 5 of
+  docs/proposals/verified-repair.md.
+- **Fixed: HTTP in an installed Nex.** A program run with `nex FILE` from a
+  release stopped with `Error: nex.file....Http_Response` when it got an
+  HTTP response. It worked in a source checkout.
+- **Fixed: the text `"result"`** in a routine with no return type was taken
+  for the variable `result`, a type error.
+
 - **`nex contracts BASELINE CANDIDATE`** shows which changes from one
   version of a file to the next touch what callers rely on: a contract or a
   signature, what a contract rests on, such as the body of a function it

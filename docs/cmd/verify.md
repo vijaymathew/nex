@@ -443,6 +443,8 @@ Keep an eye on the contract while this goes on. An assistant can make a
 report clean by weakening the `ensure` or by asking for more in the
 `require`, so a change to either is yours to approve. [`nex
 contracts`](contracts.md) shows each one.
+[`nex-repair`](../../tools/nex-repair/README.md) does all of this with
+a model, and asks you about each such change.
 
 `--strict` counts what is unknown as well as what failed, and any
 [gap](#gaps) in a proof, which makes the command fit for a build script. A

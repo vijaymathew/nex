@@ -1,6 +1,6 @@
 # Proposal: Verified repair, a loop that writes code against a contract
 
-Status: **in progress**. Steps 1 to 3 are done: see [Plan](#plan). All five
+Status: **in progress**. Steps 1 to 3 and 5 are done: see [Plan](#plan). All five
 [decisions](#decisions) are made.
 
 ## Summary
@@ -463,7 +463,7 @@ person knows which. This is a separate step, and works on any routine
 ## The loop
 
 ```text
-nex-repair FILE [--routine NAME] [--rounds N]
+nex-repair FILE [--routine NAME] [--rounds N] [--unattended]
 ```
 
 `nex-repair` is a program of its own, not a command of `nex`. It knows Nex
@@ -601,6 +601,23 @@ Each step is useful without the ones after it.
    and each of their 2,241 clauses, taken out one at a time, is reported.
 4. **The direction of a change**, asked of Z3, with an example call.
 5. **The loop**, `nex-repair`, with recorded answers in its tests.
+
+   *Done, before step 4*, which it does not need: tools/nex-repair, written
+   in Nex. A locked change is asked about once: after that only if
+   something locked differs from the version approved. With nobody to
+   ask, the run stops there, or with `--unattended` refuses the change and
+   goes on, for step 6. The file is not touched before the end. The
+   model's instructions hold a short guide to proofs in Nex, whose
+   examples the checks verify. Its checks use scripted answers.
+
+   *Tried by hand* with gpt-5.6-terra, on four small tasks; not yet with
+   Claude. It found the three repairs of `Stack` above in one round, and
+   the invariants of a linear search. Asked for a number strictly between
+   any `a < b`, it first asked for a stronger `require`, and when that was
+   refused said that the contract cannot be met. With `--unattended`, the
+   `require` of `make` refused, it made `make(0)` build a stack of size 1:
+   proved, since `make` promises nothing. So the bodies that changed are
+   now named at the end. Step 7 would find such a contract weak.
 6. **A measurement**: 30 to 50 tasks, each a contract with no body, or a
    body with a planted bug. Record how many are done, in how many rounds,
    how often a locked change is tried, and how often a person finds that

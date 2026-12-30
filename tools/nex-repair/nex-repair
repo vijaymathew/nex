@@ -1,0 +1,16 @@
+#!/bin/bash
+# Runs nex_repair.nex, beside this script, with the `nex` of this checkout,
+# the one $NEX names, or the one on the PATH.
+src="${BASH_SOURCE[0]}"
+while [[ -L "$src" ]]; do
+    dir="$(cd -P "$(dirname "$src")" && pwd)"
+    src="$(readlink "$src")"
+    [[ "$src" != /* ]] && src="$dir/$src"
+done
+here="$(cd -P "$(dirname "$src")" && pwd)"
+if [[ -z "${NEX:-}" ]]; then
+    NEX=nex
+    [[ -x "$here/../../bin/nex" ]] && NEX="$here/../../bin/nex"
+fi
+export NEX
+exec "$NEX" "$here/nex_repair.nex" "$@"

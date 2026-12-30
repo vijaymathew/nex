@@ -8,7 +8,9 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [nex.eval :as e]
-            [nex.parser :as p]))
+            [nex.compiler.jvm.runtime :as rt]
+            [nex.parser :as p]
+            [nex.types.concurrency :as conc]))
 
 (defn- implied-interns [source]
   (->> (:interns (p/ast source))
@@ -31,6 +33,13 @@
     (is (= [] (implied-interns (slurp "lib/net/http_server.nex"))))
     (is (= [] (implied-interns "function http_get(u: String): Integer do result := 1 end\nprint(http_get(\"u\"))")))
     (is (= [] (implied-interns "print(1)")))))
+
+(deftest a-program-s-state-has-the-loader-of-its-classes
+  (testing "a release's runtime cannot find them by itself, as this one can"
+    (let [loader (clojure.lang.DynamicClassLoader.)]
+      (binding [conc/*hosted-loader* loader]
+        (is (identical? loader (:loader (rt/make-repl-state)))))
+      (is (nil? (:loader (rt/make-repl-state)))))))
 
 (defn- run [code opts]
   (let [f (java.io.File/createTempFile "http_implied" ".nex")]

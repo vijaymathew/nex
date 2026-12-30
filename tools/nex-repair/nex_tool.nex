@@ -1,0 +1,258 @@
+-- nex_tool.nex: what `nex` says of a file.
+--
+-- This is all nex-repair knows of Nex: `nex verify --json`,
+-- `nex contracts --json` and `nex check`, run as commands.
+
+intern Text
+
+-- Something still to be repaired.
+class Open_Item
+create
+  make(id, owner, text: String) do
+    this.id := id
+    this.owner := owner
+    this.text := text
+  end
+
+feature
+  id: String      -- the same in two reports, wherever its line has moved
+  owner: String   -- the routine it is in, "" for the file
+  text: String    -- what the report says of it
+end
+
+-- A report of `nex verify --json`.
+class Verify_Report
+create
+  from_json(json: Json_Value)
+  require
+    known_format: string_at(json, "format") = "nex-verify" and integer_at(json, "version") = 1
+  do
+    status := string_at(json, "status")
+    prover := ""
+    if status = "error" then
+      across json.get("errors").items as e do
+        add_item("error: " + string_at(e, "message"), "",
+          place(e) + string_at(e, "message"))
+      end
+    else
+      prover := string_at(json.get("prover"), "state")
+      across json.get("routines").items as r do
+        read_routine(r)
+      end
+      across json.get("calls").items as c do
+        read_call(c)
+      end
+    end
+  end
+
+feature
+  status: String   -- "proved", "unknown", "failed" or "error"
+  prover: String   -- "used" when Z3 ran
+  open: Array[Open_Item]
+  proved: Integer
+
+  -- Whether the file has a syntax or type error.
+  is_error(): Boolean do
+    result := status = "error"
+  end
+
+  -- Whether what it says of routines can be relied on.
+  has_prover(): Boolean do
+    result := is_error() or prover = "used"
+  end
+
+  private feature
+    place(json: Json_Value): String do
+      result := when integer_at(json, "line") > 0
+        then "line " + integer_at(json, "line").to_string + ": " else "" end
+    end
+
+    -- An id is given once for each item that has it, as a gap has no number.
+    add_item(id, owner, text: String) do
+      let unique: String := id
+      let n: Integer := 1
+      from until not across open as o some o.id = unique end do
+        n := n + 1
+        unique := id + "#" + n.to_string
+      end
+      open.add(create Open_Item.make(unique, owner, text))
+    end
+
+    read_routine(r: Json_Value) do
+      let id: String := string_at(r, "id")
+      across r.get("obligations").items as o do
+        if string_at(o, "result") = "proved" then
+          proved := proved + 1
+        else
+          add_item(string_at(o, "id"), id, id + ", " + place(o) + string_at(o, "text") + "\n"
+            + "  " + string_at(o, "result") + reason(o))
+        end
+      end
+      across r.get("gaps").items as g do
+        add_item(id + "/gap:" + string_at(g, "kind"), id,
+          id + ", " + place(g) + "gap (" + string_at(g, "kind") + "): " + string_at(g, "text"))
+      end
+    end
+
+    read_call(c: Json_Value) do
+      if string_at(c, "result") = "proved" then
+        proved := proved + 1
+      else
+        let caller: String := string_at(c, "caller")
+        let text: String := (when caller = "" then "top level" else caller end) + ", " + place(c)
+          + "the call " + string_at(c, "text")
+        across c.get("clauses").items as clause do
+          if string_at(clause, "result") /= "proved" then
+            text := text + "\n  " + string_at(clause, "result") + ": require "
+              + string_at(clause, "source") + reason(clause)
+          end
+        end
+        add_item(string_at(c, "id"), caller, text)
+      end
+    end
+
+    reason(o: Json_Value): String do
+      result := ""
+      if o.has("reason") and o.get("reason").is_object then
+        result := ": " + string_at(o.get("reason"), "text")
+      end
+    end
+end
+
+-- One change of `nex contracts --json`.
+class Contract_Change
+create
+  from_json(json: Json_Value) do
+    level := string_at(json, "level")
+    summary := string_at(json, "text")
+    title := string_at(json, "title")
+    let n: Integer := integer_at(json, "line")
+    let gone: Boolean := json.has("gone") and json.get("gone").as_boolean
+    text := level.to_upper + "  " + title
+      + (when n = 0 then "" else (when gone then ", was line " else ", line " end) + n.to_string end)
+    across json.get("removed").as_strings as line do
+      text := text + "\n  - " + line
+    end
+    across json.get("added").as_strings as line do
+      text := text + "\n  + " + line
+    end
+    text := text + "\n  " + string_at(json, "text")
+  end
+
+feature
+  level: String   -- "locked", "proposed" or "free"
+  title: String
+  summary: String  -- what it is, in a few words
+  text: String    -- as a person is shown it
+end
+
+-- The changes among `changes` at `level`.
+function at_level(changes: Array[Contract_Change], level: String): Array[Contract_Change] do
+  across changes as c do
+    if c.level = level then
+      result.add(c)
+    end
+  end
+end
+
+function changes_text(changes: Array[Contract_Change]): String do
+  let texts: Array[String] := []
+  across changes as c do
+    texts.add(c.text)
+  end
+  result := "\n\n".join(texts)
+end
+
+-- What a command wrote, and its exit status.
+class Command_Result
+create
+  make(code: Integer, output: String) do
+    this.code := code
+    this.output := output
+  end
+feature
+  code: Integer
+  output: String
+end
+
+class Nex_Tool
+create
+  -- `command` is how to run `nex`: a path, or a name on the PATH.
+  make(command: String) do
+    this.command := command
+  end
+
+feature
+  command: String
+
+  verify(path: String): Verify_Report do
+    let r: Command_Result := run(["verify", "--json", path])
+    result := create Verify_Report.from_json(json_of(r, "nex-verify"))
+  end
+
+  -- What changes from the file `baseline` to `candidate`. Raises when they
+  -- cannot be compared.
+  contracts(baseline, candidate: String): Array[Contract_Change] do
+    let json: Json_Value := json_of(run(["contracts", "--json", baseline, candidate]), "nex-contracts")
+    if string_at(json, "status") = "error" then
+      raise string_at(json.get("errors").at(0), "message")
+    end
+    across json.get("changes").items as c do
+      result.add(create Contract_Change.from_json(c))
+    end
+  end
+
+  -- What `nex check --strict` finds wrong, "" for nothing. `routine` is the
+  -- one to test, "" for all. It never passes --allow-effects: the code is a
+  -- model's.
+  check(path, routine: String): String do
+    let args: Array[String] := ["check", "--strict", "--no-save"]
+    if routine /= "" then
+      args.add("--routine")
+      args.add(routine)
+    end
+    args.add(path)
+    let r: Command_Result := run(args)
+    result := when r.code = 0 then "" else r.output.trim() end
+    if r.code /= 0 and result = "" then
+      raise "nex check stopped with status " + r.code.to_string
+    end
+  end
+
+  private feature
+    run(args: Array[String]): Command_Result do
+      let process: Process := create Process.command(command, args)
+      do
+        process.start()
+      rescue
+        raise "cannot run `" + command + "`: " + exception
+      end
+      process.close_stdin()
+      -- Both are read while it runs, as a full pipe would stop it.
+      let errors: Task[String] := spawn do
+        result := process.read_error_all
+      end
+      let output: String := process.read_all
+      let code: Integer := process.wait
+      let error_text: String := errors.await
+      result := create Command_Result.make(code,
+        when output.trim() = "" then error_text else output end)
+    end
+
+    json_of(r: Command_Result, format: String): Json_Value do
+      let read: ?Json_Value := nil
+      do
+        read := json_value(r.output)
+      rescue
+        raise "`nex` gave no report: " + shortened(r.output.trim(), 400)
+      end
+      if ?read as json then
+        if string_at(json, "format") /= format or integer_at(json, "version") /= 1 then
+          raise "`nex` gave a report this version of nex-repair does not know"
+        end
+        result := json
+      else
+        raise "`nex` gave no report"
+      end
+    end
+end

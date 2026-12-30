@@ -1,0 +1,237 @@
+-- claude_model.nex: asking Claude, through the Messages API.
+--
+-- Nex has no SDK for it, so this is one HTTP request per answer, with the
+-- whole conversation in it. What was sent before is never edited: the
+-- prompt cache and the model's thinking blocks both depend on that.
+--
+-- The answer is streamed, and put together when the stream has ended.
+
+intern Http_Model
+intern Text
+
+-- Whether the environment holds credentials for the Claude API.
+function has_credentials(): Boolean do
+  result := program.env("ANTHROPIC_API_KEY") /= "" or program.env("ANTHROPIC_AUTH_TOKEN") /= ""
+end
+
+-- The message that the events of `stream`, a body of server-sent events,
+-- build up. Raises when it stops early or reports an error.
+function message_of(stream: String): Json_Value do
+  let message: Map[String, Any] := {}
+  let blocks: Array[Any] := []
+  let block: Map[String, Any] := {}
+  let usage: Map[String, Any] := {}
+  let ended: Boolean := false
+  across stream.split("\n") as line do
+    if line.starts_with("data:") then
+      let event: Json_Value := json_value(line.substring(5, line.length).trim())
+      case string_at(event, "type") of
+        "message_start" then do
+          across event.get("message").keys as k do
+            message.put(k, event.get("message").get(k).raw())
+          end
+          copy_fields(event.get("message").get("usage"), usage)
+        end
+        "content_block_start" then do
+          block := {}
+          copy_fields(event.get("content_block"), block)
+        end
+        "content_block_delta" then do
+          let delta: Json_Value := event.get("delta")
+          case string_at(delta, "type") of
+            "text_delta" then add_text(block, "text", string_at(delta, "text"))
+            "thinking_delta" then add_text(block, "thinking", string_at(delta, "thinking"))
+            "signature_delta" then add_text(block, "signature", string_at(delta, "signature"))
+            else do end
+          end
+        end
+        "content_block_stop" then blocks.add(block)
+        "message_delta" then do
+          copy_fields(event.get("delta"), message)
+          if event.has("usage") then
+            copy_fields(event.get("usage"), usage)
+          end
+        end
+        "message_stop" then ended := true
+        "error" then raise "Claude API error in the answer ("
+          + string_at(event.get("error"), "type") + "): " + string_at(event.get("error"), "message")
+        else do end    -- a ping, or an event newer than this program
+      end
+    end
+  end
+  if not ended then
+    raise "the answer stopped before its end"
+  end
+  message.put("content", blocks)
+  message.put("usage", usage)
+  result := json_value(json_text(message))
+end
+
+function copy_fields(source: Json_Value, target: Map[String, Any]) do
+  across source.keys as k do
+    if not source.get(k).is_null then
+      target.put(k, source.get(k).raw())
+    end
+  end
+end
+
+function add_text(block: Map[String, Any], key, more: String) do
+  let before: String := string_at(json_value(json_text(block)), key)
+  block.put(key, before + more)
+end
+
+-- The content blocks of `message` to send back in later requests: all of
+-- them as they came, except that where another model took over part way,
+-- only the text of what came before it may be sent.
+function blocks_to_echo(message: Json_Value): Array[Any] do
+  let last_switch: Integer := -1
+  let i: Integer := 0
+  across message.get("content").items as b do
+    if string_at(b, "type") = "fallback" then
+      last_switch := i
+    end
+    i := i + 1
+  end
+  i := 0
+  across message.get("content").items as b do
+    let kind: String := string_at(b, "type")
+    if i >= last_switch or kind = "text" or kind = "fallback" then
+      result.add(b.raw())
+    end
+    i := i + 1
+  end
+end
+
+class Claude_Model inherit Http_Model
+create
+  -- A model that signs its requests with an API key, or with a login token
+  -- if `is_token`.
+  make(credential: String, is_token: Boolean, model_id, effort, system: String)
+  require
+    has_credential: credential /= ""
+  do
+    this.credential := credential
+    this.is_token := is_token
+    this.model_id := model_id
+    this.effort := effort
+    this.system := system
+    base_url := "https://api.anthropic.com"
+  end
+
+  -- With the credentials in the environment: ANTHROPIC_API_KEY, or else
+  -- ANTHROPIC_AUTH_TOKEN. ANTHROPIC_BASE_URL, if set, is where requests go.
+  from_environment(model_id, effort, system: String)
+  require
+    has_credential: has_credentials()
+  do
+    if program.env("ANTHROPIC_API_KEY") /= "" then
+      this.make(program.env("ANTHROPIC_API_KEY"), false, model_id, effort, system)
+    else
+      this.make(program.env("ANTHROPIC_AUTH_TOKEN"), true, model_id, effort, system)
+    end
+    if program.env("ANTHROPIC_BASE_URL") /= "" then
+      base_url := program.env("ANTHROPIC_BASE_URL")
+    end
+  end
+
+feature
+  API_VERSION = "2026-10-21"
+  MAX_TOKENS = 64000       -- thinking counts too
+
+  credential: String
+  is_token: Boolean
+  model_id: String
+  effort: String
+  system: String
+  base_url: String
+  messages: Array[Any]
+
+  name(): String do
+    result := model_id
+  end
+
+  set_base_url(url: String) do
+    base_url := url
+  end
+
+  ask(prompt: String): String do
+    -- Kept only once it is answered, so a failed request leaves no trace.
+    let turn: Array[Any] := []
+    across messages as m do
+      turn.add(m)
+    end
+    let question: Map[String, Any] := {"role": "user", "content": prompt}
+    turn.add(question)
+    let message: Json_Value := send(request_body(turn))
+    let used: Json_Value := message.get("usage")
+    count_tokens(integer_at(used, "input_tokens") + integer_at(used, "cache_read_input_tokens")
+      + integer_at(used, "cache_creation_input_tokens"), integer_at(used, "output_tokens"))
+    let reason: String := string_at(message, "stop_reason")
+    if reason = "refusal" then
+      raise model_id + " declined to answer"
+    elseif reason = "max_tokens" or reason = "model_context_window_exceeded" then
+      raise "the answer was too long, and was cut off"
+    elseif reason /= "end_turn" then
+      raise "the answer ended early (" + reason + ")"
+    end
+    let reply: Map[String, Any] := {"role": "assistant", "content": blocks_to_echo(message)}
+    turn.add(reply)
+    messages := turn
+    result := ""
+    across message.get("content").items as b do
+      if string_at(b, "type") = "text" then
+        result := result + string_at(b, "text")
+      end
+    end
+  end
+
+  api_name(): String do
+    result := "Claude"
+  end
+
+  url(): String do
+    result := base_url + "/v1/messages"
+  end
+
+  read_stream(stream: String): Json_Value do
+    result := message_of(stream)
+  end
+
+  request_body(turn: Array[Any]): String do
+    let output_config: Map[String, Any] := {"effort": effort}
+    let cache: Map[String, Any] := {"type": "ephemeral"}
+    let body: Map[String, Any] := {
+      "model": model_id,
+      "max_tokens": Claude_Model.MAX_TOKENS,
+      "stream": true,
+      "system": system,
+      "messages": turn,
+      "output_config": output_config,
+      "cache_control": cache
+    }
+    if uses_fallbacks() then
+      -- If a safety check declines the request, the API tries it again on
+      -- the model it recommends.
+      body.put("fallbacks", "default")
+    end
+    result := json_text(body)
+  end
+
+  headers(): Map[String, String] do
+    result := {"content-type": "application/json",
+      "anthropic-version": Claude_Model.API_VERSION}
+    if is_token then
+      result.put("authorization", "Bearer " + credential)
+    else
+      result.put("x-api-key", credential)
+    end
+    if uses_fallbacks() then
+      result.put("anthropic-beta", "server-side-fallback-2026-07-01")
+    end
+  end
+
+  uses_fallbacks(): Boolean do
+    result := ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-fable-5-2",
+      "claude-fable-5-1", "claude-sonnet-5-6", "claude-sonnet-5-5"].contains(model_id)
+  end
+end

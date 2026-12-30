@@ -1,0 +1,147 @@
+-- openai_model.nex: asking an OpenAI model, through the Responses API.
+--
+-- Nothing is kept at OpenAI for the next request ("store" is false), so
+-- each one has the whole conversation, with all the model put out before:
+-- its reasoning too, which it alone can read.
+
+intern Http_Model
+intern Text
+
+function has_openai_key(): Boolean do
+  result := program.env("OPENAI_API_KEY") /= ""
+end
+
+-- The response in the last event of `stream`. Raises when it stops early
+-- or reports an error.
+function response_of(stream: String): Json_Value do
+  let found: ?Json_Value := nil
+  across stream.split("\n") as line do
+    if line.starts_with("data: {") then
+      let event: Json_Value := json_value(line.substring(5, line.length).trim())
+      let kind: String := string_at(event, "type")
+      if kind = "response.completed" or kind = "response.incomplete" or kind = "response.failed" then
+        found := event.get("response")
+      elseif kind = "error" then
+        raise "OpenAI API error in the answer: " + shortened(event.to_string, 300)
+      end
+    end
+  end
+  if ?found as response then
+    if string_at(response, "status") = "failed" then
+      raise "OpenAI API error in the answer: " + string_at(response.get("error"), "message")
+    end
+    result := response
+  else
+    raise "the answer stopped before its end"
+  end
+end
+
+class OpenAI_Model inherit Http_Model
+create
+  make(key, model_id, effort, system: String)
+  require
+    has_key: key /= ""
+  do
+    this.key := key
+    this.model_id := model_id
+    this.effort := effort
+    this.system := system
+    base_url := "https://api.openai.com/v1"
+  end
+
+  -- With OPENAI_API_KEY. OPENAI_BASE_URL, if set, is where requests go.
+  from_environment(model_id, effort, system: String)
+  require
+    has_key: has_openai_key()
+  do
+    this.make(program.env("OPENAI_API_KEY"), model_id, effort, system)
+    if program.env("OPENAI_BASE_URL") /= "" then
+      base_url := program.env("OPENAI_BASE_URL")
+    end
+  end
+
+feature
+  MAX_TOKENS = 64000       -- reasoning counts too
+
+  key: String
+  model_id: String
+  effort: String
+  system: String
+  base_url: String
+  items: Array[Any]        -- the conversation so far
+
+  name(): String do
+    result := model_id
+  end
+
+  api_name(): String do
+    result := "OpenAI"
+  end
+
+  url(): String do
+    result := base_url + "/responses"
+  end
+
+  set_base_url(url: String) do
+    base_url := url
+  end
+
+  headers(): Map[String, String] do
+    result := {"content-type": "application/json", "authorization": "Bearer " + key}
+  end
+
+  read_stream(stream: String): Json_Value do
+    result := response_of(stream)
+  end
+
+  ask(prompt: String): String do
+    -- Kept only once it is answered, so a failed request leaves no trace.
+    let turn: Array[Any] := []
+    across items as i do
+      turn.add(i)
+    end
+    let question: Map[String, Any] := {"role": "user", "content": prompt}
+    turn.add(question)
+    let response: Json_Value := send(request_body(turn))
+    if response.has("usage") and response.get("usage").is_object then
+      count_tokens(integer_at(response.get("usage"), "input_tokens"),
+        integer_at(response.get("usage"), "output_tokens"))
+    end
+    if string_at(response, "status") /= "completed" then
+      let why: String := ""
+      if response.has("incomplete_details") and response.get("incomplete_details").is_object then
+        why := string_at(response.get("incomplete_details"), "reason")
+      end
+      raise when why = "max_output_tokens" then "the answer was too long, and was cut off"
+        else "the answer ended early (" + why + ")" end
+    end
+    result := ""
+    across response.get("output").items as item do
+      turn.add(item.raw())
+      if string_at(item, "type") = "message" then
+        across item.get("content").items as part do
+          if string_at(part, "type") = "refusal" then
+            raise model_id + " declined to answer: " + string_at(part, "refusal")
+          end
+          result := result + string_at(part, "text")
+        end
+        result := result + "\n"
+      end
+    end
+    items := turn
+  end
+
+  request_body(turn: Array[Any]): String do
+    let reasoning: Map[String, Any] := {"effort": effort}
+    let body: Map[String, Any] := {
+      "model": model_id,
+      "instructions": system,
+      "input": turn,
+      "stream": true,
+      "store": false,
+      "max_output_tokens": OpenAI_Model.MAX_TOKENS,
+      "reasoning": reasoning
+    }
+    result := json_text(body)
+  end
+end
