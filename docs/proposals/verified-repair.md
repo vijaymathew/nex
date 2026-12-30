@@ -1,6 +1,6 @@
 # Proposal: Verified repair, a loop that writes code against a contract
 
-Status: **draft**. Nothing here is implemented. [Decisions](#decisions) 1
+Status: **in progress**. Step 1 is done: see [Plan](#plan). [Decisions](#decisions) 1
 and 5 are made; 2, 3 and 4 are open.
 
 ## Summary
@@ -126,7 +126,7 @@ out:
   "nex": "0.8.7",
   "file": "examples/stack.nex",
   "status": "unknown",
-  "prover": {"name": "z3", "state": "used"},
+  "prover": {"name": "z3", "state": "used", "version": "5.5.0"},
   "summary": {
     "calls": {"proved": 0, "failed": 0, "unknown": 0},
     "obligations": {"proved": 21, "failed": 0, "unknown": 4},
@@ -141,7 +141,6 @@ out:
       "name": "peek",
       "line": 43,
       "status": "unknown",
-      "ends": "reachable",
       "obligations": [
         {
           "id": "Stack.peek/index:items.get(top_index)",
@@ -175,8 +174,8 @@ out:
 | `format`, `version` | always `"nex-verify"`, and the version of this format |
 | `nex` | the version of Nex |
 | `file` | the path as it was given |
-| `status` | `"proved"`, `"failed"`, `"unknown"` or `"error"`: the worst result in the file. A gap makes it at best `"unknown"` |
-| `prover` | `state` is `"used"`, `"off"` (`--no-z3`), `"missing"` or `"failed"`; `version` too when it is not the one Nex is tested with |
+| `status` | `"proved"`, `"failed"`, `"unknown"` or `"error"`: the worst result in the file. A gap makes it at best `"unknown"`, and so does having no Z3 for a file with routines |
+| `prover` | `state` is `"used"`, `"off"` (`--no-z3`), `"missing"` or `"failed"`; `version` is Z3's, when it was found |
 | `summary` | the counts the text report gives |
 | `calls` | each call with a precondition |
 | `routines` | each routine that is checked |
@@ -207,11 +206,12 @@ inherited.
 | `why` | Meaning |
 |---|---|
 | `counterexample` | Z3 found values that break it: `model` |
-| `undecided` | Z3 reached its limit |
+| `undecided` | neither what is known here nor Z3 decides it |
 | `crashed` | Z3 crashed on it, twice |
 | `not-followed` | it uses something `nex verify` does not follow: `part` |
 | `not-shown` | nothing known here says it holds: `condition` |
 | `changed` | it was checked, but `line` may have changed it since |
+| `not-kept` | a condition that would prove it cannot be relied on, such as one that calls a function that is not pure |
 | `never-holds` | it is false for every value the arguments may have |
 
 The text report has more reasons for a call than these. Each maps to one
@@ -246,13 +246,16 @@ routine is correct". The text report prints these as notes, or not at all:
 | `never-ends` | no input reaches the end of the body | not reported |
 | `never-called` | the precondition can never hold | not reported |
 | `no-variant` | nothing shows a loop ends | a note |
-| `no-invariant` | nothing is known after a loop | a note |
 | `not-followed` | a statement is not checked, such as a block with a `rescue` | a note |
+| `not-checked` | nothing in the routine is checked, for its `rescue` or the type of a parameter | not reported |
 | `unchecked-clause` | a clause was not checked before a call | a note |
 | `unproved-lemma` | a lemma it assumes is not proved | a note |
 | `unproved-ghost` | its ghost code is not proved | a note |
 
-`never-ends` and `never-called` are new. Each is a question for Z3: is
+A loop with no invariant is a note in the text report, but no gap: less is
+known after it, and what is proved is still proved.
+
+`never-ends` and `never-called` are new, for step 2. Each is a question for Z3: is
 there a state that meets the precondition, and one that also reaches the
 end of the body? They are gaps only when Z3 answers that there is none.
 `ends` on the routine gives the answer, `"reachable"`, `"never"` or
@@ -264,7 +267,8 @@ find a body that raises for only some inputs. That is for the
 contract-change rules (*A new way to fail*, below) and `nex check`.
 
 `assumes` lists what the proof takes as given but is no defect: the
-invariants of an object passed in, and each function used as a definition.
+invariants of an object passed in, each function used as a definition, and
+each lemma.
 
 ### Obligation ids
 
@@ -281,7 +285,7 @@ ROUTINE "/" KIND ":" NAME ["#" N]
 - `NAME` is the clause's label when it has one, else its source as `nex
   format` writes it.
 - `#N` is added from the second obligation on that would have the same id,
-  in the order of the file. Two `x + 1` in one routine are
+  in the order they are listed. Two `x + 1` in one routine are
   `use/overflow:x + 1` and `use/overflow:x + 1#2`.
 
 An obligation inside a loop or called through another routine adds what it
@@ -551,6 +555,19 @@ Each step is useful without the ones after it.
    `print-routines`. Under `--strict` these gaps now give exit status 1:
    measure examples/ and lib/ before and after, and say so in the
    CHANGELOG.
+
+   *Done:* nex.verify/verify-data verifies and prints nothing; the text
+   report and nex.verify-json are both made from it. routine-gaps lists a
+   proof's gaps, for the notes, the JSON and `--strict` alike. One gap was
+   not a note before: `not-checked`, a routine nex.prove does not follow at
+   all, which the text report now names too. The JSON `status` is `proved`
+   just when `--strict` exits with 0, but under `--no-z3`, where `--strict`
+   speaks only for the calls. With Z3 missing, or not able to run,
+   `--strict` fails for a file with routines. Tests in test/nex/verify_json_test.clj. Over
+   examples/ and lib/ (324 files), the JSON has the counts, results and
+   lines of the text report, and no id twice in a file (8,481 ids). Of 61
+   files that passed `--strict`, 50 still do. Of the 11 others, 9 have a
+   routine that is not checked, and 2 a loop with no variant.
 2. **`never-ends` and `never-called`**, in both reports, and
    under `--strict`. Decision 2.
 3. **`nex contracts`, comparing trees**: the levels, what a contract rests
