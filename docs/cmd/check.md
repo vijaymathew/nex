@@ -8,11 +8,12 @@ Tests the classes and free functions of `FILE` against the contracts they
 already have, with no tests to write. For each class it creates objects and
 calls their public routines in random sequences, with generated arguments.
 Each way it finds to break a contract is reported, shrunk to the shortest
-sequence of Nex statements it can find that shows it:
+sequence of Nex statements it can find that shows it. For a copy of
+`examples/stack.nex` whose `make` has lost its `require`:
 
 ```text
-$ nex check examples/stack.nex
-Checking examples/stack.nex (seed 1, compiled)
+$ nex check stack.nex
+Checking stack.nex (seed 1, compiled)
 
 class Stack[Integer]: 100 sequences, 1024 calls (292 rejected by preconditions)
   FAIL  Class invariant `positive_capacity` does not hold after Stack.make
@@ -23,11 +24,11 @@ class Stack[Integer]: 100 sequences, 1024 calls (292 rejected by preconditions)
         let o1 := create Stack[Integer].make(-1)    -- Class invariant violation: valid_top
   note  no postcondition, so only crashes and broken invariants can be found in: clear, is_empty, is_full, peek, size
 
-2 failures found. The examples are saved in examples/.nex-check/stack.edn and tried first next time.
-To repeat this run: nex check examples/stack.nex --seed 1
+2 failures found. The examples are saved in .nex-check/stack.edn and tried first next time.
+To repeat this run: nex check stack.nex --seed 1
 ```
 
-Here `make` needs `require capacity > 0`.
+Here `make` needs `require positive: capacity > 0`.
 
 ## What counts as a failure
 

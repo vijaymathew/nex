@@ -33,7 +33,8 @@ that today.
 
 ### What a repair looks like
 
-`examples/stack.nex` has 4 obligations of 25 that are not proved:
+`examples/stack.nex`, before it was repaired as described here, had 4
+obligations of 25 that were not proved:
 
 ```text
   make (constructor of Stack), line 17
@@ -116,7 +117,7 @@ makes the exit status 1, as an unknown obligation does.
 
 ### An example
 
-For `examples/stack.nex`, with most of the routines and obligations left
+For `examples/stack.nex` before its repair, with most of the routines and obligations left
 out:
 
 ```json
