@@ -426,11 +426,12 @@ and not every system allows a `#!` line to name one directly.
 `nex check` tests a file's classes using the contracts they already have,
 with no tests to write. It creates objects and calls their public routines
 in random sequences, with generated arguments, and reports every way it
-finds to break a contract, each shrunk to the shortest example it can find:
+finds to break a contract, each shrunk to the shortest example it can find.
+For a copy of `examples/stack.nex` whose `make` has lost its `require`:
 
 ```
-$ nex check examples/stack.nex
-Checking examples/stack.nex (seed 1, compiled)
+$ nex check stack.nex
+Checking stack.nex (seed 1, compiled)
 
 class Stack[Integer]: 100 sequences, 1024 calls (292 rejected by preconditions)
   FAIL  Class invariant `positive_capacity` does not hold after Stack.make
@@ -439,7 +440,7 @@ class Stack[Integer]: 100 sequences, 1024 calls (292 rejected by preconditions)
   ...
 ```
 
-Here `make` needs `require capacity > 0`. The contracts decide every
+Here `make` needs `require positive: capacity > 0`. The contracts decide every
 outcome:
 
 - A call whose precondition does not hold is the checker's mistake, and is

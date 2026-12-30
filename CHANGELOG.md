@@ -29,6 +29,11 @@
   a parameter of a type it does not follow. They were left out of the
   report. Each is a gap, and fails `--strict`.
 
+- **`examples/stack.nex` is proved in full.** `clear` left the elements in
+  `items`, so that `peek` gave an old one after a `clear` and a `push`.
+  It empties them now, `make` requires a capacity above 0, and a new
+  invariant says that `items` holds `top_index + 1` elements.
+
 - **The REPL names the mistake in a definition it cannot compile.** With
   type checking off (the default), a function or class whose body read
   an undefined name failed with "Unable to infer expression type during

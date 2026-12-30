@@ -79,6 +79,15 @@
     (and (str/includes? (.getPath f) (str sep "spreadsheet" sep))
          (= (.getName f) "spreadsheet.nex"))))
 
+(defn- excluded-tiny-prover-main?
+  "tiny_prover/'s command-line program, tiny_prove.nex, which its checks.nex
+   covers: with no file to prove it prints its usage and calls `exit(2)`,
+   which would end this test's JVM."
+  [^java.io.File f]
+  (let [sep java.io.File/separator]
+    (and (str/includes? (.getPath f) (str sep "tiny_prover" sep))
+         (= (.getName f) "tiny_prove.nex"))))
+
 (defn- tutorial-build-path?
   "Anything under a tutorial's build/ folder (neural_network/, digital_map/):
    the git-ignored output of tutorial/build.py, one copy of the project per
@@ -94,14 +103,17 @@
    subprocess started there; see run-failure-with-nex-user-dir. Its library
    files, which only define things, run in-process like any other example.
    coding_agent/checks.nex is the same: it copies sample_project/ from the
-   folder it is started in."
+   folder it is started in. So is tiny_prover/checks.nex, which reads the
+   files of samples/."
   [^java.io.File f]
   (let [sep java.io.File/separator
         in-dir? #(str/includes? (.getPath f) (str sep % sep))]
     (or (and (in-dir? "digital_map")
              (str/includes? (slurp f) "kestrel_island.map"))
         (and (in-dir? "coding_agent")
-             (str/includes? (slurp f) "sample_project")))))
+             (str/includes? (slurp f) "sample_project"))
+        (and (in-dir? "tiny_prover")
+             (= (.getName f) "checks.nex")))))
 
 ;; Files examples write into the folder they run in: navigate.nex, run with
 ;; no display, draws its window into navigate.png instead.
@@ -128,6 +140,7 @@
        (remove excluded-neural-network-path?)
        (remove excluded-coding-agent-path?)
        (remove excluded-spreadsheet-main?)
+       (remove excluded-tiny-prover-main?)
        (remove tutorial-build-path?)
        (sort-by #(.getPath ^java.io.File %))))
 

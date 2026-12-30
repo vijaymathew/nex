@@ -14,7 +14,10 @@
 
 class Stack [G]
   create
-    make(capacity: Integer) do
+    make(capacity: Integer)
+      require
+        positive: capacity > 0
+      do
       items := []
       max_size := capacity
       top_index := -1
@@ -70,10 +73,12 @@ class Stack [G]
 
     clear()
     do
+      items := []
       top_index := -1
     end
 
   invariant
     valid_top: top_index >= -1 and top_index < max_size
     positive_capacity: max_size > 0
+    counted: items.length = top_index + 1
 end
