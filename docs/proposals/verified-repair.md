@@ -1,6 +1,6 @@
 # Proposal: Verified repair, a loop that writes code against a contract
 
-Status: **in progress**. Steps 1 to 3 and 5 are done: see [Plan](#plan). All five
+Status: **in progress**. Steps 1 to 3, 5 and 6 are done: see [Plan](#plan). All five
 [decisions](#decisions) are made.
 
 ## Summary
@@ -623,6 +623,15 @@ Each step is useful without the ones after it.
    how often a locked change is tried, and how often a person finds that
    the finished code is wrong. *Go on to step 8 only if this shows the loop
    works.*
+
+   *Done:* 40 tasks in tools/nex-repair/bench, whose
+   [README](../../tools/nex-repair/bench/README.md) has the results. In 120
+   runs with gpt-5.6-terra, 113 were right, 2 were not finished, and 5 were
+   proved and yet wrong. No contract was weakened. So the loop works on
+   small routines. All 8 wrong answers, of two models, changed the caller's
+   array, which their contracts did not speak of: this is what step 7 is
+   for, and `nex contracts` could also name a routine that now changes an
+   argument. Not yet measured with Claude, or on larger files.
 7. **Bodies that also meet the contract**.
 8. **Results and contract changes in `nex lsp` and VS Code.** This needs
    verifying one routine at a time. Most files take about a second today,

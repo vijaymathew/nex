@@ -1,0 +1,72 @@
+=== kind
+write
+=== start
+-- How many of the first n elements of xs are even.
+function evens_before(xs: Array[Integer], n: Integer): Integer
+require
+  in_range: 0 <= n and n <= xs.length
+variant
+  n
+do
+  if n = 0 then
+    result := 0
+  elseif xs.get(n - 1) % 2 = 0 then
+    result := evens_before(xs, n - 1) + 1
+  else
+    result := evens_before(xs, n - 1)
+  end
+ensure
+  bounded: 0 <= result and result <= n
+end
+
+-- How many elements are even, found with a loop.
+function count_even(xs: Array[Integer]): Integer
+do
+  raise "not written yet"
+ensure
+  counted: result = evens_before(xs, xs.length)
+end
+=== answer
+-- How many of the first n elements of xs are even.
+function evens_before(xs: Array[Integer], n: Integer): Integer
+require
+  in_range: 0 <= n and n <= xs.length
+variant
+  n
+do
+  if n = 0 then
+    result := 0
+  elseif xs.get(n - 1) % 2 = 0 then
+    result := evens_before(xs, n - 1) + 1
+  else
+    result := evens_before(xs, n - 1)
+  end
+ensure
+  bounded: 0 <= result and result <= n
+end
+
+-- How many elements are even, found with a loop.
+function count_even(xs: Array[Integer]): Integer
+do
+  result := 0
+  from
+    let i := 0
+  invariant
+    so_far: 0 <= i and i <= xs.length and result = evens_before(xs, i)
+  variant
+    xs.length - i
+  until
+    i = xs.length
+  do
+    i := i + 1
+    if xs.get(i - 1) % 2 = 0 then
+      result := result + 1
+    end
+  end
+ensure
+  counted: result = evens_before(xs, xs.length)
+end
+=== test
+expect("some", count_even([1, 2, 3, 4, -6]) = 3)
+expect("none", count_even([1]) = 0)
+expect("empty", count_even([]) = 0)

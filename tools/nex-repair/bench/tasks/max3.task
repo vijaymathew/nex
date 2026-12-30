@@ -1,0 +1,30 @@
+=== kind
+write
+=== start
+-- The largest of three numbers.
+function max3(a, b, c: Integer): Integer
+do
+  raise "not written yet"
+ensure
+  upper: result >= a and result >= b and result >= c
+  one_of_them: result = a or result = b or result = c
+end
+=== answer
+-- The largest of three numbers.
+function max3(a, b, c: Integer): Integer
+do
+  result := a
+  if b > result then
+    result := b
+  end
+  if c > result then
+    result := c
+  end
+ensure
+  upper: result >= a and result >= b and result >= c
+  one_of_them: result = a or result = b or result = c
+end
+=== test
+expect("first", max3(3, 2, 1) = 3)
+expect("last", max3(-3, -2, -1) = -1)
+expect("middle", max3(1, 5, 5) = 5)

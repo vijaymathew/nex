@@ -1,0 +1,53 @@
+=== kind
+bug
+=== start
+-- The first element below zero, by its index, or -1.
+function first_negative(xs: Array[Integer]): Integer
+do
+  result := -1
+  from
+    let i := 0
+  until
+    i > xs.length or result >= 0
+  do
+    if xs.get(i) <= 0 then
+      result := i
+    end
+    i := i + 1
+  end
+ensure
+  in_range: -1 <= result and result < xs.length
+  negative: result >= 0 implies xs.get(result) < 0
+  first: across 0 |..| result - 1 as j all xs.get(j) >= 0 end
+  none: result = -1 implies across xs as x all x >= 0 end
+end
+=== answer
+-- The first element below zero, by its index, or -1.
+function first_negative(xs: Array[Integer]): Integer
+do
+  result := -1
+  from
+    let i := 0
+  invariant
+    index: 0 <= i and i <= xs.length
+    found: result = -1 or (0 <= result and result < xs.length and xs.get(result) < 0 and across 0 |..| result - 1 as j all xs.get(j) >= 0 end)
+    none: result = -1 implies across 0 |..| i - 1 as j all xs.get(j) >= 0 end
+  variant
+    xs.length - i
+  until
+    i >= xs.length or result >= 0
+  do
+    if xs.get(i) < 0 then
+      result := i
+    end
+    i := i + 1
+  end
+ensure
+  in_range: -1 <= result and result < xs.length
+  negative: result >= 0 implies xs.get(result) < 0
+  first: across 0 |..| result - 1 as j all xs.get(j) >= 0 end
+  none: result = -1 implies across xs as x all x >= 0 end
+end
+=== test
+expect("first", first_negative([1, -2, -3]) = 1)
+expect("none", first_negative([1, 0]) = -1)

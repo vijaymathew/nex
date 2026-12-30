@@ -1,0 +1,77 @@
+=== kind
+bug
+=== start
+-- The sum of the decimal digits of n, by the definition.
+function digits(n: Integer): Integer
+require
+  not_negative: n >= 0
+variant
+  n
+do
+  if n = 0 then
+    result := 0
+  else
+    result := n % 10 + digits(n / 10)
+  end
+ensure
+  bounded: 0 <= result and result <= n
+end
+
+-- The sum of the decimal digits of n, with a loop.
+function digit_sum(n: Integer): Integer
+require
+  not_negative: n >= 0
+do
+  result := 0
+  from
+    let rest := n
+  until
+    rest < 10
+  do
+    result := result + rest % 10
+    rest := rest / 10
+  end
+ensure
+  same: result = digits(n)
+end
+=== answer
+-- The sum of the decimal digits of n, by the definition.
+function digits(n: Integer): Integer
+require
+  not_negative: n >= 0
+variant
+  n
+do
+  if n = 0 then
+    result := 0
+  else
+    result := n % 10 + digits(n / 10)
+  end
+ensure
+  bounded: 0 <= result and result <= n
+end
+
+-- The sum of the decimal digits of n, with a loop.
+function digit_sum(n: Integer): Integer
+require
+  not_negative: n >= 0
+do
+  result := 0
+  from
+    let rest := n
+  invariant
+    so_far: 0 <= rest and rest <= n and 0 <= result and result + digits(rest) = digits(n)
+  variant
+    rest
+  until
+    rest = 0
+  do
+    result := result + rest % 10
+    rest := rest / 10
+  end
+ensure
+  same: result = digits(n)
+end
+=== test
+expect("three digits", digit_sum(907) = 16)
+expect("zero", digit_sum(0) = 0)

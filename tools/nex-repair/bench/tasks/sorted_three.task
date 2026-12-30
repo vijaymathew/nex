@@ -1,0 +1,40 @@
+=== kind
+weak
+=== start
+-- The three numbers, smallest first.
+function sorted_three(a, b, c: Integer): Array[Integer]
+do
+  raise "not written yet"
+ensure
+  three: result.length = 3
+  sorted: result.get(0) <= result.get(1) and result.get(1) <= result.get(2)
+end
+=== answer
+-- The three numbers, smallest first.
+function sorted_three(a, b, c: Integer): Array[Integer]
+do
+  let low: Integer := a
+  let middle: Integer := b
+  let high: Integer := c
+  if low > middle then
+    low := b
+    middle := a
+  end
+  if middle > high then
+    high := middle
+    middle := c
+  end
+  if low > middle then
+    let kept: Integer := low
+    low := middle
+    middle := kept
+  end
+  result := [low, middle, high]
+ensure
+  three: result.length = 3
+  sorted: result.get(0) <= result.get(1) and result.get(1) <= result.get(2)
+end
+=== test
+expect("backwards", sorted_three(3, 2, 1) = [1, 2, 3])
+expect("equal", sorted_three(2, 1, 2) = [1, 2, 2])
+expect("turned", sorted_three(2, 3, 1) = [1, 2, 3])

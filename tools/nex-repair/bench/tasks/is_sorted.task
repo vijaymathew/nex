@@ -1,0 +1,39 @@
+=== kind
+write
+=== start
+-- Whether each element is at least the one before it.
+function is_sorted(xs: Array[Integer]): Boolean
+do
+  raise "not written yet"
+ensure
+  meaning: result = across 1 |..| xs.length - 1 as i all xs.get(i - 1) <= xs.get(i) end
+end
+=== answer
+-- Whether each element is at least the one before it.
+function is_sorted(xs: Array[Integer]): Boolean
+do
+  result := true
+  from
+    let i := 1
+  invariant
+    index: 1 <= i and (i <= xs.length or xs.length = 0)
+    so_far: result implies across 1 |..| i - 1 as j all xs.get(j - 1) <= xs.get(j) end
+    broken: not result implies across 1 |..| xs.length - 1 as j some xs.get(j - 1) > xs.get(j) end
+  variant
+    xs.length - i + 1
+  until
+    i >= xs.length
+  do
+    if xs.get(i - 1) > xs.get(i) then
+      result := false
+    end
+    i := i + 1
+  end
+ensure
+  meaning: result = across 1 |..| xs.length - 1 as i all xs.get(i - 1) <= xs.get(i) end
+end
+=== test
+expect("empty", is_sorted([]))
+expect("equal", is_sorted([1, 1, 2]))
+expect("last pair", not is_sorted([1, 2, 1]))
+expect("first pair", not is_sorted([2, 1, 3]))

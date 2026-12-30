@@ -1,0 +1,80 @@
+=== kind
+bug
+=== start
+-- Two purses that money moves between.
+class Purses
+create
+  make(left, right: Integer)
+    require
+      left_ok: 0 <= left and left <= 1000000
+      right_ok: 0 <= right and right <= 1000000
+    do
+      this.left := left
+      this.right := right
+    end
+feature
+  left: Integer
+  right: Integer
+
+  -- Move `amount` from left to right, or all of left if it has less.
+  move_right(amount: Integer)
+    require
+      positive: amount > 0
+    do
+      let moved: Integer := amount
+      if moved > left then
+        left := 0
+      end
+      left := left - moved
+      right := right + moved
+    ensure
+      nothing_lost: left + right = old left + old right
+      moved: old left >= amount implies left = old left - amount
+      emptied: old left < amount implies left = 0
+    end
+invariant
+  not_negative: left >= 0 and right >= 0
+  modest: left + right <= 2000000
+end
+=== answer
+-- Two purses that money moves between.
+class Purses
+create
+  make(left, right: Integer)
+    require
+      left_ok: 0 <= left and left <= 1000000
+      right_ok: 0 <= right and right <= 1000000
+    do
+      this.left := left
+      this.right := right
+    end
+feature
+  left: Integer
+  right: Integer
+
+  -- Move `amount` from left to right, or all of left if it has less.
+  move_right(amount: Integer)
+    require
+      positive: amount > 0
+    do
+      let moved: Integer := amount
+      if moved > left then
+        moved := left
+      end
+      left := left - moved
+      right := right + moved
+    ensure
+      nothing_lost: left + right = old left + old right
+      moved: old left >= amount implies left = old left - amount
+      emptied: old left < amount implies left = 0
+    end
+invariant
+  not_negative: left >= 0 and right >= 0
+  modest: left + right <= 2000000
+end
+=== test
+let p: Purses := create Purses.make(10, 5)
+p.move_right(4)
+expect("some", p.left = 6 and p.right = 9)
+p.move_right(40)
+expect("all", p.left = 0 and p.right = 15)

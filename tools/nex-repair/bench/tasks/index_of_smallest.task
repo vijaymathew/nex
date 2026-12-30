@@ -1,0 +1,45 @@
+=== kind
+write
+=== start
+-- Where the smallest element is; the first such place.
+function index_of_smallest(xs: Array[Integer]): Integer
+require
+  not_empty: xs.length > 0
+do
+  raise "not written yet"
+ensure
+  in_range: 0 <= result and result < xs.length
+  smallest: across 0 |..| xs.length - 1 as j all xs.get(result) <= xs.get(j) end
+  first: across 0 |..| result - 1 as j all xs.get(result) < xs.get(j) end
+end
+=== answer
+-- Where the smallest element is; the first such place.
+function index_of_smallest(xs: Array[Integer]): Integer
+require
+  not_empty: xs.length > 0
+do
+  result := 0
+  from
+    let i := 1
+  invariant
+    index: 1 <= i and i <= xs.length and 0 <= result and result < i
+    smallest: across 0 |..| i - 1 as j all xs.get(result) <= xs.get(j) end
+    first: across 0 |..| result - 1 as j all xs.get(result) < xs.get(j) end
+  variant
+    xs.length - i
+  until
+    i = xs.length
+  do
+    if xs.get(i) < xs.get(result) then
+      result := i
+    end
+    i := i + 1
+  end
+ensure
+  in_range: 0 <= result and result < xs.length
+  smallest: across 0 |..| xs.length - 1 as j all xs.get(result) <= xs.get(j) end
+  first: across 0 |..| result - 1 as j all xs.get(result) < xs.get(j) end
+end
+=== test
+expect("first of two", index_of_smallest([3, 1, 2, 1]) = 1)
+expect("one", index_of_smallest([7]) = 0)

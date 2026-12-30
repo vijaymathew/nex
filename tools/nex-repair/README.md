@@ -102,6 +102,8 @@ It exits with 0 when done, 1 when not, and 2 when it could not start.
   `result := a` is a proved `max`. Read the contract, not only the report.
   In one run, with a `require capacity > 0` refused, the model made
   `make(0)` build a stack of size 1: proved, as `make` promised nothing.
+  In others it changed the caller's array to make its result; the prompt
+  now warns against that, but no proof notices it.
 - `nex check --strict` counts any exception as a failure. A routine that
   raises one on purpose, for an argument its `require` allows, is never
   done.
@@ -123,5 +125,7 @@ It exits with 0 when done, 1 when not, and 2 when it could not start.
 | `openai_model.nex` | OpenAI's Responses API |
 | `text.nex` | JSON, files and text |
 | `checks.nex` | Checks of all of this, with no model and no network |
+| `models.nex` | Which class asks which model |
+| `bench.nex`, `bench/` | [How well it does](bench/README.md), on 40 small tasks |
 
 `nex checks.nex` runs all the checks, and `nex checks.nex stack` one group.

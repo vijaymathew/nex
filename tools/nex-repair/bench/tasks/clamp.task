@@ -1,0 +1,37 @@
+=== kind
+write
+=== start
+-- The number nearest to x that is within low..high.
+function clamp(x, low, high: Integer): Integer
+require
+  a_range: low <= high
+do
+  raise "not written yet"
+ensure
+  inside: low <= result and result <= high
+  kept: low <= x and x <= high implies result = x
+  raised: x < low implies result = low
+  lowered: x > high implies result = high
+end
+=== answer
+-- The number nearest to x that is within low..high.
+function clamp(x, low, high: Integer): Integer
+require
+  a_range: low <= high
+do
+  result := x
+  if x < low then
+    result := low
+  elseif x > high then
+    result := high
+  end
+ensure
+  inside: low <= result and result <= high
+  kept: low <= x and x <= high implies result = x
+  raised: x < low implies result = low
+  lowered: x > high implies result = high
+end
+=== test
+expect("inside", clamp(5, 0, 9) = 5)
+expect("below", clamp(-5, 0, 9) = 0)
+expect("above", clamp(50, 0, 9) = 9)

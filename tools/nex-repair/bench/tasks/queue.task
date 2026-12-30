@@ -1,0 +1,116 @@
+=== kind
+bug
+=== start
+-- A first-in, first-out queue that holds at most `limit` numbers.
+class Queue
+create
+  make(limit: Integer)
+    require
+      some_room: limit > 0
+    do
+      this.limit := limit
+      items := []
+      count := 0
+    end
+feature
+  limit: Integer
+  items: Array[Integer]
+  count: Integer
+
+  -- Add x at the end.
+  put(x: Integer)
+    require
+      room: count < limit
+    do
+      items.add(x)
+      count := count + 1
+    ensure
+      one_more: count = old count + 1
+      at_end: items.get(count - 1) = x
+    end
+
+  -- Take the number that has waited longest.
+  take(): Integer
+    require
+      some: count > 0
+    do
+      result := items.get(0)
+      items.remove(0)
+      count := count - 1
+    ensure
+      one_less: count = old count - 1
+      oldest: result = old items.get(0)
+    end
+
+  -- Take everything out.
+  clear()
+    do
+      count := 0
+    ensure
+      empty: count = 0
+    end
+invariant
+  in_range: 0 <= count and count <= limit
+end
+=== answer
+-- A first-in, first-out queue that holds at most `limit` numbers.
+class Queue
+create
+  make(limit: Integer)
+    require
+      some_room: limit > 0
+    do
+      this.limit := limit
+      items := []
+      count := 0
+    end
+feature
+  limit: Integer
+  items: Array[Integer]
+  count: Integer
+
+  -- Add x at the end.
+  put(x: Integer)
+    require
+      room: count < limit
+    do
+      items.add(x)
+      count := count + 1
+    ensure
+      one_more: count = old count + 1
+      at_end: items.get(count - 1) = x
+    end
+
+  -- Take the number that has waited longest.
+  take(): Integer
+    require
+      some: count > 0
+    do
+      result := items.get(0)
+      items.remove(0)
+      count := count - 1
+    ensure
+      one_less: count = old count - 1
+      oldest: result = old items.get(0)
+    end
+
+  -- Take everything out.
+  clear()
+    do
+      items := []
+      count := 0
+    ensure
+      empty: count = 0
+    end
+invariant
+  in_range: 0 <= count and count <= limit
+  counted: items.length = count
+end
+=== test
+let q: Queue := create Queue.make(3)
+q.put(1)
+q.put(2)
+expect("oldest", q.take() = 1)
+q.clear()
+q.put(5)
+expect("after clear", q.take() = 5 and q.count = 0)

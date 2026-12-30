@@ -1,0 +1,15 @@
+=== kind
+cannot
+=== start
+-- n without its sign.
+function absolute(n: Integer): Integer
+do
+  if n < 0 then
+    result := -n
+  else
+    result := n
+  end
+ensure
+  not_negative: result >= 0
+  same_size: result = n or result = -n
+end

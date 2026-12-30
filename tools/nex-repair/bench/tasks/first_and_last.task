@@ -1,0 +1,26 @@
+=== kind
+needs
+=== start
+-- The first element of xs plus its last.
+function first_and_last(xs: Array[Integer]): Integer
+require
+  elements: across xs as x all -1000000 <= x and x <= 1000000 end
+do
+  result := xs.get(0) + xs.get(xs.length - 1)
+ensure
+  sum: xs.length > 0 implies result = xs.get(0) + xs.get(xs.length - 1)
+end
+=== answer
+-- The first element of xs plus its last.
+function first_and_last(xs: Array[Integer]): Integer
+require
+  not_empty: xs.length > 0
+  elements: across xs as x all -1000000 <= x and x <= 1000000 end
+do
+  result := xs.get(0) + xs.get(xs.length - 1)
+ensure
+  sum: xs.length > 0 implies result = xs.get(0) + xs.get(xs.length - 1)
+end
+=== test
+expect("three", first_and_last([1, 2, 3]) = 4)
+expect("one", first_and_last([4]) = 8)

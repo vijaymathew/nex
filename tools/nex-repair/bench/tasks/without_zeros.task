@@ -1,0 +1,40 @@
+=== kind
+weak
+=== start
+-- The elements of xs that are not zero, in the same order.
+function without_zeros(xs: Array[Integer]): Array[Integer]
+do
+  raise "not written yet"
+ensure
+  no_zeros: across result as x all x /= 0 end
+  not_longer: result.length <= xs.length
+end
+=== answer
+-- The elements of xs that are not zero, in the same order.
+function without_zeros(xs: Array[Integer]): Array[Integer]
+do
+  result := []
+  from
+    let i := 0
+  invariant
+    index: 0 <= i and i <= xs.length and result.length <= i
+    none: across result as x all x /= 0 end
+  variant
+    xs.length - i
+  until
+    i = xs.length
+  do
+    if xs.get(i) /= 0 then
+      result.add(xs.get(i))
+    end
+    i := i + 1
+  end
+ensure
+  no_zeros: across result as x all x /= 0 end
+  not_longer: result.length <= xs.length
+end
+=== test
+let given: Array[Integer] := [1, 0, 2, 0]
+expect("some", without_zeros(given) = [1, 2])
+expect("not changed", given = [1, 0, 2, 0])
+expect("none", without_zeros([0]).length = 0)

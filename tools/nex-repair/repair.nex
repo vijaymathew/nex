@@ -16,7 +16,9 @@ function code_in(answer: String): ?String do
   let from_here: Integer := answer.index_of("```nex\n")
   if from_here >= 0 then
     let rest: String := answer.substring(from_here + 7, answer.length)
-    let parts: Array[String] := ("\n" + rest).split("\n```")
+    -- `split` leaves out what is empty at the end, so there must be
+    -- something after a ``` that ends the answer.
+    let parts: Array[String] := ("\n" + rest + "\n").split("\n```")
     if parts.length > 1 then
       let kept: Array[String] := []
       across 0 |..| parts.length - 2 as i do

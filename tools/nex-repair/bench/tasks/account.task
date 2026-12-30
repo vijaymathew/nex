@@ -1,0 +1,82 @@
+=== kind
+write
+=== start
+-- A bank account that may not be overdrawn.
+class Account
+create
+  make() do
+    balance := 0
+  end
+feature
+  LIMIT = 1000000000
+  balance: Integer
+
+  -- Put `amount` in.
+  deposit(amount: Integer)
+    require
+      positive: amount > 0
+      fits: amount <= LIMIT - balance
+    do
+      raise "not written yet"
+    ensure
+      added: balance = old balance + amount
+    end
+
+  -- Take `amount` out if there is enough, and say whether that was done.
+  withdraw(amount: Integer): Boolean
+    require
+      positive: amount > 0
+    do
+      raise "not written yet"
+    ensure
+      done: result = (amount <= old balance)
+      taken: result implies balance = old balance - amount
+      refused: not result implies balance = old balance
+    end
+invariant
+  in_range: 0 <= balance and balance <= LIMIT
+end
+=== answer
+-- A bank account that may not be overdrawn.
+class Account
+create
+  make() do
+    balance := 0
+  end
+feature
+  LIMIT = 1000000000
+  balance: Integer
+
+  -- Put `amount` in.
+  deposit(amount: Integer)
+    require
+      positive: amount > 0
+      fits: amount <= LIMIT - balance
+    do
+      balance := balance + amount
+    ensure
+      added: balance = old balance + amount
+    end
+
+  -- Take `amount` out if there is enough, and say whether that was done.
+  withdraw(amount: Integer): Boolean
+    require
+      positive: amount > 0
+    do
+      result := amount <= balance
+      if result then
+        balance := balance - amount
+      end
+    ensure
+      done: result = (amount <= old balance)
+      taken: result implies balance = old balance - amount
+      refused: not result implies balance = old balance
+    end
+invariant
+  in_range: 0 <= balance and balance <= LIMIT
+end
+=== test
+let a: Account := create Account.make()
+a.deposit(100)
+expect("too much", not a.withdraw(101) and a.balance = 100)
+expect("all", a.withdraw(100) and a.balance = 0)

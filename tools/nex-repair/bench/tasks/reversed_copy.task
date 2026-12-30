@@ -1,0 +1,38 @@
+=== kind
+write
+=== start
+-- A new array with the elements of xs in the opposite order.
+function reversed_copy(xs: Array[Integer]): Array[Integer]
+do
+  raise "not written yet"
+ensure
+  size: result.length = xs.length
+  mirrored: across 0 |..| xs.length - 1 as i all result.get(i) = xs.get(xs.length - 1 - i) end
+end
+=== answer
+-- A new array with the elements of xs in the opposite order.
+function reversed_copy(xs: Array[Integer]): Array[Integer]
+do
+  result := []
+  from
+    let i := 0
+  invariant
+    index: 0 <= i and i <= xs.length and result.length = i
+    so_far: across 0 |..| i - 1 as j all result.get(j) = xs.get(xs.length - 1 - j) end
+  variant
+    xs.length - i
+  until
+    i = xs.length
+  do
+    result.add(xs.get(xs.length - 1 - i))
+    i := i + 1
+  end
+ensure
+  size: result.length = xs.length
+  mirrored: across 0 |..| xs.length - 1 as i all result.get(i) = xs.get(xs.length - 1 - i) end
+end
+=== test
+let given: Array[Integer] := [1, 2, 3]
+expect("reversed", reversed_copy(given) = [3, 2, 1])
+expect("not changed", given = [1, 2, 3])
+expect("empty", reversed_copy([]).length = 0)

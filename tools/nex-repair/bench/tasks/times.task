@@ -1,0 +1,47 @@
+=== kind
+proof
+=== start
+-- a times b, by adding only.
+function times(a, b: Integer): Integer
+require
+  small_a: -1000000 <= a and a <= 1000000
+  small_b: 0 <= b and b <= 1000
+do
+  result := 0
+  from
+    let left := b
+  until
+    left = 0
+  do
+    result := result + a
+    left := left - 1
+  end
+ensure
+  product: result = a * b
+end
+=== answer
+-- a times b, by adding only.
+function times(a, b: Integer): Integer
+require
+  small_a: -1000000 <= a and a <= 1000000
+  small_b: 0 <= b and b <= 1000
+do
+  result := 0
+  from
+    let left := b
+  invariant
+    so_far: 0 <= left and left <= b and result = a * (b - left)
+  variant
+    left
+  until
+    left = 0
+  do
+    result := result + a
+    left := left - 1
+  end
+ensure
+  product: result = a * b
+end
+=== test
+expect("negative", times(-3, 4) = -12)
+expect("none", times(5, 0) = 0)

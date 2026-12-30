@@ -1,0 +1,54 @@
+=== kind
+write
+=== start
+-- Whether some value is in xs more than once.
+function has_duplicate(xs: Array[Integer]): Boolean
+do
+  raise "not written yet"
+ensure
+  yes: result implies across 0 |..| xs.length - 1 as i some across 0 |..| i - 1 as j some xs.get(i) = xs.get(j) end end
+  no: not result implies across 0 |..| xs.length - 1 as i all across 0 |..| i - 1 as j all xs.get(i) /= xs.get(j) end end
+end
+=== answer
+-- Whether some value is in xs more than once.
+function has_duplicate(xs: Array[Integer]): Boolean
+do
+  result := false
+  from
+    let i := 0
+  invariant
+    index: 0 <= i and i <= xs.length
+    none_yet: not result implies across 0 |..| i - 1 as a all across 0 |..| a - 1 as b all xs.get(a) /= xs.get(b) end end
+    seen: result implies across 0 |..| xs.length - 1 as a some across 0 |..| a - 1 as b some xs.get(a) = xs.get(b) end end
+  variant
+    xs.length - i
+  until
+    i = xs.length
+  do
+    from
+      let k := 0
+    invariant
+      inner: 0 <= k and k <= i and i < xs.length
+      none_here: not result implies across 0 |..| k - 1 as b all xs.get(i) /= xs.get(b) end
+      none_before: not result implies across 0 |..| i - 1 as a all across 0 |..| a - 1 as b all xs.get(a) /= xs.get(b) end end
+      seen_here: result implies across 0 |..| xs.length - 1 as a some across 0 |..| a - 1 as b some xs.get(a) = xs.get(b) end end
+    variant
+      i - k
+    until
+      k = i
+    do
+      if xs.get(i) = xs.get(k) then
+        result := true
+      end
+      k := k + 1
+    end
+    i := i + 1
+  end
+ensure
+  yes: result implies across 0 |..| xs.length - 1 as i some across 0 |..| i - 1 as j some xs.get(i) = xs.get(j) end end
+  no: not result implies across 0 |..| xs.length - 1 as i all across 0 |..| i - 1 as j all xs.get(i) /= xs.get(j) end end
+end
+=== test
+expect("ends", has_duplicate([1, 2, 1]))
+expect("none", not has_duplicate([1, 2, 3]))
+expect("empty", not has_duplicate([]))

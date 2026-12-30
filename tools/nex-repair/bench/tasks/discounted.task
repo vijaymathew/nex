@@ -1,0 +1,30 @@
+=== kind
+weak
+=== start
+-- `price` with `percent` per cent taken off, rounded down.
+function discounted(price, percent: Integer): Integer
+require
+  a_price: 0 <= price and price <= 1000000
+  a_percentage: 0 <= percent and percent <= 100
+do
+  raise "not written yet"
+ensure
+  not_negative: result >= 0
+  not_more: result <= price
+end
+=== answer
+-- `price` with `percent` per cent taken off, rounded down.
+function discounted(price, percent: Integer): Integer
+require
+  a_price: 0 <= price and price <= 1000000
+  a_percentage: 0 <= percent and percent <= 100
+do
+  result := price * (100 - percent) / 100
+ensure
+  not_negative: result >= 0
+  not_more: result <= price
+end
+=== test
+expect("quarter", discounted(200, 25) = 150)
+expect("none", discounted(200, 0) = 200)
+expect("all", discounted(200, 100) = 0)

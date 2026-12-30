@@ -1,0 +1,47 @@
+=== kind
+proof
+=== start
+-- Whether every element is above zero.
+function all_positive(xs: Array[Integer]): Boolean
+do
+  result := true
+  from
+    let i := 0
+  until
+    i = xs.length or not result
+  do
+    if xs.get(i) <= 0 then
+      result := false
+    end
+    i := i + 1
+  end
+ensure
+  meaning: result = across xs as x all x > 0 end
+end
+=== answer
+-- Whether every element is above zero.
+function all_positive(xs: Array[Integer]): Boolean
+do
+  result := true
+  from
+    let i := 0
+  invariant
+    index: 0 <= i and i <= xs.length
+    so_far: result = across 0 |..| i - 1 as j all xs.get(j) > 0 end
+  variant
+    xs.length - i
+  until
+    i = xs.length or not result
+  do
+    if xs.get(i) <= 0 then
+      result := false
+    end
+    i := i + 1
+  end
+ensure
+  meaning: result = across xs as x all x > 0 end
+end
+=== test
+expect("yes", all_positive([1, 2]))
+expect("no", not all_positive([1, 0]))
+expect("empty", all_positive([]))

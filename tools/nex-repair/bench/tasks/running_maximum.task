@@ -1,0 +1,45 @@
+=== kind
+weak
+=== start
+-- For each place in xs, the largest element up to and including it.
+function running_maximum(xs: Array[Integer]): Array[Integer]
+do
+  raise "not written yet"
+ensure
+  same_size: result.length = xs.length
+  upper: across 0 |..| xs.length - 1 as i all result.get(i) >= xs.get(i) end
+  grows: across 1 |..| result.length - 1 as i all result.get(i - 1) <= result.get(i) end
+end
+=== answer
+-- For each place in xs, the largest element up to and including it.
+function running_maximum(xs: Array[Integer]): Array[Integer]
+do
+  result := []
+  from
+    let i := 0
+  invariant
+    index: 0 <= i and i <= xs.length and result.length = i
+    upper: across 0 |..| i - 1 as j all result.get(j) >= xs.get(j) end
+    grows: across 1 |..| i - 1 as j all result.get(j - 1) <= result.get(j) end
+  variant
+    xs.length - i
+  until
+    i = xs.length
+  do
+    if i > 0 and result.get(result.length - 1) > xs.get(i) then
+      result.add(result.get(result.length - 1))
+    else
+      result.add(xs.get(i))
+    end
+    i := i + 1
+  end
+ensure
+  same_size: result.length = xs.length
+  upper: across 0 |..| xs.length - 1 as i all result.get(i) >= xs.get(i) end
+  grows: across 1 |..| result.length - 1 as i all result.get(i - 1) <= result.get(i) end
+end
+=== test
+let given: Array[Integer] := [2, 1, 3, 0]
+expect("grows", running_maximum(given) = [2, 2, 3, 3])
+expect("not changed", given = [2, 1, 3, 0])
+expect("negative", running_maximum([-2, -5]) = [-2, -2])

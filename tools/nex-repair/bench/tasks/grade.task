@@ -1,0 +1,46 @@
+=== kind
+bug
+=== start
+-- The grade of a score: 0 below 50, 1 from 50, 2 from 70, 3 from 90.
+function grade(score: Integer): Integer
+require
+  a_score: 0 <= score and score <= 100
+do
+  if score > 90 then
+    result := 3
+  elseif score >= 70 then
+    result := 2
+  elseif score > 50 then
+    result := 1
+  else
+    result := 0
+  end
+ensure
+  top: score >= 90 implies result = 3
+  good: 70 <= score and score < 90 implies result = 2
+  pass: 50 <= score and score < 70 implies result = 1
+  fail: score < 50 implies result = 0
+end
+=== answer
+-- The grade of a score: 0 below 50, 1 from 50, 2 from 70, 3 from 90.
+function grade(score: Integer): Integer
+require
+  a_score: 0 <= score and score <= 100
+do
+  if score >= 90 then
+    result := 3
+  elseif score >= 70 then
+    result := 2
+  elseif score >= 50 then
+    result := 1
+  else
+    result := 0
+  end
+ensure
+  top: score >= 90 implies result = 3
+  good: 70 <= score and score < 90 implies result = 2
+  pass: 50 <= score and score < 70 implies result = 1
+  fail: score < 50 implies result = 0
+end
+=== test
+expect("edges", grade(90) = 3 and grade(70) = 2 and grade(50) = 1 and grade(49) = 0)

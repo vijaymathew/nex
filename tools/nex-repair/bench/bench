@@ -1,0 +1,46 @@
+#!/bin/bash
+# Runs the tasks in tasks/, several at once, and sums up:
+#
+#   bench OUT [--jobs N] [--reference | --replay OLD | --model ID ...] [TASK...]
+#
+# Each task gets a folder in OUT. One that has a result there is skipped,
+# so a run that was stopped can be continued.
+set -u
+here="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ $# -eq 0 || $1 == -* ]]; then
+    sed -n '2,7s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"
+    exit 2
+fi
+if [[ -z "${NEX:-}" ]]; then
+    NEX=nex
+    [[ -x "$here/../../../bin/nex" ]] && NEX="$here/../../../bin/nex"
+fi
+export NEX
+mkdir -p "$1" && out="$(cd "$1" && pwd)" || exit 2
+shift
+jobs=4 options=() tasks=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --jobs) jobs="${2:?}"; shift 2 ;;
+        --reference) options+=("$1"); shift ;;
+        --*) options+=("$1" "${2:?}"); shift 2 ;;
+        *) tasks+=("$1"); shift ;;
+    esac
+done
+if [[ ${#tasks[@]} -eq 0 ]]; then
+    for file in "$here"/tasks/*.task; do tasks+=("$(basename "$file" .task)"); done
+fi
+one() {
+    local task="$1" here="$2" out="$3"
+    shift 3
+    [[ -f "$out/$task/result.json" ]] && return
+    rm -f "$out/$task/$task".*nex
+    mkdir -p "$out/$task"
+    "$NEX" "$here/../bench.nex" "$here/tasks/$task.task" "$out" "$@" > "$out/$task/log" 2>&1 < /dev/null
+    echo "$task: $(grep '^VERDICT\|^Error' "$out/$task/log" | tail -n 1)"
+}
+export -f one
+printf '%s\0' "${tasks[@]}" |
+    xargs -0 -P "$jobs" -I{} bash -c 'one "$@"' _ {} "$here" "$out" ${options[@]+"${options[@]}"}
+echo
+"$NEX" "$here/../bench.nex" --summary "$out"
