@@ -602,7 +602,7 @@
    definition, only with another's definition."
   4)
 
-(defn- routine-key [r] [(:kind r) (:class r) (:name r)])
+(defn routine-key [r] [(:kind r) (:class r) (:name r)])
 
 (defn- called-functions
   "The names of the free functions of CONTRACTS that routine R calls, in
@@ -836,7 +836,7 @@
 ;; ---------------------------------------------------------------------------
 ;; The report
 
-(defn- source
+(defn source
   [node]
   (when node
     (try (refs/written-names (fmt/format-expression node)) (catch Exception _ nil))))
@@ -894,7 +894,7 @@
     (vector? v) (str "[" (str/join ", " (map value-text v)) "]")
     :else (str v)))
 
-(defn- with-arrays
+(defn with-arrays
   "MODEL with each array parameter's length and elements (nex.prove/query)
    made one value, a vector, when it is short enough to show; array
    parameters that are one array, one entry, named `xs and ys`."
@@ -1017,7 +1017,7 @@
 
 (declare obligation-text*)
 
-(defn- obligation-text
+(defn obligation-text
   "What obligation O of a routine asks, in words, and the class whose
    postcondition it is of when the routine inherits that."
   [o]
@@ -1059,7 +1059,7 @@
                    " is not reached: a lemma must raise nothing")
       text)))
 
-(defn- line-of [node] (or (:dbg/line node) 0))
+(defn line-of [node] (or (:dbg/line node) 0))
 
 (defn- held-by
   "What the heap variable NAME says what they hold of: arrays, or maps and
@@ -1067,7 +1067,7 @@
   [name]
   (if (and (string? name) (re-find #"^#(keys|vals|size):" name)) "maps and sets" "arrays"))
 
-(defn- origin-text
+(defn origin-text
   "Where a value nothing is known of came from (nex.prove/fresh!), in
    words."
   [{:keys [opaque unfollowed call element changed captured] :as origin}]
@@ -1095,21 +1095,29 @@
                     " at line " (or (:dbg/line unfollowed) 0) " does")
     :else (str "`" (or (source opaque) "...") "`")))
 
-(defn- loop-model-text
-  "The values Z3 found for a loop's variables, LOOP-VALUES (nex.prove), in
-   words: `; where a pass starts, i is 2 and result is 7`."
+(defn loop-model
+  "The values Z3 found, in MODEL, for a loop's variables, LOOP-VALUES
+   (nex.prove): [[at {name value}] ...], AT being :pass, where a pass
+   starts, or :after, after the loop."
   [model loop-values]
-  (str/join (for [[at label] [[:pass "where a pass starts"] [:after "after the loop"]]
-                  :let [vs (into {} (for [[sym {:keys [name] :as lv}] loop-values
-                                          :let [shown (if (= "__repeat_i__" name)
-                                                        "the count of passes"
-                                                        (when-not (str/starts-with? name "__") name))]
-                                          :when (and shown (= at (:at lv)) (contains? model sym))]
-                                      [shown (get model sym)]))]
-                  :when (seq vs)]
-              (str "; " label ", " (model-text vs)))))
+  (for [at [:pass :after]
+        :let [vs (into {} (for [[sym {:keys [name] :as lv}] loop-values
+                                :let [shown (if (= "__repeat_i__" name)
+                                              "the count of passes"
+                                              (when-not (str/starts-with? name "__") name))]
+                                :when (and shown (= at (:at lv)) (contains? model sym))]
+                            [shown (get model sym)]))]
+        :when (seq vs)]
+    [at vs]))
 
-(defn- obligation-reason
+(defn- loop-model-text
+  "loop-model in words: `; where a pass starts, i is 2 and result is 7`."
+  [model loop-values]
+  (str/join (for [[at vs] (loop-model model loop-values)]
+              (str "; " (case at :pass "where a pass starts" :after "after the loop")
+                   ", " (model-text vs)))))
+
+(defn obligation-reason
   "Why obligation O of a routine is not proved, in words. When it depends
    on a value nothing is known of, that is the reason, not the values Z3
    found."
@@ -1165,29 +1173,113 @@
     (some :synthetic init) :across
     :else :from))
 
-(defn loop-notes
-  "The notes on the loops of a routine's proof P, in words: a loop with no
-   invariant, so nothing but its `until` is known after it of what it
-   assigns, and a `from` loop with no variant, so nothing shows it ends."
+(defn- loop-remarks
+  "What the report says of the loops of a routine's proof P, as routine-gaps
+   gives a gap: a loop with no invariant, so nothing but its `until` is known
+   after it of what it assigns, and a `from` loop with no variant, so
+   nothing shows it ends. Only the second is a gap: what is proved with
+   less known is still proved."
   [p]
   (vec (for [{:keys [node names invariant? variant?]} (:loops p)
-             note [(when (and (not invariant?) (seq names))
-                     (str "line " (line-of node) ": this loop has no invariant, so after it nothing is"
-                          " known of " (str/join ", " names) " but that `until` holds"))
-                   (when (and (not variant?) (= :from (loop-kind node)))
-                     (str "line " (line-of node) ": this loop has no variant, so nothing shows it ends"))]
-             :when note]
-         note)))
+             [kind text] [(when (and (not invariant?) (seq names))
+                            [:no-invariant
+                             (str "this loop has no invariant, so after it nothing is"
+                                  " known of " (str/join ", " names) " but that `until` holds")])
+                          (when (and (not variant?) (= :from (loop-kind node)))
+                            [:no-variant "this loop has no variant, so nothing shows it ends"])]
+             :when kind]
+         {:kind kind :line (line-of node) :text text})))
+
+(defn loop-notes
+  "The notes on the loops of a routine's proof P, in words (loop-remarks)."
+  [p]
+  (mapv #(str "line " (:line %) ": " (:text %)) (loop-remarks p)))
 
 (defn- unfollowed-text
   [{:keys [node forgotten]}]
-  (str "line " (or (:dbg/line node) 0) ": this " (case (:type node)
-                                                    :loop "loop"
-                                                    :scoped-block "block with a rescue"
-                                                    "statement")
+  (str "this " (case (:type node)
+                 :loop "loop"
+                 :scoped-block "block with a rescue"
+                 "statement")
        " is not followed yet, so what it asks is not checked"
        (when (seq forgotten)
          (str ", and nothing is known of " (str/join ", " forgotten) " after it"))))
+
+(defn- own-lemmas
+  "The lemmas the proof P assumes that are its own routine, or not proved."
+  [p]
+  (conj (set (map first (:lemma-notes p))) (:name (:routine p))))
+
+(defn- lemma-gaps
+  "The gaps lemmas leave in the routine's proof P: that it is a lemma that is
+   not proved, and each lemma it assumes that is not."
+  [p]
+  (cond-> []
+    (:lemma-unproved p)
+    (conj {:kind :unproved-lemma :text (str "is not proved as a lemma: " (:lemma-unproved p))})
+    true (into (for [[n reason] (:lemma-notes p)]
+                 {:kind :unproved-lemma
+                  :text (str "assumes the lemma `" n "`, which is not proved: " reason)}))))
+
+(defn- other-gaps
+  "The gaps the ghost code of a routine's proof P leaves, and the clauses it
+   does not check before a call."
+  [p]
+  (cond-> []
+    (:ghost-unproved p)
+    (conj {:kind :unproved-ghost
+           :text (str "relies on its ghost code, which a run never runs, and which is not proved: "
+                      (:ghost-unproved p))})
+    true (into (for [[c clauses] (group-by first (:unchecked-clauses p))]
+                 {:kind :unchecked-clause
+                  :text (str "does not check `" c "`'s "
+                             (str/join " and " (map second clauses))
+                             " before its calls: nex verify does not follow a part of "
+                             (if (= 1 (count clauses)) "it" "them"))}))))
+
+(defn routine-gaps
+  "What keeps a routine's proof P from showing all it seems to, even where
+   every obligation is proved (docs/proposals/verified-repair.md, Gaps and
+   assumptions): [{:kind k :line l :text t}], L being nil when the gap is the
+   whole routine's."
+  [p]
+  (-> (mapv (fn [u] {:kind :not-followed :line (line-of (:node u)) :text (unfollowed-text u)})
+            (:unfollowed p))
+      (into (filter #(= :no-variant (:kind %))) (loop-remarks p))
+      (into (lemma-gaps p))
+      (into (other-gaps p))))
+
+(defn unchecked-routines
+  "Those of ROUTINES (nex.typechecker/record-routine!) that are the file's
+   own and that nex.prove cannot prove, so nothing in their body is checked:
+   [{:routine r :gap g}], G as routine-gaps gives one."
+  [routines]
+  (vec (for [{:keys [name params rescue entry?] :as r} routines
+             :when (and entry? (not (prove/in-scope? r)) (not (str/starts-with? (str name) "__")))
+             :let [unknown (remove :kind params)]]
+         {:routine r
+          :gap {:kind :not-checked
+                :text (str "is not checked against its contract: "
+                           (if (seq unknown)
+                             (str "nex verify does not follow the type of "
+                                  (str/join " and " (map #(str "`" (:name %) "`") unknown)) " yet")
+                             (when (seq rescue) "nex verify does not follow a routine with a rescue yet")))}})))
+
+(defn- routine-title [routine]
+  (str "  " (:name routine)
+       (case (:kind routine)
+         :method (str " (" (:class routine) ")")
+         :constructor (str " (constructor of " (:class routine) ")")
+         nil)
+       ", line " (or (:line routine) 0)))
+
+(defn print-unchecked
+  "Print the routines nothing in was checked, UNCHECKED (unchecked-routines)."
+  [unchecked]
+  (doseq [{:keys [routine gap]} (sort-by #(or (:line (:routine %)) 0) unchecked)]
+    (println)
+    (say (routine-title routine))
+    (say (str "    " (:text gap)))))
 
 (defn print-routines
   "Print the report on PROOFS (prove-routines) in the file shown as SHOWN.
@@ -1217,40 +1309,22 @@
                                      " as " (if (= 1 (count (:defs-used p))) "a definition" "definitions")))
                           true (into (for [[n reason] (:definition-notes p)]
                                        (str "judges calls of `" n "` by its contract only: " reason)))
-                          (:lemma-unproved p)
-                          (conj (str "is not proved as a lemma: " (:lemma-unproved p)))
-                          (seq (remove (set (map first (:lemma-notes p)))
-                                       (remove #{(:name routine)} (:lemmas-used p))))
-                          (conj (let [ls (sort (remove (set (map first (:lemma-notes p)))
-                                                       (remove #{(:name routine)} (:lemmas-used p))))]
+                          (seq (remove (own-lemmas p) (:lemmas-used p)))
+                          (conj (let [ls (sort (remove (own-lemmas p) (:lemmas-used p)))]
                                   (str "uses the " (if (= 1 (count ls)) "lemma " "lemmas ")
                                        (str/join " and " (map #(str "`" % "`") ls)))))
-                          true (into (for [[n reason] (:lemma-notes p)]
-                                       (str "assumes the lemma `" n "`, which is not proved: " reason)))
-                          (:ghost-unproved p)
-                          (conj (str "relies on its ghost code, which a run never runs, and which is not proved: "
-                                     (:ghost-unproved p)))
-                          true (into (for [[c clauses] (group-by first (:unchecked-clauses p))]
-                                       (str "does not check `" c "`'s "
-                                            (str/join " and " (map second clauses))
-                                            " before its calls: nex verify does not follow a part of "
-                                            (if (= 1 (count clauses)) "it" "them")))))]
-            :when (or (seq shown-os) (seq (:unfollowed p)) (seq (loop-notes p)) (seq (:unchecked-clauses p))
-                      (:lemma-unproved p) (seq (:lemma-notes p)) (:ghost-unproved p))]
+                          true (into (map :text) (lemma-gaps p))
+                          true (into (map :text) (other-gaps p)))]
+            :when (or (seq shown-os) (seq (loop-remarks p)) (seq (routine-gaps p)))]
       (println)
-      (println (str "  " (:name routine)
-                    (case (:kind routine)
-                      :method (str " (" (:class routine) ")")
-                      :constructor (str " (constructor of " (:class routine) ")")
-                      nil)
-                    ", line " (or (:line routine) 0)))
+      (println (routine-title routine))
       (doseq [o shown-os]
         (say (str "    line " (format "%-4d" (or (:line o) (:dbg/line (:node o)) 0)) " "
                   (when (= :failed (:result o)) "FAILED  ") (obligation-text o)))
         (say (str "              " (or (when (not= :proved (:result o)) (:because o))
                                        (obligation-reason o) "proved by Z3"))))
       (doseq [u (:unfollowed p)]
-        (say (str "    " (unfollowed-text u))))
+        (say (str "    line " (line-of (:node u)) ": " (unfollowed-text u))))
       (doseq [n notes]
         (say (str "    " n))))))
 
@@ -1322,12 +1396,14 @@
   ([call-sites purity effects z3-path runner]
    (calls (results (obligations call-sites) (context (or purity {}) effects) z3-path runner))))
 
-(defn verify-file
-  "Verify the calls and the routines in the Nex file at PATH, print the
-   report, and return {:calls (calls) :routines (prove-routines)}. Throws
-   when the file does not parse or type-check. OPTS: :display-path, the
-   name to show; :all?, list proved calls and obligations too; :no-z3?, use
-   ranges only, and prove no routine."
+(defn verify-data
+  "Verify the calls and the routines in the Nex file at PATH, and print
+   nothing: {:calls (calls) :routines (prove-routines) :unchecked
+   (unchecked-routines), empty without Z3, when no routine is checked,
+   :has-routines? whether the file has routines of its own, :z3 {:state s
+   :version v :path p}}, S being :used, :off, :missing or :failed. Throws
+   when the file does not parse or type-check. OPTS: :no-z3?, use ranges
+   only, and prove no routine."
   [path opts]
   (let [{:keys [call-sites routines purity effects] :as prepared}
         (nex-eval/prepare-file path {:call-sites? true})
@@ -1336,19 +1412,44 @@
         z3-path (when z3-version (:path z3))
         runner (when z3-path (confirm/runner prepared routines))
         calls (verify-call-sites call-sites purity effects z3-path runner)
-        proofs (prove-routines routines z3-path runner (context (or purity {}) effects))
+        proofs (prove-routines routines z3-path runner (context (or purity {}) effects))]
+    {:calls calls
+     :routines proofs
+     :unchecked (if z3-path (unchecked-routines routines) [])
+     :has-routines? (boolean (some #(and (:entry? %) (not (str/starts-with? (str (:name %)) "__"))) routines))
+     :z3 {:state (cond (:no-z3? opts) :off
+                       (nil? z3) :missing
+                       (nil? z3-path) :failed
+                       :else :used)
+          :version z3-version
+          :path (:path z3)}}))
+
+(defn no-prover?
+  "Whether DATA (verify-data) is of a file with routines, none of which was
+   checked since Z3 could not be used, though it was not turned off."
+  [{:keys [has-routines? z3]}]
+  (boolean (and has-routines? (#{:missing :failed} (:state z3)))))
+
+(defn verify-file
+  "Verify the Nex file at PATH, print the report, and return what
+   verify-data gives. OPTS: :display-path, the name to show; :all?, list
+   proved calls and obligations too; and verify-data's."
+  [path opts]
+  (let [{:keys [calls routines unchecked z3] :as data} (verify-data path opts)
         shown (or (:display-path opts) path)]
-    (print-report shown calls (:all? opts)
-                  (cond (:no-z3? opts) :off
-                        (nil? z3) :missing
-                        (nil? z3-path) :failed))
-    (when (seq proofs)
-      (print-routines shown proofs (:all? opts)))
-    (when (and z3-version (not= z3-version z3-install/version))
+    (print-report shown calls (:all? opts) (when-not (= :used (:state z3)) (:state z3)))
+    (when (seq routines)
+      (print-routines shown routines (:all? opts)))
+    (print-unchecked unchecked)
+    (when (no-prover? data)
       (println)
-      (println (str "This used Z3 " z3-version ", at " (:path z3) ". Nex is tested with Z3 "
+      (println (str "No routine was checked against its contract: that needs Z3, which "
+                    (if (= :missing (:state z3)) "was not found." "could not be run."))))
+    (when (and (:version z3) (not= (:version z3) z3-install/version))
+      (println)
+      (println (str "This used Z3 " (:version z3) ", at " (:path z3) ". Nex is tested with Z3 "
                     z3-install/version ",\nand another version may prove more or less.")))
-    {:calls calls :routines proofs}))
+    data))
 
 (def usage
   "Usage: nex verify <file.nex> [options]
@@ -1372,7 +1473,11 @@ NEX_Z3 names a Z3 to use.
 Options:
   --all         List the proved calls too
   --strict      Exit with status 1 when a call or an obligation of a
-                routine is not proved
+                routine is not proved, or the proof of a routine has a
+                gap, such as a loop with no variant, or Z3 was not
+                found (without --no-z3)
+  --json        Write the report as JSON, for a program to read, with the
+                proved calls and obligations too
   --no-z3       Do not use Z3, and do not download it
   --install-z3  Only download Z3 into Nex's own folder (the installers
                 run this)")
@@ -1387,6 +1492,7 @@ Options:
                  (throw (ex-info "No file given" {:usage true})))
       (= a "--all") (recur more path (assoc opts :all? true))
       (= a "--strict") (recur more path (assoc opts :strict? true))
+      (= a "--json") (recur more path (assoc opts :json? true))
       (= a "--no-z3") (recur more path (assoc opts :no-z3? true))
       (str/starts-with? a "--") (throw (ex-info (str "Unknown option " a) {:usage true}))
       path (throw (ex-info (str "Only one file can be verified at a time, not " a) {:usage true}))
@@ -1394,12 +1500,22 @@ Options:
 
 (defn exit-status
   "0 when CALLS are all proved; 1 when one failed, or, under STRICT?, is
-   unknown or an obligation of PROOFS (prove-routines) is not proved, or a
-   statement of a routine is not followed."
+   unknown, or an obligation of PROOFS (prove-routines) is not proved, or one
+   of PROOFS has a gap (routine-gaps), or a routine is in UNCHECKED
+   (unchecked-routines)."
   ([calls strict?] (exit-status calls nil strict?))
-  ([calls proofs strict?]
+  ([calls proofs strict?] (exit-status calls proofs nil strict?))
+  ([calls proofs unchecked strict?]
    (let [results (into (set (map :result calls)) (map :result (mapcat :obligations proofs)))]
      (if (or (results :failed)
-             (and strict? (or (results :unknown) (seq (mapcat :unfollowed proofs)))))
+             (and strict? (or (results :unknown) (seq (mapcat routine-gaps proofs)) (seq unchecked))))
        1
        0))))
+
+(defn data-exit-status
+  "exit-status for DATA (verify-data); under STRICT?, 1 too when no routine
+   was checked for want of Z3 (no-prover?)."
+  [{:keys [calls routines unchecked] :as data} strict?]
+  (if (and strict? (no-prover? data))
+    1
+    (exit-status calls routines unchecked strict?)))

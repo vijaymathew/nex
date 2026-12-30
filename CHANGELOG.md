@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **`nex verify --json` writes the report as data**, for a program to
+  read: each call and obligation, proved or not, with its reason, the
+  values Z3 found and what a run with them did. Each has an id with no line
+  number in it, so that two reports can be compared while the code is
+  edited. See docs/cmd/verify.md, The report as JSON. Step 1 of
+  docs/proposals/verified-repair.md.
+
+- **`nex verify --strict` fails for a gap in a proof.** A gap is what
+  keeps a routine from doing all it seems to when every obligation is
+  proved: a loop with no variant, a statement not followed, a clause not
+  checked before a call, a lemma or ghost code that is not proved. These were notes
+  in the report, and `--strict` exited with 0. **A build that uses
+  `--strict` may now fail**; the note says what to add. See
+  docs/cmd/verify.md, Gaps. It also fails when Z3 is not found or cannot
+  be run, for a file with routines, unless `--no-z3` is given.
+
+- **`nex verify` names the routines it does not check**, for a `rescue` or
+  a parameter of a type it does not follow. They were left out of the
+  report. Each is a gap, and fails `--strict`.
+
 - **The REPL names the mistake in a definition it cannot compile.** With
   type checking off (the default), a function or class whose body read
   an undefined name failed with "Unable to infer expression type during

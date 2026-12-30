@@ -443,8 +443,10 @@ Keep an eye on the contract while this goes on. An assistant can make a
 report clean by weakening the `ensure` or by asking for more in the
 `require`, so a change to either is yours to approve.
 
-`--strict` counts what is unknown as well as what failed, which makes the
-command fit for a build script. For what stays unknown, use [`nex
+`--strict` counts what is unknown as well as what failed, and any
+[gap](#gaps) in a proof, which makes the command fit for a build script. A
+program that gives the report to the assistant can read it as data, with
+[`--json`](#the-report-as-json). For what stays unknown, use [`nex
 check`](check.md) and tests.
 
 ## What it proves
@@ -1973,20 +1975,177 @@ holds.
 - Calls through `super`, and calls of a function held in a variable.
 - Routines that take or return something `nex verify` does not follow yet,
   such as an array of arrays, and routines with a `rescue`. Calls inside
-  them are still checked. A loop without an invariant is checked, but
-  little is known after it.
+  them are still checked, and the report names each such routine. A loop
+  without an invariant is checked, but little is known after it.
 - Any routine's body, when there is no Z3.
 
 A call of a free function or a constructor that the compiler can already
 show always fails is a type error, so `FILE` does not type-check and is
 not verified.
 
+## Gaps
+
+Every obligation of a routine can be proved and the routine still not do
+what it seems to. The report says so in a note on the routine, and
+`--strict` counts each such *gap* as it counts an obligation not proved:
+
+| Gap | Meaning |
+|---|---|
+| `no-variant` | nothing shows that a loop ends |
+| `not-followed` | a statement is not checked, such as a block with a `rescue` |
+| `not-checked` | nothing in the routine is checked: it has a `rescue`, or a parameter of a type `nex verify` does not follow |
+| `unchecked-clause` | a clause of a routine it calls was not checked before the call |
+| `unproved-lemma` | it is, or assumes, a lemma that is not proved |
+| `unproved-ghost` | it relies on ghost code that is not proved |
+
+This one never returns, and so never breaks its promise. Each
+obligation is proved, and `--strict` fails it for its loop:
+
+```nex
+function biggest(a, b: Integer): Integer
+do
+  from
+    let i := 0
+  invariant
+    still: i = 0
+  until
+    i > 0
+  do
+    i := 0
+  end
+  result := a
+ensure
+  at_least_b: result >= b
+end
+```
+
+```text
+  biggest, line 1
+    line 3: this loop has no variant, so nothing shows it ends
+```
+
+A loop with no invariant has a note too, but is no gap: less is known after
+it, and what is proved is still proved.
+
+Without Z3 no routine is checked at all. `--strict` then fails for a file
+with routines, unless `--no-z3` asked for that: it speaks only for the
+calls.
+
+## The report as JSON
+
+`--json` writes the report as one JSON object, for a program to read.
+Nothing else goes to stdout. It has the proved calls and obligations too,
+so `--all` changes nothing. A file with a syntax or type error, or that
+does not exist, gives an object too, with exit status 2.
+
+For `use(x)` with the body `result := 10 / x`:
+
+```json
+{
+  "format": "nex-verify",
+  "version": 1,
+  "nex": "0.8.7",
+  "file": "use.nex",
+  "status": "failed",
+  "prover": {"name": "z3", "state": "used", "version": "5.5.0"},
+  "summary": {
+    "calls": {"proved": 0, "failed": 0, "unknown": 0},
+    "obligations": {"proved": 0, "failed": 1, "unknown": 0},
+    "gaps": 0
+  },
+  "calls": [],
+  "routines": [
+    {
+      "id": "use",
+      "kind": "function",
+      "class": null,
+      "name": "use",
+      "line": 1,
+      "status": "failed",
+      "obligations": [
+        {
+          "id": "use/division:10 / x",
+          "kind": "division",
+          "result": "failed",
+          "line": 3,
+          "column": 13,
+          "label": null,
+          "text": "`10 / x` divides by a number other than 0, and is not MIN / -1",
+          "source": "10 / x",
+          "reason": {
+            "why": "counterexample",
+            "text": "use(0) breaks it",
+            "model": {"x": 0},
+            "run": {"result": "failed", "text": "use(0)"},
+            "depends_on": []
+          }
+        }
+      ],
+      "gaps": [],
+      "assumes": []
+    }
+  ]
+}
+```
+
+- **`status`** is the worst result in the file, `proved`, `unknown` or
+  `failed`, or `error`, when there is `errors` in place of the rest: a list
+  of `line`, `column` and `message`. A gap makes it at best `unknown`, and
+  so does having no Z3 for a file with routines.
+- **`prover`** says whether Z3 was `used`, `off` (`--no-z3`), `missing`, or
+  `failed` to run.
+- **`routines`** has each routine with something to check. An obligation's
+  `label` is its clause's, `from` the class it is inherited from, and
+  `ghost` is `true` for ghost code. `gaps` are those [above](#gaps), each
+  with a `kind`, `line` and `text`. `assumes` is what the proof rests on
+  that is no defect: the `invariants` of an object passed in, a function
+  used as a `definition`, a `lemma`.
+- **`calls`** has each call with a precondition: its `caller`, a routine's
+  id or `null` at the top level, its `callee`, `text` and `result`, whether
+  it is ever `reached`, and its `clauses`, each with a `result` and
+  `reason`.
+
+An **id** has no line number in it, so it stays the same while other code
+is edited, and two reports can be compared: what is fixed, what is new. It
+is the routine, the kind, and the clause's label or else the source, with
+`#2`, `#3` added when that is not enough. A call's is the caller, `/call:`
+and its text.
+
+A **`reason`** is there for what is not proved. `text` is what the text
+report says, and `why` is one of:
+
+| `why` | Meaning |
+|---|---|
+| `counterexample` | Z3 found values that break it: `model` |
+| `undecided` | neither what is known here nor Z3 decides it |
+| `crashed` | Z3 crashed on it, twice |
+| `not-followed` | it uses something `nex verify` does not follow: `part` |
+| `not-shown` | nothing here shows that `condition` holds |
+| `changed` | it was checked, but `line` may have changed it since |
+| `not-kept` | a condition that would prove it cannot be relied on |
+| `never-holds` | it is false for every value the arguments may have |
+
+`model` gives the values by name. A number that many JSON readers would
+change, such as an Integer beyond 9007199254740991, is a string. `same`
+lists names that are one array or object, and `loop` the values of a loop's
+variables, `at` a `pass` or `after` it. `run` says what running the routine
+with them did: `failed`, `ok`, `other`, `invalid`, `hang` or `skipped`; it
+is `null` when there was no run. Only a `failed` run, or `never-holds`,
+makes a result `failed`: any other counterexample may be one no call
+reaches. `depends_on` lists values nothing is known of, each with the
+`line` it comes from, which is often the line to change.
+
+`version` goes up when a field is removed or renamed, or changes its
+meaning. New fields, kinds and values of `why` do not raise it, so a
+program must accept ones it does not know.
+
 ## Options
 
 | Option | Meaning |
 |---|---|
 | `--all` | List the proved calls too |
-| `--strict` | Exit with status 1 when a call or an obligation of a routine is not proved |
+| `--strict` | Exit with status 1 when a call or an obligation of a routine is not proved, or a proof has a [gap](#gaps), or Z3 was not found or could not be run |
+| `--json` | Write the [report as JSON](#the-report-as-json) |
 | `--no-z3` | Do not use Z3, and do not download it |
 | `--install-z3` | Only download Z3 into `~/.nex/z3`, then stop (the installers run this) |
 | `--help` | Show the options |
@@ -1997,5 +2156,7 @@ not verified.
 
 - 0: no call or obligation failed. Unknown ones do not count, unless
   `--strict` is given.
-- 1: a call or an obligation failed, or, with `--strict`, one is unknown.
-- 2: `FILE` could not be verified: a syntax or type error.
+- 1: a call or an obligation failed, or, with `--strict`, one is unknown,
+  a proof has a gap, or no routine was checked since there is no Z3.
+- 2: `FILE` could not be verified: a syntax or type error, or, with
+  `--json`, no such file or a mistake in the options.

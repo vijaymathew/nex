@@ -222,11 +222,39 @@ For more information, visit: https://github.com/vijaymathew/nex"))
         (flush)
         (System/exit (if (pos? failures) 1 0))))))
 
+(defn- verify-json!
+  "`nex verify --json`: the report on the file ARGS name as one JSON object,
+   the only thing written to stdout. What the program or Nex itself prints
+   on the way goes to stderr, a mistake on the command line too."
+  [args]
+  (let [parse-args (requiring-resolve 'nex.verify/parse-args)
+        report (requiring-resolve 'nex.verify-json/report)
+        write (requiring-resolve 'nex.verify-json/write)
+        stdout System/out
+        status (try
+                 (System/setOut System/err)
+                 (binding [*out* *err*]
+                   (let [[path opts] (parse-args args)]
+                     (when-not (:no-z3? opts)
+                       ((requiring-resolve 'nex.z3-install/ensure-z3!)))
+                     (let [{:keys [json exit]} (report (.getPath (user-file path))
+                                                       (assoc opts :display-path path :nex-version version))]
+                       (.println stdout ^String (write json))
+                       exit)))
+                 (catch clojure.lang.ExceptionInfo e
+                   (binding [*out* *err*]
+                     (println (str "Error: " (ex-message e))))
+                   2)
+                 (finally (System/setOut stdout)))]
+    (.flush stdout)
+    (binding [*out* *err*] (flush))
+    (System/exit status)))
+
 (defn- cmd-verify [args]
   (let [args (take-classpath-options args)
         verify (requiring-resolve 'nex.verify/verify-file)
         parse-args (requiring-resolve 'nex.verify/parse-args)
-        exit-status (requiring-resolve 'nex.verify/exit-status)
+        exit-status (requiring-resolve 'nex.verify/data-exit-status)
         usage @(requiring-resolve 'nex.verify/usage)]
     (when (some #{"--help" "-h"} args)
       (println usage)
@@ -236,6 +264,8 @@ For more information, visit: https://github.com/vijaymathew/nex"))
       (let [ok? ((requiring-resolve 'nex.z3-install/install-command!))]
         (flush)
         (System/exit (if ok? 0 1))))
+    (when (some #{"--json"} args)
+      (verify-json! args))
     (let [[path opts] (try (parse-args args)
                            (catch clojure.lang.ExceptionInfo e
                              (fail! (str "Error: " (ex-message e)) "" usage)))
@@ -246,14 +276,14 @@ For more information, visit: https://github.com/vijaymathew/nex"))
       (when-not (:no-z3? opts)
         ((requiring-resolve 'nex.z3-install/ensure-z3!)))
       ;; A file that does not parse or type-check cannot be verified.
-      (let [{:keys [calls routines]} (try (verify (.getPath file) (assoc opts :display-path path))
+      (let [data (try (verify (.getPath file) (assoc opts :display-path path))
                        (catch Exception e
                          (binding [*out* *err*]
                            (println (str "Error: " (or (ex-message e) e))))
                          (flush)
                          (System/exit 2)))]
         (flush)
-        (System/exit (exit-status calls routines (:strict? opts)))))))
+        (System/exit (exit-status data (:strict? opts)))))))
 
 (defn- cmd-eval [[code]]
   (when (nil? code)
