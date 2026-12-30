@@ -56,6 +56,15 @@
   [script]
   (boolean (re-find #"\(fp[ .]" script)))
 
+(def reach-rlimit
+  "Z3's work limit for whether any state gets to a place at all, asked of
+   each routine: looking for one can take Z3 longer than all the routine's
+   obligations, while a contradiction in what holds there is found at once.
+   Of those in the examples and tests, none needed over 10,000; twenty
+   times this limit finds no more, and takes seconds where this takes a
+   tenth of one."
+  50000)
+
 (defn- query-rlimit
   "The work limit for the query with SCRIPT. One about Reals has the full
    limit whatever else it uses, but a quantifier: turning floating point
@@ -274,13 +283,13 @@
   (str/join
    "\n"
    (concat
-    (for [[i {:keys [script names]}] (map-indexed vector queries)]
+    (for [[i {:keys [script names reach?]}] (map-indexed vector queries)]
       (str/join
        "\n"
        (concat
         ["(reset)"
          (str "(echo \"" (marker i) "\")")
-         (str "(set-option :rlimit " (query-rlimit script) ")")
+         (str "(set-option :rlimit " (cond-> (query-rlimit script) reach? (min reach-rlimit)) ")")
          (smt/preamble-for script)
          script
          (check-command script)]

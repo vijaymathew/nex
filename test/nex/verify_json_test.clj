@@ -214,6 +214,22 @@ do
   result := 1
 end
 "
+   "never-ends" "function f(n: Integer): Integer
+do
+  raise \"todo\"
+ensure
+  more: result > n
+end
+"
+   "never-called" "function f(a, b: Integer): Integer
+require
+  odd: a > b and b > a
+do
+  result := 0
+ensure
+  more: result > a
+end
+"
    "unproved-lemma" "lemma ends(n: Integer)
 do
   if n > 0 then
@@ -302,6 +318,125 @@ end
 
 ;; ---------------------------------------------------------------------------
 ;; No Z3, errors, and the command
+
+(defn- unreached [code] (filterv #{"never-ends" "never-called"} (gap-kinds (report code))))
+
+(deftest what-never-ends-or-is-never-called
+  (when-z3
+   (testing "a loop that never stops, whatever its invariant"
+     (is (= ["never-ends"] (unreached "function f(n: Integer): Integer
+do
+  from
+    let i := 0
+  invariant
+    still: i = 0
+  until
+    i > 0
+  do
+    i := 0
+  end
+ensure
+  more: result > n
+end
+"))))
+   (testing "each branch raises; a routine with nothing to prove"
+     (is (= ["never-ends"] (unreached "function f(n: Integer)
+do
+  if n > 0 then
+    raise \"more\"
+  else
+    raise \"less\"
+  end
+end
+"))))
+   (testing "Reals"
+     (is (= ["never-called"] (unreached "function f(x: Real): Integer
+require
+  odd: x > 1.0 and x < 0.0
+do
+  result := 0
+end
+"))))
+   (testing "a refinement no value of the precondition meets"
+     (is (= ["never-called"] (unreached "declare type Natural = Integer where n: n >= 0
+
+function f(n: Natural): Integer
+require
+  below: n < 0
+do
+  result := n
+end
+"))))
+   (testing "an invariant that can never hold"
+     (is (= ["never-called"] (unreached "class A
+create
+  make() do x := 1 end
+feature
+  x: Integer
+  get(): Integer do result := x end
+invariant
+  odd: x > 1 and x < 1
+end
+"))))))
+
+(deftest what-ends-for-some-input-has-no-gap
+  (when-z3
+   (doseq [[what code]
+           {"raises for some" "function f(n: Integer): Integer
+do
+  if n < 0 then
+    raise \"negative\"
+  end
+  result := n
+end
+"
+            "raises for all but one" "function f(n: Integer): Integer
+do
+  if n /= 7 then
+    raise \"not 7\"
+  end
+  result := n
+ensure
+  seven: result = 7
+end
+"
+            "one input allowed" "function f(n: Integer): Integer
+require
+  one: n > 6 and n < 8
+do
+  result := n
+end
+"
+            "a loop that may make no pass" "function f(n: Integer): Integer
+do
+  from
+    let i := 0
+  invariant
+    still: i = 0
+  variant
+    0
+  until
+    n > 0
+  do
+    raise \"stop\"
+  end
+end
+"
+            "a loop in a branch never taken" "function f(n: Integer): Integer
+do
+  if n > 0 and n < 0 then
+    raise \"never\"
+  end
+end
+"
+            "a postcondition not met" "function f(n: Integer): Integer
+do
+  result := 0
+ensure
+  more: result > n
+end
+"}]
+     (testing what (is (= [] (unreached code)))))))
 
 (deftest a-loop-with-no-invariant-is-a-note-not-a-gap
   (when-z3

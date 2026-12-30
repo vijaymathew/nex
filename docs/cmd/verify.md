@@ -1991,6 +1991,8 @@ what it seems to. The report says so in a note on the routine, and
 
 | Gap | Meaning |
 |---|---|
+| `never-ends` | no call of it gets to the end of its body, so its postcondition is proved of nothing |
+| `never-called` | what holds where it starts, its precondition first of all, can never hold, so no call of it is allowed |
 | `no-variant` | nothing shows that a loop ends |
 | `not-followed` | a statement is not checked, such as a block with a `rescue` |
 | `not-checked` | nothing in the routine is checked: it has a `rescue`, or a parameter of a type `nex verify` does not follow |
@@ -1999,7 +2001,7 @@ what it seems to. The report says so in a note on the routine, and
 | `unproved-ghost` | it relies on ghost code that is not proved |
 
 This one never returns, and so never breaks its promise. Each
-obligation is proved, and `--strict` fails it for its loop:
+obligation is proved, and `--strict` fails it all the same:
 
 ```nex
 function biggest(a, b: Integer): Integer
@@ -2021,8 +2023,15 @@ end
 
 ```text
   biggest, line 1
+    no call of it gets to the end of its body, so its postcondition is proved of nothing
     line 3: this loop has no variant, so nothing shows it ends
 ```
+
+A body that is only `raise "todo"` is reported the same way. `never-ends` and
+`never-called` are given only where Z3 shows them, so a routine without
+them may still raise for most of what it is given: [`nex check`](check.md)
+finds that. A routine that is meant never to return, such as one that
+always raises an error, has the gap too.
 
 A loop with no invariant has a note too, but is no gap: less is known after
 it, and what is proved is still proved.
