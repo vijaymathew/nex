@@ -27,8 +27,10 @@
 
 (defn step-text
   "STEP as a line of Nex."
-  [{:keys [op var type ctor target routine args bind]}]
+  [{:keys [op var type ctor target routine args bind value]}]
   (case op
+    ;; a name for a value, so that it can be looked at after a call
+    :let (str "let " var " := " (gen/render value))
     :create (str "let " var " := create " (model/type-text type)
                  (when ctor (str "." ctor (when (seq args) (args-text args)))))
     :call (str (when bind (str "let " bind " := "))
@@ -42,13 +44,13 @@
   "The variables STEP makes."
   [{:keys [op var bind]}]
   (case op
-    :create #{var}
+    (:create :let) #{var}
     :call (if bind #{bind} #{})))
 
 (defn step-uses
   "The variables STEP reads."
-  [{:keys [target args]}]
-  (into (if target #{target} #{}) (mapcat gen/refs) args))
+  [{:keys [target args value]}]
+  (into (if target #{target} #{}) (mapcat gen/refs) (cond-> args value (conj value))))
 
 ;;
 ;; The program, loaded

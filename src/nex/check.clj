@@ -255,6 +255,27 @@
 ;; Replaying and shrinking
 ;;
 
+(defn samples
+  "Calls to try the routines of PREPARED (nex.eval/prepare-file) with:
+   {:model m :engine e :units us :sequences [steps ...]}, each sequence made
+   and run as `nex check` does (run-sequence), on the interpreter, up to its
+   first failure. OPTS: :seed, :sequences, :steps, :timeout, and :deadline,
+   when to stop making more, in milliseconds."
+  [{:keys [source-id ast module-ast]} {:keys [seed sequences deadline] :as opts}]
+  (let [model (model/build ast module-ast)
+        units (units model opts)
+        engine (run/interpreter-engine source-id (run/declarations ast))
+        rng (java.util.Random. seed)
+        stats (atom {})]
+    {:model model
+     :engine engine
+     :units units
+     :sequences (vec (for [unit units
+                           _ (range sequences)
+                           :while (< (System/currentTimeMillis) deadline)
+                           :let [{:keys [trace failure]} (run-sequence {:model model :engine engine} unit rng stats opts)]]
+                       (if failure (pop trace) trace)))}))
+
 (defn- replay
   "Run STEPS from a fresh context: the first failure, {:index :outcome}, or
    nil. A step that is now invalid is passed over."
@@ -275,7 +296,7 @@
     (when (= sig (run/signature (:routine (nth steps index)) outcome))
       (subvec (vec steps) 0 (inc index)))))
 
-(defn- without
+(defn without
   "STEPS without those at INDICES and every later step that reads a variable
    one of them made."
   [steps indices]
@@ -450,7 +471,7 @@
               found (if failure (add-failure found trace failure) found)]
           (recur (inc i) found (+ calls n)))))))
 
-(defn- renumber
+(defn renumber
   "STEPS with their variables renamed in the order they are made: o1, o2,
    ... for objects created, r1, r2, ... for results."
   [steps]

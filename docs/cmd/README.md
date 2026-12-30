@@ -13,6 +13,7 @@ language's built-in classes and functions are in the
 - [Testing Against Contracts](check.md): `nex check`
 - [Verifying Contracts](verify.md): `nex verify` (experimental)
 - [Comparing Contracts](contracts.md): `nex contracts`
+- [Finding Weak Contracts](weak.md): `nex weak`
 - [Formatting](format.md): `nex format`
 - [Generating Documentation](doc.md): `nex doc`
 - [Evaluating a Snippet](eval.md): `nex eval`
@@ -29,6 +30,7 @@ nex compile jvm FILE [output-dir]     Compile a program to a JAR
 nex check FILE [options]              Test a file's classes against their contracts
 nex verify FILE [options]             Prove that calls and routines keep their contracts
 nex contracts BASELINE CANDIDATE      Show which changes to a file touch its contracts
+nex weak FILE [options]               Look for contracts that another body meets too
 nex format FILE|DIR                   Format source files in place
 nex doc FILE|DIR [output]             Generate Markdown documentation
 nex eval CODE                         Run a snippet of Nex code

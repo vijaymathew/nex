@@ -36,6 +36,8 @@ COMMANDS:
                               the program; experimental (`nex verify --help`)
     contracts <old> <new>     Show which changes from one Nex file to another
                               touch its contracts (`nex contracts --help`)
+    weak <file> [options]     Look for contracts that another body meets too
+                              (`nex weak --help`)
     format <file|dir>         Format Nex source files
     doc <file|dir> [output]   Generate documentation from Nex files
     eval <code>               Evaluate a Nex code snippet
@@ -80,6 +82,7 @@ EXAMPLES:
     nex check stack.nex --seed 42            # Repeat a check run
     nex verify stack.nex                     # Show which calls in stack.nex are proved safe
     nex contracts old.nex new.nex            # Show which contracts new.nex changes
+    nex weak stack.nex                       # Show which contracts say too little
     nex format src/                          # Format all files in directory
     nex format MyClass.nex                   # Format single file
     nex doc MyClass.nex MyClass.md           # Generate documentation
@@ -340,6 +343,38 @@ For more information, visit: https://github.com/vijaymathew/nex"))
 (defn- cmd-run-script [path args]
   (run-main 'nex.eval (cons (absolute-path path) (take-classpath-options args))))
 
+(defn- cmd-weak [args]
+  (let [here #(requiring-resolve (symbol "nex.weak-contracts" %))
+        args (take-classpath-options args)
+        json? (some #{"--json"} args)
+        finish (fn [status] (flush) (System/exit status))]
+    (when (some #{"--help" "-h"} args)
+      (println @(here "usage"))
+      (finish 0))
+    (let [[path opts] (try ((here "parse-args") args)
+                           (catch clojure.lang.ExceptionInfo e
+                             (binding [*out* *err*]
+                               (println (str "Error: " (ex-message e)))
+                               (println)
+                               (println @(here "usage")))
+                             (finish 2)))
+          file (user-file path)
+          failed (fn [message]
+                   (if json?
+                     (println ((here "write") ((here "error-json") message path)))
+                     (binding [*out* *err*] (println (str "Error: " message))))
+                   (finish 2))]
+      (when-not (.isFile file)
+        (failed (str "no such file: " path)))
+      (when-not json?
+        ((requiring-resolve 'nex.z3-install/ensure-z3!)))
+      (let [data (try ((here "weak-data") (.getPath file) opts)
+                      (catch Exception e (failed (or (ex-message e) (str e)))))]
+        (if json?
+          (println ((here "write") ((here "report-json") path data)))
+          ((here "print-report") path data))
+        (finish ((here "exit-status") data))))))
+
 (defn -main [& args]
   (let [[command & more] args]
     (case command
@@ -348,6 +383,7 @@ For more information, visit: https://github.com/vijaymathew/nex"))
       "check" (cmd-check more)
       "verify" (cmd-verify more)
       "contracts" (cmd-contracts more)
+      "weak" (cmd-weak more)
       "format" (cmd-format more)
       "doc" (cmd-doc more)
       "eval" (cmd-eval more)

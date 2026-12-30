@@ -1,6 +1,6 @@
 # Proposal: Verified repair, a loop that writes code against a contract
 
-Status: **in progress**. Steps 1 to 3, 5 and 6 are done: see [Plan](#plan). All five
+Status: **in progress**. Steps 1 to 3 and 5 to 7 are done: see [Plan](#plan). All five
 [decisions](#decisions) are made.
 
 ## Summary
@@ -452,13 +452,13 @@ give another result, is something the contract allows:
 
 ```text
   biggest, line 1
-    this body also meets the contract:  result := a
-    for biggest(0, 1) it returns 0, and yours returns 1
+    its whole body can be `result := 9223372036854775807`
+      biggest(0, 0) returns 9223372036854775807, and yours returns 0
 ```
 
 Either the difference does not matter, or a clause is missing. Only the
-person knows which. This is a separate step, and works on any routine
-`nex verify` proves, whoever wrote it.
+person knows which. This is a command of its own, `nex weak`, and works on
+any routine `nex verify` proves, whoever wrote it.
 
 ## The loop
 
@@ -631,13 +631,20 @@ Each step is useful without the ones after it.
    small routines. All 8 wrong answers, of two models, changed the caller's
    array, which their contracts did not speak of: this is what step 7 is
    for. Not yet measured with Claude, or on larger files.
-7. **Bodies that also meet the contract**.
+7. **Bodies that also meet the contract**. *Done.*
 
    *Part 1 done:* `nex contracts` proposes a change that makes a routine
    change what it was given, when it did not before
    (nex.argument-changes). In the 240 recorded runs of step 6 it names the
    8 wrong answers, and `swap`, which is meant to, and nothing else.
-   Left: changing a proved body, and showing one that is still proved.
+
+   *Part 2:* `nex weak FILE` (nex.weak-contracts, nex.body-changes). A
+   changed body is run before it is proved, which drops most and keeps it
+   to a few seconds for a small file. On the answers of step 6 it finds
+   all 4 contracts made weak on purpose, and 2 nobody had noticed
+   (`insert_sorted` does not say that `x` is in the result). Functions
+   that a contract calls are left out: their bodies are part of what it
+   says. `nex-repair` does not use it yet.
 8. **Results and contract changes in `nex lsp` and VS Code.** This needs
    verifying one routine at a time. Most files take about a second today,
    but `examples/proofs/fibonacci.nex` takes ten.

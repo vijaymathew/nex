@@ -303,17 +303,20 @@
    {:skip-contracts? bool} says it will run with contract checks off, so a
    call that breaks a precondition is not a type error;
    {:extra-source text} adds TEXT, Nex declarations, after the file's own
-   (nex.check.compiled's wrapper functions); {:call-sites? true} also gives
+   (nex.check.compiled's wrapper functions); {:ast ast} is a parsed AST to
+   use in place of the file's text (nex.weak-contracts changes one);
+   {:call-sites? true} also gives
    :call-sites, the calls `nex verify` checks, :purity, what it needs to
    know which functions are pure, and :effects, what it needs to know where
    something may change (nex.typechecker/type-check)."
   [file-path opts]
   (let [source-id (.getCanonicalPath (io/file file-path))
-        source (cond-> (slurp source-id)
-                 (:extra-source opts) (str "\n" (:extra-source opts)))
+        parsed (or (:ast opts)
+                   (parser/ast (cond-> (slurp source-id)
+                                 (:extra-source opts) (str "\n" (:extra-source opts)))))
         ;; `console` and `program` (see nex.predeclared), declared before
         ;; the program's first statement.
-        ast (predeclared/add (parser/ast source))
+        ast (predeclared/add parsed)
         {:keys [module-ast lambda-types refinement-sites call-sites routines purity effects cycles receiver-types]} (type-check-ast! source-id ast opts)]
     ;; The interpreter loads interned files itself, so it gets the program's
     ;; own AST (with its lambdas' inferred types and refinement-site checks,
