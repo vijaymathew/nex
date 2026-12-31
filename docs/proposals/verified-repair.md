@@ -648,7 +648,9 @@ Each step is useful without the ones after it.
    touched, and shows what it finds before the proposed changes. If the
    person says that it matters, the model is told, and may add a clause,
    which is a locked change like any other. With `--unattended` it is
-   shown, and stops nothing.
+   shown, and stops nothing. *Tried by hand* with gpt-5.6-terra on three
+   weak contracts: each time the person said no, the model added a clause
+   that rules the other bodies out.
 8. **Results and contract changes in `nex lsp` and VS Code.** This needs
    verifying one routine at a time. Most files take about a second today,
    but `examples/proofs/fibonacci.nex` takes ten.

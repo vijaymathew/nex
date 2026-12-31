@@ -35,7 +35,8 @@ open on purpose, such as which of two equal elements is found.
 
 - The whole body: left empty, or replaced by `result := ` a parameter or a
   simple value.
-- One statement: left out, or with another value of the same type.
+- One statement: left out, or with another value of the same type,
+  also as an element of an array written out, `[a, b]`.
 - One condition: always true, always false, or with another comparison.
 - One operator or number: `+` for `-`, `and` for `or`, `1` for `0`.
 

@@ -204,6 +204,22 @@ end" {})]
         (is (every? #(re-find #"^after let o1 := create Counter.make, o1.up" (second %))
                     (body-texts data "Counter.up")))))))
 
+(deftest an-array-written-out
+  (when (z3/find-z3)
+    (let [data (data-of "function in_order(a, b: Integer): Array[Integer]
+do
+  if a <= b then
+    result := [a, b]
+  else
+    result := [b, a]
+  end
+ensure
+  two: result.length = 2
+  sorted: result.get(0) <= result.get(1)
+end" {})]
+      (is (= {"in_order" "weak"} (states data)))
+      (is (some #(re-find #"^result := \[a, a\]$" (first %)) (body-texts data "in_order"))))))
+
 (deftest an-empty-body
   (when (z3/find-z3)
     (is (= {"Tally.zero" "none" "Tally.idle" "no-ensure"}
