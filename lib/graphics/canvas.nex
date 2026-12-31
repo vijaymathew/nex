@@ -950,8 +950,7 @@ private feature
   end
 
   -- FILENAME made absolute against NEX_USER_DIR (the directory `nex` was
-  -- started from; the launcher itself runs in the install directory) when it
-  -- is relative and that variable is set.
+  -- started from) when it is relative and that variable is set.
   resolve_path(filename: String): String do
     let absolute: Boolean := false
     with "java" do

@@ -11,6 +11,12 @@
   whether what is found matters.
   40 small tasks in tools/nex-repair/bench measure how well it does.
 
+- **Fixed: an empty `rescue`** stopped a program from starting, with a
+  `ClassFormatError`.
+- **Fixed: relative paths given to Java code.** `nex` runs the JVM in the
+  folder it was started from, and no longer in Nex's own, so a database at
+  `jdbc:sqlite:app.db` is made beside your program and not in the Nex
+  installation.
 - **Fixed: HTTP in an installed Nex.** A program run with `nex FILE` from a
   release stopped with `Error: nex.file....Http_Response` when it got an
   HTTP response. It worked in a source checkout.

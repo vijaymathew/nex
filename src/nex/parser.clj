@@ -6,10 +6,20 @@
             [clj-antlr.core :as antlr])
   (:import [clj_antlr ParseError]))
 
+(defn installation-file
+  "The file at PATH in the Nex installation folder, which the launchers give
+   as nex.home. Without that, as in Nex's own tests, the folder is the JVM's.
+   Never the folder of whoever runs `nex`, which may have a src/ or grammar/
+   of its own."
+  ^java.io.File [path]
+  (if-let [home (System/getProperty "nex.home")]
+    (io/file home path)
+    (io/file path)))
+
 (defn- packaged-grammar-path
   []
   (let [resource-name "grammar/nexlang.g4"
-        local-file (io/file resource-name)]
+        local-file (installation-file resource-name)]
     (cond
       (.exists local-file)
       (.getPath local-file)
@@ -30,7 +40,7 @@
 (defn- grammar-text
   "The text of the grammar packaged-grammar-path would find, or nil."
   []
-  (let [local-file (io/file "grammar/nexlang.g4")]
+  (let [local-file (installation-file "grammar/nexlang.g4")]
     (cond
       (.exists local-file) (slurp local-file :encoding "UTF-8")
       :else (some-> (io/resource "grammar/nexlang.g4") (slurp :encoding "UTF-8")))))

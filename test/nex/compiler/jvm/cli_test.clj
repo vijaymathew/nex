@@ -205,3 +205,29 @@ print(a.balance.amount)")
         (finally
           (when (.exists tmp-dir)
             (delete-tree! tmp-dir)))))))
+
+(deftest cli-runs-in-the-callers-folder
+  (testing "Java code a program calls sees the folder nex was started from,
+            and nothing there is taken for a part of Nex"
+    (let [tmp-dir (unique-tmp-dir "nex-cli-folder")
+          file (fn [path text] (doto (io/file tmp-dir path) io/make-parents (spit text)))]
+      (try
+        (file "app.nex" (str "import java.io.File\n"
+                             "with \"java\" do\n"
+                             "  let f: File := File.new(\"made.txt\")\n"
+                             "  print(f.createNewFile())\n"
+                             "end\n"))
+        (file "src/mine.txt" "not Nex's")
+        (file "grammar/nexlang.g4" "not a grammar")
+        (let [{:keys [exit out]} (run-process! tmp-dir nex-bin "app.nex")]
+          (is (= 0 exit) out)
+          (is (str/includes? out "true"))
+          (is (.exists (io/file tmp-dir "made.txt")))
+          (is (not (.exists (io/file "made.txt")))))
+        (let [{:keys [exit out]} (run-process! tmp-dir nex-bin "compile" "jvm" "app.nex" "build")]
+          (is (= 0 exit) out)
+          (with-open [jar (java.util.jar.JarFile. (io/file tmp-dir "build/app.jar"))]
+            (is (nil? (.getEntry jar "mine.txt")))
+            (is (some? (.getEntry jar "grammar/nexlang.g4")))))
+        (finally
+          (delete-tree! tmp-dir))))))
