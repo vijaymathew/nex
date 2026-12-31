@@ -254,10 +254,10 @@
    the call NODE: the innermost call in the program's text that the failure
    passed through. A call the interpreter makes up as it goes, as the
    `call2` that runs a function, has no place in the text."
-  [{:keys [node condition]} {:keys [outcome data notes]}]
+  [{:keys [node condition written]} {:keys [outcome data notes]}]
   (boolean
    (and (= :callee-precondition (:kind outcome))
-        (same-node? condition (:condition data))
+        (same-node? (or written condition) (:condition data))
         (same-node? node (:node (first (filter #(and (= :call (:what %)) (:dbg/line (:node %)))
                                                notes)))))))
 

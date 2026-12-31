@@ -3,6 +3,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.java.io :as io]
             [nex.eval :as e]
+            [nex.intern :as intern]
             [nex.parser :as p]
             [nex.repl :as repl]))
 
@@ -90,6 +91,25 @@ end")
           (.delete logger-file)
           (.delete main-file)
           (.delete tmp-dir))))))
+
+(deftest a-bare-intern-finds-the-file-beside-it-first
+  (testing "a file of the same name in the folder nex was started from does not win"
+    (let [tmp (io/file (System/getProperty "java.io.tmpdir") (str "nex-intern-" (System/nanoTime)))
+          app (io/file tmp "app")
+          files [(io/file app "helper.nex") (io/file app "main.nex") (io/file tmp "helper.nex") app tmp]
+          before (System/getProperty "nex.user.dir")
+          found #(.getName (.getParentFile (io/file (intern/find-intern-file {:debug-source %} "" "Helper"))))]
+      (.mkdirs app)
+      (doseq [f (take 3 files)] (spit f ""))
+      (System/setProperty "nex.user.dir" (.getPath tmp))
+      (try
+        (is (= "app" (found (.getPath (io/file app "main.nex")))))
+        (testing "with none beside it, the folder nex was started from is next"
+          (.delete (io/file app "helper.nex"))
+          (is (= (.getName tmp) (found (.getPath (io/file app "main.nex"))))))
+        (finally
+          (if before (System/setProperty "nex.user.dir" before) (System/clearProperty "nex.user.dir"))
+          (doseq [f files] (.delete f)))))))
 
 (deftest load-file-typechecks-bare-intern-relative-to-loaded-file
   (testing ":load-style evaluation typechecks files that use bare intern classes"

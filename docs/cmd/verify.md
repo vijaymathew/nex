@@ -647,6 +647,44 @@ again, so a crash changes nothing in the report, unless Z3 crashes on the
 same question twice. The report then says *Z3 crashed on it, twice, and
 gave no answer*.
 
+### Calls in a routine
+
+A call that is still unknown is asked once more, where the proof of the
+routine it is in reaches it (see [Proving routines](#proving-routines)).
+That proof knows more than what was checked before the call: the class
+invariant of `this` and of the objects passed in, the postconditions of the
+calls before it, and what each assignment did.
+
+```nex
+class Tank
+create
+  make(litres: Integer)
+  require
+    fits: 0 <= litres and litres <= CAPACITY
+  do
+    level := litres
+  ensure
+    filled: level = litres
+  end
+feature
+  CAPACITY = 500
+  level: Integer
+
+  half(): Tank
+  do
+    result := create Tank.make(level / 2)
+  end
+invariant
+  in_range: 0 <= level and level <= CAPACITY
+end
+```
+
+Nothing in `half` checks `level`, but the invariant says it is from 0 to
+500, so `level / 2` fits, and the call is proved. In a program's own
+statements, outside any routine, there is no such proof, and a call is
+judged only by what is checked before it. The same goes for a call inside a
+`fn`, or in a statement `nex verify` does not follow yet.
+
 ### Where Z3 comes from
 
 Nex uses one release of Z3, 5.5.0, so that everyone gets the same answers.

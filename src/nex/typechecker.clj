@@ -3073,6 +3073,43 @@
                 :else opaque))]
       (walk condition)))))
 
+(defn- with-constants
+  "CONDITION, a clause of the precondition of a routine with PARAMS of class
+   CALLEE-CLASS (nil for a free function), with each constant of a class it
+   reads, `LIMIT` of its own or `Account.LIMIT`, replaced by its value, when
+   that is a literal: nex verify can then compare it."
+  [env callee-class params condition]
+  (let [literal (fn [cn n]
+                  (let [v (:value (lookup-class-constant env cn n))]
+                    (when (or (#{:integer :boolean :string :char} (:type v))
+                              (and (= :unary (:type v)) (= "-" (:operator v))
+                                   (= :integer (:type (:expr v)))))
+                      v)))
+        class-name (fn [t bound]
+                     (let [n (cond (string? t) t (= :identifier (:type t)) (:name t))]
+                       (when (and n (not (bound n))
+                                  ;; a field of the callee's own is no class
+                                  (not (and callee-class (lookup-class-field env callee-class n)))
+                                  (env-lookup-class env n))
+                         n)))]
+    (letfn [(walk [n bound]
+              (cond
+                (sequential? n) (mapv #(walk % bound) n)
+                (not (map? n)) n
+                (= :quantifier (:type n))
+                (assoc n :source (walk (:source n) bound)
+                         :body (walk (:body n) (conj bound (:name n))))
+                ;; its own parameters and locals may hide a name
+                (= :anonymous-function (:type n)) n
+                :else
+                (or (when-let [b (ranges/bound-name n)]
+                      (when (and callee-class (not (bound b))) (literal callee-class b)))
+                    (when (and (= :call (:type n)) (empty? (:args n)))
+                      (when-let [c (class-name (:target n) bound)]
+                        (literal c (:method n))))
+                    (into {} (map (fn [[k v]] [k (walk v bound)])) n))))]
+      (walk condition (set (map :name params))))))
+
 (declare library-big-integer?)
 
 (defn- record-call-site!
@@ -3094,7 +3131,12 @@
                        (or (= "math.Big_Integer" callee-class)
                            (library-big-integer? env callee-class))
                        (not (str/ends-with? (str callee) ".from_java")))))
-    (let [arguments (call-arguments env params args true)]
+    (let [arguments (call-arguments env params args true)
+          assertions (mapv (fn [{:keys [condition] :as clause}]
+                             (cond-> clause
+                               condition (assoc :condition (with-constants env callee-class params condition)
+                                                :written condition)))
+                           assertions)]
       (swap! *call-sites* conj
              {:callee callee
               :kind kind
