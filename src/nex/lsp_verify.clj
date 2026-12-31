@@ -50,7 +50,8 @@
   (atom nil))
 
 (defn cancel!
-  "Stop the run for URI, if there is one: its report will be nil."
+  "Stop the run for URI (or another key it was given), if there is one: its
+   report will be nil."
   [uri]
   (swap! wanted dissoc uri)
   (let [{:keys [process] :as r} @running]
@@ -60,12 +61,12 @@
   (reset! wanted {})
   (some-> @running :process stop!))
 
-(defn verify!
-  "Run `nex verify --json` on the file at PATH, URI's, and call DONE, on
-   another thread, with its report, or with nil when a later run or cancel!
-   took its place. A run that gives no report gives one of status
-   \"crashed\"."
-  [uri path done]
+(defn run-nex!
+  "Run `nex` with ARGS, a command that writes a JSON report, for URI, or
+   another key, and call DONE, on another thread, with the report, or with
+   nil when a later run or cancel! took its place. A run that gives no report
+   gives one of status \"crashed\"."
+  [uri args done]
   (cancel! uri)
   (let [token (Object.)
         wanted? #(identical? token (get @wanted uri))]
@@ -76,7 +77,7 @@
                (let [report
                      (when (wanted?)
                        (try
-                         (let [p (.start (doto (ProcessBuilder. ^java.util.List (java-command ["verify" "--json" path]))
+                         (let [p (.start (doto (ProcessBuilder. ^java.util.List (java-command args))
                                            (.redirectError java.lang.ProcessBuilder$Redirect/DISCARD)))]
                            (reset! running {:uri uri :process p})
                            (try
@@ -89,6 +90,11 @@
                              (finally (reset! running nil))))
                          (catch Throwable _ {:status "crashed"})))]
                  (done (when (wanted?) report)))))))
+
+(defn verify!
+  "run-nex!, for `nex verify --json` on the file at PATH, URI's."
+  [uri path done]
+  (run-nex! uri ["verify" "--json" path] done))
 
 ;; ---------------------------------------------------------------------------
 ;; What is shown of a report

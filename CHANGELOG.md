@@ -26,6 +26,11 @@
   Code marks, as you type, each change since the last commit that touches
   what callers rely on. Other editors send `nex.server.contracts` with the
   text or file to compare with.
+- **`nex contracts` tells which way a rewritten clause goes.** It asks Z3
+  whether `a < 10` for `a < 100` accepts more or less, says so with a call
+  that shows it, and tells a clause that is only written another way. The
+  editor and `nex-repair` show the same. `--beside FILE` is for comparing
+  copies. Step 4 of docs/proposals/verified-repair.md.
 - **`nex weak FILE` looks for contracts that say too little.** It changes
   the body of each proved routine in small ways, and shows a changed body
   that is proved too and does something else when run, with a call that

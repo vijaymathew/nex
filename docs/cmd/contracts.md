@@ -1,14 +1,15 @@
 # Comparing Contracts
 
 ```text
-nex contracts BASELINE CANDIDATE [--json]
+nex contracts BASELINE CANDIDATE [--json] [--beside FILE]
 ```
 
 Shows what a changed Nex file asks of whoever approved it before. It
 compares `BASELINE`, the file as it was approved, with `CANDIDATE`, the file
 as it is now, and lists each change that touches what callers rely on. A
-change of a routine's body is only named. Neither file is run, type-checked
-or proved: for that there are [`nex check`](check.md) and
+change of a routine's body is only named. For a clause that is rewritten,
+Z3 is asked [which way it goes](#directions). No routine is checked or
+proved: for that there are [`nex check`](check.md) and
 [`nex verify`](verify.md).
 
 It is meant for code someone else wrote, a colleague or an AI assistant. A
@@ -22,10 +23,12 @@ stack.nex: 2 changes to decide
   LOCKED    make (constructor of Stack), line 19
             + require positive: capacity > 0
             accepts less: callers must now meet it too
+            a call this no longer allows: make(0)
 
   PROPOSED  Stack, line 83
             + invariant counted: items.length = top_index + 1
             promises more: each routine of the class, and of its heirs, must keep it
+            an object this no longer allows: one where max_size is 1 and top_index is 0 and items.length is 0
 
   free: the body of clear (Stack)
 ```
@@ -36,6 +39,9 @@ To compare with a version kept by git:
 git show main:stack.nex > /tmp/stack.nex
 nex contracts /tmp/stack.nex stack.nex
 ```
+
+Files that are both copies, kept away from what they intern, need `--beside
+FILE`: what they intern is then looked for beside `FILE`.
 
 A file that `BASELINE` interns is looked for beside it, and then beside
 `CANDIDATE`, so the copy can be anywhere.
@@ -138,19 +144,54 @@ value, or by Java code.
 
 ## Directions
 
-A change of a contract says who is worse off, where the clauses show it:
+A change of a contract says who is worse off:
 
 | Direction | When | Who is affected |
 |---|---|---|
-| `accepts-less` | clauses only added to a `require` | callers, who must now meet them |
-| `accepts-more` | clauses only taken from a `require` | the body, which must handle more |
-| `promises-more` | clauses only added to an `ensure` | heirs, which must keep them |
-| `promises-less` | clauses only taken from an `ensure` | callers, who may rely on them |
-| `invariant-more`, `invariant-less` | the same, of a class invariant | the class and its heirs; its callers |
-| `not-known` | anything else, as a clause that is rewritten | read it as if callers are |
+| `accepts-less` | the new `require` implies the old | callers, who must now meet it |
+| `accepts-more` | the old `require` implies the new | the body, which must handle more |
+| `accepts-other` | neither does | callers: some calls are lost |
+| `promises-more` | the new `ensure` implies the old | heirs, which must keep it |
+| `promises-less` | the old `ensure` implies the new | callers, who may rely on what is gone |
+| `promises-other` | neither does | callers, the same |
+| `invariant-more`, `invariant-less`, `invariant-other` | the same, of a class invariant | the class and its heirs; its callers |
+| `same` | each implies the other, as `100 > b` and `b < 100` | nobody: it is written another way |
+| `not-known` | it could not be told | read it as if callers are |
 
-A clause written in another way is `not-known` even when it says the same,
-as `100 > b` for `b < 100`.
+All the clauses of a `require`, `ensure` or invariant count together. Two
+`ensure`s are compared for calls that meet the `require`, where that has
+not changed.
+
+Clauses that are only added, or only taken away, show it themselves. For
+others Z3 is asked, and where it finds values that show the difference, they
+are given as an example:
+
+```text
+  LOCKED    f, line 3
+            - require low: a < 100
+            + require low: a < 10
+            accepts less: callers must now meet it too
+            a call this no longer allows: f(10, 0)
+```
+
+An argument no clause reads, and that has no simple value, is shown as
+`...`. An object the example is of is told by its fields, as in `push(0)
+where max is 1 and size is 0`: it may be one the class never makes.
+
+The direction changes what is said, and not what is asked: a locked clause
+that only says the same in other words is still locked.
+
+It is `not-known`:
+
+- without Z3 (`nex install z3`), or when the candidate does not type-check;
+- when what a clause reads is itself changed, as the body of a function it
+  calls, or when the two files intern or import different files;
+- when a clause reads what `nex verify` does not follow, as the elements of
+  an array of objects;
+- for a `require` of a routine that redefines an inherited one.
+
+To find an example, the clauses are run, and the functions they call. No
+other routine is.
 
 ## The report as JSON
 
@@ -168,6 +209,7 @@ in place of `changes`, a list of objects with a `message`. A change has:
 | `line` | the line in the candidate, or, when `gone` is true, in the baseline |
 | `removed`, `added` | the clauses or declarations, as text |
 | `direction` | one of those above, or `null` |
+| `example` | the example, as text, or `null` |
 
 ## Exit status
 

@@ -1337,6 +1337,37 @@
 ;; Contract changes (nex.lsp-contracts)
 ;;
 
+(def ^:private directions
+  "uri -> {:changes what changed when Z3 was last asked which way, as
+   nex.lsp-contracts/same-change has it, :found what it said, nil until it
+   has}."
+  (atom {}))
+
+(declare compare-contracts!)
+
+(defn- want-directions!
+  "Ask which way CHANGES, those of URI's document with TEXT from BASE, go,
+   unless that was asked of the same ones, and show it when it is known."
+  [uri base text changes]
+  (let [now (mapv lsp-contracts/same-change changes)
+        run-key [:contracts uri]]
+    (when (not= now (get-in @directions [uri :changes]))
+      ;; what was found for a change is shown until it is asked again
+      (swap! directions assoc-in [uri :changes] now)
+      (if (some :direction changes)
+        (lsp-contracts/ask-directions!
+         run-key base (source-id uri) text
+         (fn [found]
+           (when found
+             (on-worker #(when (= now (get-in @directions [uri :changes]))
+                           (swap! directions assoc-in [uri :found] found)
+                           (compare-contracts! uri))))))
+        (lsp-verify/cancel! run-key)))))
+
+(defn- forget-contracts! [uri]
+  (lsp-verify/cancel! [:contracts uri])
+  (swap! directions dissoc uri))
+
 (defn- compare-contracts!
   "Compare URI's document with its baseline, show what changed, and return
    nex.lsp-contracts/summary. While the document does not parse, what was
@@ -1347,7 +1378,9 @@
         before (get @contracts uri)
         found (when (and text base)
                 (try
-                  (let [changes (binding [*out* *err*] (lsp-contracts/compare-with base (source-id uri) text))]
+                  (let [changes (binding [*out* *err*] (lsp-contracts/compare-with base (source-id uri) text))
+                        _ (want-directions! uri base text changes)
+                        changes (lsp-contracts/with-directions changes (get-in @directions [uri :found]))]
                     {:shown {:live? true
                              :lines (text-lines text)
                              :items (lsp-contracts/items changes (:name base))
@@ -1371,6 +1404,7 @@
    return its answer."
   [uri options]
   (let [base (when-not (:off options) (lsp-contracts/baseline (uri->path uri) options))]
+    (forget-contracts! uri)
     (if base
       (swap! baselines assoc uri base)
       (swap! baselines dissoc uri))
@@ -1484,11 +1518,13 @@
         (when (and (not= u uri) (re-find #"(?m)^\s*intern\b" text))
           (swap! proofs (fn [ps] (cond-> ps (ps u) (assoc-in [u :stale?] true)))))
         (lsp-contracts/forget-baseline!)
+        (when (not= u uri) (swap! directions dissoc u))
         (schedule-check! u 0)
         (schedule-contracts! u 0))
 
       "textDocument/didClose"
       (do (lsp-verify/cancel! uri)
+          (forget-contracts! uri)
           (swap! documents dissoc uri)
           (swap! proofs dissoc uri)
           (swap! baselines dissoc uri)

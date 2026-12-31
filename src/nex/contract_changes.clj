@@ -23,9 +23,11 @@
    `b.size` reaches every `size` of the file. It may lock too much, never
    too little.
 
-   A direction is given only where the clauses themselves show it: with
+   A direction is given here only where the clauses themselves show it: with
    clauses only added, a `require` accepts no more than it did. Anything
-   else is :not-known, and is to be read as one that affects callers."
+   else is :not-known, and is to be read as one that affects callers, until
+   nex.contract-directions asks Z3. A change it can ask about has :ask, what
+   is compared: {:word w :old unit :new unit :gone clauses :added clauses}."
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.set :as set]
@@ -55,7 +57,7 @@
          :if (and (= 1 (count (:then stmt))) (nil? (:else stmt)) (generated-check? (first (:then stmt))))
          false)))
 
-(defn- plain
+(defn plain
   "NODE as it is compared: with no positions, no generated checks, and a
    literal as its value, however it was spelled."
   [node]
@@ -109,7 +111,7 @@
        (assoc m :unit :routine :kind :method :owner owner :public? public?
               :heir? (boolean (seq (:parents class-def))))))))
 
-(defn- program
+(defn program
   "AST, a file's own, as its units."
   [ast]
   (let [classes (remove #(model/synthetic-class? (:name %)) (:classes ast))
@@ -135,7 +137,7 @@
 (defn- unit-key [{:keys [kind owner name params]}]
   [kind owner name (count params)])
 
-(defn- pairs
+(defn pairs
   "[[old new] ...] of the routines OLDS and NEWS: by class, name and number of
    parameters, then those left by class and name, when only one is left of
    each. One with no match has nil for the other."
@@ -174,14 +176,14 @@
 ;; ---------------------------------------------------------------------------
 ;; What a contract rests on
 
-(defn- type-names [t]
+(defn type-names [t]
   (cond
     (string? t) [t]
     (map? t) (mapcat type-names (vals t))
     (sequential? t) (mapcat type-names t)
     :else nil))
 
-(defn- bound-names
+(defn bound-names
   "The names X declares: variables, and the parameters of a `fn`."
   [x]
   (set (mapcat (fn [n]
@@ -191,7 +193,7 @@
                    nil))
                (ast-walk/maps x))))
 
-(defn- names-read
+(defn names-read
   "The names X reads that something of the file may have: of a feature or
    function called, a field, a constant, a class created, a type. Not one of
    BOUND, but where it is called with parentheses or on something."
@@ -209,7 +211,7 @@
                   (type-names (:target-type n))))
                (ast-walk/maps x))))
 
-(defn- signature-types [{:keys [params return-type]}]
+(defn signature-types [{:keys [params return-type]}]
   (set (concat (mapcat (comp type-names :type) params) (type-names return-type))))
 
 (defn- contract-reads [{:keys [params require ensure] :as r}]
@@ -226,7 +228,7 @@
     :alias (set/union (names-read (-> u :refinement :predicate) #{(-> u :refinement :binder)})
                       (set (type-names (:type-expr u))))))
 
-(defn- rests-on
+(defn rests-on
   "{name reader} for each name ROOTS ([[reader names] ...]) rest on, READER
    being the first root that does: followed through every unit of PROGRAM of
    that name."
@@ -292,8 +294,12 @@
   [{:keys [gone added]} more less]
   (cond (empty? gone) more (empty? added) less :else :not-known))
 
-(def ^:private direction-text
-  {:accepts-less "accepts less: callers must now meet it too"
+(def direction-text
+  {:same "means the same: it is written another way"
+   :accepts-other "accepts other calls: some that were allowed are not now"
+   :promises-other "promises something else: callers may rely on what is gone"
+   :invariant-other "promises something else: nothing keeps what is gone true"
+   :accepts-less "accepts less: callers must now meet it too"
    :accepts-more "accepts more: the body must handle what it excluded"
    :promises-more "promises more: each heir's redefinition must keep it too"
    :promises-less "promises less: callers may rely on what is gone"
@@ -303,13 +309,14 @@
 
 (defn- clause-change
   "The change, if any, between the clauses OLD and NEW called WORD."
-  [change word diff more less]
+  [change word diff more less [old new]]
   (when (or (seq (:gone diff)) (seq (:added diff)))
     (let [d (direction diff more less)]
       {:change change
        :direction d
        :lines (diff-lines word diff)
        :line (some line-of (map :condition (:added diff)))
+       :ask (assoc diff :word (keyword word) :old old :new new)
        :text (direction-text d)})))
 
 (defn- signature-text [{:keys [name params return-type generic-params declaration-only? kind]}]
@@ -470,11 +477,11 @@
                        :lines [{:sign "-" :text (signature-text old)} {:sign "+" :text (signature-text new)}]
                        :direction :not-known
                        :text "its signature is another"})])
-         (when-let [c (clause-change "require" "require" (diff :require) :accepts-less :accepts-more)]
+         (when-let [c (clause-change "require" "require" (diff :require) :accepts-less :accepts-more [old new])]
            [(of level (if inherits?
-                        (assoc c :direction :not-known :text (direction-text :not-known))
+                        (-> c (assoc :direction :not-known :text (direction-text :not-known)) (dissoc :ask))
                         c))])
-         (when-let [c (clause-change "ensure" "ensure" (diff :ensure) :promises-more :promises-less)]
+         (when-let [c (clause-change "ensure" "ensure" (diff :ensure) :promises-more :promises-less [old new])]
            [(of level c)])
          (when (seq asserts-gone)
            [(of :proposed {:change "assert"
@@ -568,7 +575,7 @@
                             :text "what it inherits, or may be used as, is another"})])
             (when-let [c (clause-change "invariant" "invariant"
                                         (clause-diff (:invariant o) plain (:invariant n) plain)
-                                        :invariant-more :invariant-less)]
+                                        :invariant-more :invariant-less [o n])]
               [(of :proposed c)])))))
      (distinct (concat (map :name olds) (map :name news))))))
 
@@ -686,22 +693,30 @@
         merged (fn [p] (jvm-file/augment-ast-with-interns (.getCanonicalPath (io/file p)) ast))
         merged (try (merged path) (catch Exception _ (merged other)))]
     {:ast ast
+     :text text
+     :path path
      :effects (program-effects ast merged)
      :arguments (arguments/argument-changes (program merged))}))
 
-(defn compare-files
-  "changes from the file at OLD-PATH to that at NEW-PATH, shown as OLD-NAME
-   and NEW-NAME. Throws, with the file in the message, when one cannot be
+(defn read-files
+  "The files at OLD-PATH and NEW-PATH, shown as OLD-NAME and NEW-NAME, for
+   changes: [old new]. What they intern is looked for beside BESIDE, a path,
+   when it is given. Throws, with the file in the message, when one cannot be
    read or parsed."
-  ([old-path new-path] (compare-files old-path new-path old-path new-path))
-  ([old-path new-path old-name new-name]
+  ([old-path new-path old-name new-name beside]
    (let [read (fn [path other shown]
                 (when-not (.isFile (io/file path))
                   (throw (ex-info (str "no such file: " shown) {:path path})))
-                (try (read-text (slurp path) path other)
+                (try (read-text (slurp path) (or beside path) other)
                      (catch Exception e
                        (throw (ex-info (str shown ": " (or (ex-message e) e)) {:path path} e)))))]
-     (changes (read old-path new-path old-name) (read new-path old-path new-name)))))
+     [(read old-path new-path old-name) (read new-path old-path new-name)])))
+
+(defn compare-files
+  "changes from the file at OLD-PATH to that at NEW-PATH (read-files), with
+   the directions the clauses show."
+  [old-path new-path]
+  (apply changes (read-files old-path new-path old-path new-path nil)))
 
 (defn to-decide
   "Those of CHANGES a person has to decide on."
@@ -720,13 +735,14 @@
         free (distinct (map :text (filter #(= :free (:level %)) changes)))
         n (count decide)]
     (println (str shown ": " (if (zero? n) "nothing to decide" (str n " change" (when (not= 1 n) "s") " to decide"))))
-    (doseq [{:keys [level title line lines text gone?]} decide]
+    (doseq [{:keys [level title line lines text example gone?]} decide]
       (println)
       (println (str (format "  %-8s  " (str/upper-case (name level))) title
                     (when line (str ", " (when gone? "was ") "line " line))))
       (doseq [{:keys [sign text]} lines]
         (println (str "            " sign " " text)))
-      (println (str "            " text)))
+      (println (str "            " text))
+      (when example (println (str "            " example))))
     (when (seq free)
       (println)
       (println (str "  free: " (str/join "; " free))))))
@@ -752,7 +768,7 @@
     "baseline" baseline
     "candidate" candidate
     "status" (if (seq (to-decide changes)) "to-decide" "ok")
-    "changes" (for [{:keys [level change unit title line lines direction text gone?]} changes]
+    "changes" (for [{:keys [level change unit title line lines direction text example gone?]} changes]
                 (array-map
                  "level" (name level)
                  "change" change
@@ -763,7 +779,8 @@
                  "removed" (mapv :text (filter #(= "-" (:sign %)) lines))
                  "added" (mapv :text (filter #(= "+" (:sign %)) lines))
                  "direction" (some-> direction name)
-                 "text" text)))))
+                 "text" text
+                 "example" example)))))
 
 (defn error-json [message baseline candidate]
   (array-map "format" "nex-contracts" "version" format-version "baseline" baseline "candidate" candidate
@@ -772,10 +789,12 @@
 (defn write [json] (json/write-str json :indent true :escape-slash false))
 
 (def usage
-  "Usage: nex contracts <baseline.nex> <candidate.nex> [--json]
+  "Usage: nex contracts <baseline.nex> <candidate.nex> [options]
 
 Shows what a changed Nex file asks of whoever approved it before: which
-changes touch what callers rely on. Neither file is run or type-checked.
+changes touch what callers rely on. Of a clause that is rewritten, Z3 is asked
+whether it asks for more or less than before, and with what call that shows.
+Clauses may be run for this, and what they call, but no other routine.
 
   LOCKED    the contract or signature of a public routine, what a class
             inherits, or something such a contract rests on
@@ -788,15 +807,21 @@ Exits with 0 when nothing is locked or proposed, 1 when something is, and 2
 when the files cannot be compared.
 
 Options:
-  --json  Write the report as JSON, for a program to read")
+  --json         Write the report as JSON, for a program to read
+  --beside FILE  Look for what the two files intern beside FILE: for copies
+                 kept somewhere else")
 
 (defn parse-args
   "[baseline candidate opts], or throws with a message."
   [args]
   (let [json? (boolean (some #{"--json"} args))
-        paths (remove #{"--json"} args)]
+        args (vec (remove #{"--json"} args))
+        at (.indexOf ^java.util.List args "--beside")
+        beside (when (<= 0 at)
+                 (or (get args (inc at)) (throw (ex-info "--beside needs a file" {:usage true}))))
+        paths (if beside (concat (subvec args 0 at) (subvec args (+ 2 at))) args)]
     (when-let [o (first (filter #(str/starts-with? % "--") paths))]
       (throw (ex-info (str "Unknown option " o) {:usage true})))
     (when-not (= 2 (count paths))
       (throw (ex-info "Two files are needed: the one approved, and the one changed" {:usage true})))
-    [(first paths) (second paths) {:json? json?}]))
+    [(first paths) (second paths) (cond-> {:json? json?} beside (assoc :beside beside))]))
