@@ -63,7 +63,8 @@ from also showing a message when the file could not be verified.
 The command `nex.server.contracts` shows which changes to a document touch
 what callers rely on, as [`nex contracts`](contracts.md) does. Each is shown
 at its line, with the clauses that went and came: a **locked** one as a
-warning, a **proposed** one as information. Above each routine or class
+warning, a **proposed** one as information. Which way a rewritten clause
+goes takes Z3 a moment, and is added when it is known. Above each routine or class
 that has one, a code lens says what it means for callers. Bodies and other
 free changes are not shown. It keeps up as you type, before you save.
 

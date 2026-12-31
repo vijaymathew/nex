@@ -564,6 +564,16 @@ end
             (is (str/starts-with? (:message d) "LOCKED  pushed, since the last commit\n- require some: xs.length > 0\n+ require some: xs.length > 5\n")))
           (is (= 1 (count (lenses file))))
           (is (str/starts-with? (second (first (lenses file))) "LOCKED ")))
+        (testing "which way it goes comes later, from a run of its own"
+          (when (z3/find-z3)
+            (let [said (loop [n 0]
+                         (let [m (:message (first (shown file)))]
+                           (if (or (< 300 n) (str/includes? (str m) "accepts less")) m (do (Thread/sleep 100) (recur (inc n))))))]
+              (is (str/includes? said "\naccepts less: callers must now meet it too\na call this no longer allows: ")))
+            (testing "and stays while the change does"
+              (edit file 2 (str "-- new\n-- newer\n" stricter))
+              (is (str/includes? (:message (first (shown file))) "accepts less")))
+            (edit file 2 (str "-- new\n" stricter))))
         (testing "while it does not parse, what was shown stays where its line went"
           (let [[[line title]] (lenses file)]
             (edit file 3 (str "-- new\nlet\n" stricter))

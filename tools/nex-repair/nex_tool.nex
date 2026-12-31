@@ -142,6 +142,9 @@ create
       text := text + "\n  + " + line
     end
     text := text + "\n  " + string_at(json, "text")
+    if string_at(json, "example") /= "" then
+      text := text + "\n  " + string_at(json, "example")
+    end
   end
 
 feature

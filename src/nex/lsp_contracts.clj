@@ -5,10 +5,15 @@
 
    What the baseline is, the client says: the text of the last commit, or a
    file. Nex itself knows nothing of git. NAME.candidate.nex, which
-   nex-repair leaves, is compared with NAME.nex when nothing is said."
+   nex-repair leaves, is compared with NAME.nex when nothing is said.
+
+   Which way a rewritten clause goes is asked of Z3, which takes a second or
+   two: so `nex contracts` is run for that in a process of its own
+   (ask-directions!), and what it says is added when it comes."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [nex.contract-changes :as changes]))
+            [nex.contract-changes :as changes]
+            [nex.lsp-verify :as lsp-verify]))
 
 (def command
   "The command a client sends (workspace/executeCommand), with a document's
@@ -60,8 +65,40 @@
         old (try (read-baseline (or (baseline-text baseline) (throw (ex-info "it cannot be read" {}))) old-path path)
                  (catch Throwable e
                    (throw (ex-info (str (:name baseline) ": " (or (ex-message e) e)) {:baseline? true} e))))]
-    (mapv changes/written
+    (mapv #(changes/written (dissoc % :ask))
           (changes/to-decide (changes/changes old (changes/read-text text path old-path))))))
+
+(defn same-change
+  "What CHANGE is, wherever its line has moved, to find it in another report."
+  [{:keys [level change unit lines removed added]}]
+  [(name level) change unit
+   (or removed (mapv :text (filter #(= "-" (:sign %)) lines)))
+   (or added (mapv :text (filter #(= "+" (:sign %)) lines)))])
+
+(defn with-directions
+  "CHANGES, each with the :text and :example that DIRECTIONS
+   (ask-directions!) has for it."
+  [changes directions]
+  (mapv #(merge % (get directions (same-change %))) changes))
+
+(defn ask-directions!
+  "Run `nex contracts --json` from BASELINE to TEXT, the document at PATH, and
+   call DONE, on another thread, with {(same-change) {:text t :example e}}, or
+   with nil when a later run took its place or it said nothing. KEY is what
+   the run is cancelled by (nex.lsp-verify/cancel!)."
+  [key baseline path text done]
+  (let [temporary (fn [suffix content]
+                    (doto (java.io.File/createTempFile "nex_lsp" suffix)
+                      (spit content)))
+        old (temporary ".old.nex" (or (baseline-text baseline) ""))
+        new (temporary ".new.nex" text)]
+    (lsp-verify/run-nex! key ["contracts" "--json" "--beside" path (str old) (str new)]
+                         (fn [{:keys [changes]}]
+                           (run! #(.delete ^java.io.File %) [old new])
+                           (done (not-empty
+                                  (into {} (for [{:keys [direction text example] :as c} changes
+                                                 :when direction]
+                                             [(same-change c) (cond-> {:text text} example (assoc :example example))]))))))))
 
 (defn- plain [change] (update change :level #(some-> % name)))
 
@@ -69,7 +106,7 @@
   "CHANGES as nex.lsp's diagnostics. What is gone has no line any more, and is
    shown on the first."
   [changes baseline-name]
-  (vec (for [{:keys [level title line lines text gone?]} (map plain changes)]
+  (vec (for [{:keys [level title line lines text example gone?]} (map plain changes)]
          {:line (if gone? 1 line)
           ;; what callers rely on already, or what they may come to
           :severity (if (= "locked" level) 2 3)
@@ -77,7 +114,7 @@
           :message (str (str/upper-case level) "  " title
                         (when gone? (str ", was line " line)) ", since " baseline-name
                         (apply str (for [{:keys [sign text]} lines] (str "\n" sign " " text)))
-                        "\n" text)})))
+                        "\n" text (when example (str "\n" example)))})))
 
 (defn lenses
   "One line for each place CHANGES touch: [{:line :title}]."
