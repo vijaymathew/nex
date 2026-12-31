@@ -1,5 +1,5 @@
-// Nex for VS Code: starts `nex lsp` for errors, proofs, formatting and the
-// outline, and drives a `nex` REPL in the integrated terminal.
+// Nex for VS Code: starts `nex lsp` for errors, proofs, contract changes,
+// formatting and the outline, and drives a `nex` REPL in the integrated terminal.
 
 const path = require('path');
 const vscode = require('vscode');
@@ -77,6 +77,7 @@ async function stopLanguageServer() {
 async function restartLanguageServer() {
   await stopLanguageServer();
   await startLanguageServer();
+  if (client) compareAll();
 }
 
 // --- Proofs ----------------------------------------------------------------
@@ -116,6 +117,106 @@ async function verifyFile() {
 
 function verifySaved(doc) {
   if (doc.languageId === 'nex' && settings().get('verify.onSave')) verify(doc.uri, true);
+}
+
+// --- Contract changes ------------------------------------------------------
+
+// The server compares a document's contracts with a baseline: the last
+// commit, which only this side knows of, or for NAME.candidate.nex, which
+// nex-repair leaves, NAME.nex. It then keeps up with the edits. A new commit
+// is a new baseline.
+
+const compared = new Set(); // the uris, as text, of the documents compared
+const watched = new Set(); // the git repositories whose commits are followed
+
+async function repositoryOf(uri) {
+  const extension = vscode.extensions.getExtension('vscode.git');
+  if (!extension) return undefined;
+  try {
+    const git = (await extension.activate()).getAPI(1);
+    const repository = await git.openRepository(uri) || git.getRepository(uri);
+    if (repository && !watched.has(repository)) {
+      watched.add(repository);
+      let commit = repository.state.HEAD && repository.state.HEAD.commit;
+      repository.state.onDidChange(() => {
+        const now = repository.state.HEAD && repository.state.HEAD.commit;
+        if (now === commit) return;
+        commit = now;
+        compareAll();
+      });
+    }
+    return repository;
+  } catch (_) {
+    return undefined; // git is turned off
+  }
+}
+
+async function baselineOf(uri) {
+  if (uri.fsPath.endsWith('.candidate.nex')) return {}; // the server knows
+  const repository = await repositoryOf(uri);
+  if (!repository) return undefined;
+  try {
+    return { text: await repository.show('HEAD', uri.fsPath), name: 'the last commit' };
+  } catch (_) {
+    return undefined; // not committed yet
+  }
+}
+
+function askContracts(uri, options) {
+  return client.sendRequest('workspace/executeCommand', {
+    command: 'nex.server.contracts',
+    arguments: [client.code2ProtocolConverter.asUri(uri), options]
+  });
+}
+
+async function compareContracts(uri, quiet) {
+  if (!client) {
+    if (!quiet) vscode.window.showWarningMessage('Nex: the language server is not running.');
+    return;
+  }
+  const baseline = await baselineOf(uri);
+  try {
+    if (!baseline) {
+      if (compared.delete(uri.toString())) await askContracts(uri, { off: true });
+      if (!quiet) {
+        vscode.window.showInformationMessage(
+          'Nex: this file is in no commit yet, so there is nothing to compare its contracts with.');
+      }
+      return;
+    }
+    compared.add(uri.toString());
+    const summary = await askContracts(uri, baseline);
+    if (!quiet && summary && summary.message) {
+      if (summary.status === 'ok' || summary.status === 'to-decide') {
+        vscode.window.setStatusBarMessage(`Nex: ${summary.message}`, 10000);
+      } else {
+        vscode.window.showWarningMessage(`Nex: ${summary.message}`);
+      }
+    }
+  } catch (err) {
+    if (!quiet) vscode.window.showErrorMessage(`Nex: could not compare the contracts (${err.message || err}).`);
+  }
+}
+
+function compareAll() {
+  for (const uri of compared) compareContracts(vscode.Uri.parse(uri), true);
+}
+
+async function showContracts() {
+  const editor = vscode.window.activeTextEditor;
+  if (editor && editor.document.languageId === 'nex') await compareContracts(editor.document.uri, false);
+}
+
+async function hideContracts() {
+  const editor = vscode.window.activeTextEditor;
+  if (!client || !editor || !compared.delete(editor.document.uri.toString())) return;
+  await askContracts(editor.document.uri, { off: true });
+}
+
+function contractsOpened(doc) {
+  if (doc.languageId === 'nex' && doc.uri.scheme === 'file' && settings().get('contracts.show')) {
+    compareContracts(doc.uri, true);
+  }
 }
 
 // --- REPL ------------------------------------------------------------------
@@ -206,6 +307,10 @@ async function activate(context) {
     vscode.commands.registerCommand('nex.runFile', runFile),
     vscode.commands.registerCommand('nex.verifyFile', verifyFile),
     vscode.workspace.onDidSaveTextDocument(verifySaved),
+    vscode.commands.registerCommand('nex.showContracts', showContracts),
+    vscode.commands.registerCommand('nex.hideContracts', hideContracts),
+    vscode.workspace.onDidOpenTextDocument(contractsOpened),
+    vscode.workspace.onDidCloseTextDocument((doc) => compared.delete(doc.uri.toString())),
     vscode.commands.registerCommand('nex.startRepl', startRepl),
     vscode.commands.registerCommand('nex.sendSelection', sendSelection),
     vscode.commands.registerCommand('nex.loadFile', loadFile),
@@ -220,6 +325,7 @@ async function activate(context) {
     })
   );
   await startLanguageServer();
+  if (client) vscode.workspace.textDocuments.forEach(contractsOpened);
 }
 
 function deactivate() {

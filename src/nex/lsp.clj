@@ -14,9 +14,11 @@
      where one is expected, and the names in scope elsewhere;
    - proofs, when the client asks with the command nex.server.verify: what
      `nex verify` does not prove, as diagnostics, and a code lens at each
-     routine (nex.lsp-verify).
+     routine (nex.lsp-verify);
+   - contract changes from a baseline the client gives with the command
+     nex.server.contracts, kept up to date as you type (nex.lsp-contracts).
 
-   Everything but that runs on one worker thread, in the order messages arrive, so
+   Everything but the proofs runs on one worker thread, in the order messages arrive, so
    the parser and type checker are never used from two threads at once.
    stdout carries only protocol messages: anything else the program prints
    goes to stderr, which editors show as the server's log."
@@ -26,6 +28,7 @@
             [clojure.walk]
             [nex.compiler.jvm.file :as jvm-file]
             [nex.fmt :as fmt]
+            [nex.lsp-contracts :as lsp-contracts]
             [nex.lsp-verify :as lsp-verify]
             [nex.parser :as parser]
             [nex.predeclared :as predeclared]
@@ -334,6 +337,18 @@
   "uri -> the results of its last `nex verify` (nex.lsp-verify/shown)."
   (atom {}))
 
+(def ^:private baselines
+  "uri -> what its contracts are compared with (nex.lsp-contracts/baseline)."
+  (atom {}))
+
+(def ^:private contracts
+  "uri -> how they differ, in its last version that parsed: {:lines :items
+   :lenses}."
+  (atom {}))
+
+(defn- shown-contracts [uri lines]
+  (lsp-verify/shown (get @contracts uri) lines))
+
 (defn- shown-proofs [uri lines]
   (lsp-verify/shown (get @proofs uri) lines))
 
@@ -341,7 +356,8 @@
   (let [lines (text-lines text)
         diags (mapv #(diagnostic lines %)
                     (concat (check-document! uri text version)
-                            (map #(assoc % :source "nex verify") (:items (shown-proofs uri lines)))))]
+                            (map #(assoc % :source "nex verify") (:items (shown-proofs uri lines)))
+                            (map #(assoc % :source "nex contracts") (:items (shown-contracts uri lines)))))]
     (notify! "textDocument/publishDiagnostics"
              (cond-> {:uri uri :diagnostics diags}
                version (assoc :version version)))))
@@ -1260,15 +1276,24 @@
 (defn- code-lenses [uri]
   (when-let [{:keys [text]} (get @documents uri)]
     (let [lines (text-lines text)]
-      (vec (for [{:keys [line title]} (:lenses (shown-proofs uri lines))]
-             {:range (line-range lines line nil nil)
-              :command {:title title :command lsp-verify/command :arguments [uri]}})))))
+      (vec (concat
+            (for [{:keys [line title]} (:lenses (shown-proofs uri lines))]
+              {:range (line-range lines line nil nil)
+               :command {:title title :command lsp-verify/command :arguments [uri]}})
+            ;; text only: there is nothing to run
+            (for [{:keys [line title]} (:lenses (shown-contracts uri lines))]
+              {:range (line-range lines line nil nil)
+               :command {:title title :command ""}}))))))
 
 (def ^:private client-refreshes-lenses?
   "Whether the client can be asked to ask for code lenses again."
   (atom false))
 
 (def ^:private refreshes (atom 0))
+
+(defn- refresh-lenses! []
+  (when @client-refreshes-lenses?
+    (send! {:id (str "lenses-" (swap! refreshes inc)) :method "workspace/codeLens/refresh"})))
 
 (declare on-worker)
 
@@ -1283,8 +1308,7 @@
                                :items (lsp-verify/items report)
                                :lenses (lsp-verify/lenses report)}))
     (publish-diagnostics! uri (:text doc) (:version doc))
-    (when @client-refreshes-lenses?
-      (send! {:id (str "lenses-" (swap! refreshes inc)) :method "workspace/codeLens/refresh"}))))
+    (refresh-lenses!)))
 
 (defn- run-verify!
   "Verify URI's document, and answer the request ID when that is over with
@@ -1308,6 +1332,53 @@
                             (on-worker (fn []
                                          (when report (show-proofs! uri text report))
                                          (answer (lsp-verify/summary report)))))))))
+
+;;
+;; Contract changes (nex.lsp-contracts)
+;;
+
+(defn- compare-contracts!
+  "Compare URI's document with its baseline, show what changed, and return
+   nex.lsp-contracts/summary. While the document does not parse, what was
+   shown stays."
+  [uri]
+  (let [{:keys [text version]} (get @documents uri)
+        base (get @baselines uri)
+        before (get @contracts uri)
+        found (when (and text base)
+                (try
+                  (let [changes (binding [*out* *err*] (lsp-contracts/compare-with base (source-id uri) text))]
+                    {:shown {:live? true
+                             :lines (text-lines text)
+                             :items (lsp-contracts/items changes (:name base))
+                             :lenses (lsp-contracts/lenses changes)}
+                     :summary (lsp-contracts/summary changes (:name base))})
+                  (catch Throwable e
+                    (if (:baseline? (ex-data e))
+                      {:summary {:status "error" :message (ex-message e)}}
+                      {:shown before
+                       :summary {:status "error" :message "the contracts were not compared: the file has errors"}}))))]
+    (if-let [shown (:shown found)]
+      (swap! contracts assoc uri shown)
+      (swap! contracts dissoc uri))
+    (when (and text (not= before (:shown found)))
+      (publish-diagnostics! uri text version)
+      (refresh-lenses!))
+    (:summary found)))
+
+(defn- run-contracts!
+  "Do what nex.server.contracts asks, with OPTIONS, for URI's document, and
+   return its answer."
+  [uri options]
+  (let [base (when-not (:off options) (lsp-contracts/baseline (uri->path uri) options))]
+    (if base
+      (swap! baselines assoc uri base)
+      (swap! baselines dissoc uri))
+    (or (compare-contracts! uri)
+        (cond
+          (:off options) {:status "off" :message nil}
+          base {:status "not-open" :message nil}
+          :else {:status "no-baseline" :message "there is no earlier version to compare the contracts with"}))))
 
 ;;
 ;; Dispatch
@@ -1341,6 +1412,21 @@
                   (when (= version (:version doc))
                     (publish-diagnostics! uri (:text doc) (:version doc)))))))
 
+(def ^:private contracts-delay-ms
+  "How long typing must pause before contracts are compared: longer, as it
+   can take half a second for a large file."
+  700)
+
+(defn- schedule-contracts!
+  "Compare URI's contracts after DELAY-MS, unless it changes again first."
+  [uri delay-ms]
+  (when (get @baselines uri)
+    (let [version (:version (get @documents uri))]
+      (on-worker delay-ms
+                 #(when-let [doc (get @documents uri)]
+                    (when (= version (:version doc))
+                      (compare-contracts! uri)))))))
+
 (def ^:private shut-down? (atom false))
 
 (def server-capabilities
@@ -1350,7 +1436,7 @@
    :hoverProvider true
    :definitionProvider true
    :codeLensProvider {:resolveProvider false}
-   :executeCommandProvider {:commands [lsp-verify/command]}
+   :executeCommandProvider {:commands [lsp-verify/command lsp-contracts/command]}
    :completionProvider {:triggerCharacters ["."]}})
 
 (defn- handle-request [method params]
@@ -1369,6 +1455,10 @@
     "textDocument/definition" (definition (get-in params [:textDocument :uri]) (:position params))
     "textDocument/codeLens" (code-lenses (get-in params [:textDocument :uri]))
     "textDocument/completion" (completion (get-in params [:textDocument :uri]) (:position params))
+    "workspace/executeCommand" (let [[uri options] (:arguments params)]
+                                 (if (= lsp-contracts/command (:command params))
+                                   (run-contracts! uri options)
+                                   ::unknown))
     ::unknown))
 
 (defn- handle-notification [method params]
@@ -1377,13 +1467,15 @@
       "textDocument/didOpen"
       (let [{:keys [text version]} (:textDocument params)]
         (swap! documents assoc uri {:text text :version version})
-        (schedule-check! uri 0))
+        (schedule-check! uri 0)
+        (schedule-contracts! uri 0))
 
       "textDocument/didChange"
       ;; Full sync: the last change carries the whole text.
       (when-let [text (:text (last (:contentChanges params)))]
         (swap! documents assoc uri {:text text :version (get-in params [:textDocument :version])})
-        (schedule-check! uri check-delay-ms))
+        (schedule-check! uri check-delay-ms)
+        (schedule-contracts! uri contracts-delay-ms))
 
       "textDocument/didSave"
       ;; Interned files are read from disk, so a save can change what any
@@ -1391,12 +1483,16 @@
       (doseq [[u {:keys [text]}] @documents]
         (when (and (not= u uri) (re-find #"(?m)^\s*intern\b" text))
           (swap! proofs (fn [ps] (cond-> ps (ps u) (assoc-in [u :stale?] true)))))
-        (schedule-check! u 0))
+        (lsp-contracts/forget-baseline!)
+        (schedule-check! u 0)
+        (schedule-contracts! u 0))
 
       "textDocument/didClose"
       (do (lsp-verify/cancel! uri)
           (swap! documents dissoc uri)
           (swap! proofs dissoc uri)
+          (swap! baselines dissoc uri)
+          (swap! contracts dissoc uri)
           (swap! last-symbols dissoc uri)
           (swap! programs dissoc uri)
           (swap! checked-versions dissoc uri)

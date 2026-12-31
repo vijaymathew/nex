@@ -593,7 +593,7 @@ feature a name calls); go to definition, into interned files too; completion (th
 value after `.`, and the names in scope elsewhere); formatting
 (`nex format`); an outline of classes, features and functions; and, when
 asked, [what `nex verify` proves](docs/cmd/other.md#proofs-in-the-editor) of
-each routine.
+each routine and [how its contracts changed](docs/cmd/other.md#contract-changes-in-the-editor).
 
 ### VS Code
 

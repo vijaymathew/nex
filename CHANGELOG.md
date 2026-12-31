@@ -21,7 +21,11 @@
   show what is not proved where it is, with a line above each routine that
   says how it did. In VS Code: *Nex: Verify File*, or at each save with
   `nex.verify.onSave`. Other editors send `nex.server.verify`. See
-  docs/cmd/other.md. Step 8, part 1, of docs/proposals/verified-repair.md.
+  docs/cmd/other.md. Step 8 of docs/proposals/verified-repair.md.
+- **Contract changes in the editor.** *Nex: Show Contract Changes* in VS
+  Code marks, as you type, each change since the last commit that touches
+  what callers rely on. Other editors send `nex.server.contracts` with the
+  text or file to compare with.
 - **`nex weak FILE` looks for contracts that say too little.** It changes
   the body of each proved routine in small ways, and shows a changed body
   that is proved too and does something else when run, with a call that

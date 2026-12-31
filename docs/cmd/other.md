@@ -18,7 +18,7 @@ run by hand. An editor that speaks LSP gets:
   elsewhere;
 - formatting, as [`nex format`](format.md) does;
 - an outline of classes, features and functions;
-- proofs, when asked: see below.
+- proofs, and changes to contracts, when asked: see below.
 
 ### Proofs in the editor
 
@@ -57,6 +57,29 @@ The answer, when the run is over, has `status` (as in the
 `crashed` or `cancelled`), a `message`, and the counts `proved`, `failed`,
 `unknown` and `gaps`. A second argument `{"quiet": true}` keeps the server
 from also showing a message when the file could not be verified.
+
+### Contract changes in the editor
+
+The command `nex.server.contracts` shows which changes to a document touch
+what callers rely on, as [`nex contracts`](contracts.md) does. Each is shown
+at its line, with the clauses that went and came: a **locked** one as a
+warning, a **proposed** one as information. Above each routine or class
+that has one, a code lens says what it means for callers. Bodies and other
+free changes are not shown. It keeps up as you type, before you save.
+
+It takes the document's uri and what to compare with:
+
+| Second argument | Compared with |
+|---|---|
+| `{"text": "...", "name": "the last commit"}` | This text, which goes by that name |
+| `{"path": "/full/path/old.nex"}` | That file |
+| `{}` | `NAME.nex`, for `NAME.candidate.nex`, which [`nex-repair`](../../tools/nex-repair/README.md) leaves |
+| `{"off": true}` | Nothing: show no changes any more |
+
+Nex knows nothing of git: VS Code's *Nex: Show Contract Changes* gets the
+last commit and sends it. The answer has `status` (`ok`, `to-decide`,
+`no-baseline`, `not-open`, `off` or `error`), a `message`, and the counts
+`locked` and `proposed`.
 
 See Editor Support in the project's [README](../../README.md#editor-support)
 for setting up VS Code, Emacs and other editors.

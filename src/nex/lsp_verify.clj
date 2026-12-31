@@ -185,12 +185,13 @@
 (defn shown
   "What to show in a document whose lines are NOW: {:items :lenses}, for
    RESULTS, {:lines those verified, :items (items) :lenses (lenses) :stale?
-   whether something else was saved since}. What is not in the edited part
-   stays where its line went, and says that it is from before."
-  [{:keys [lines stale?] :as results} now]
+   whether something else was saved since, :live? whether they keep up with
+   the edits by themselves}. What is not in the edited part stays where its
+   line went, and, unless live, says that it is from before."
+  [{:keys [lines stale? live?] :as results} now]
   (when results
     (let [move (moved lines now)
-          old? (or stale? (not= lines now))]
+          old? (and (not live?) (or stale? (not= lines now)))]
       {:items (cond->> (at-new-lines move (:items results))
                 old? (mapv #(update % :message str "\n(before the last edits: save and verify again)")))
        :lenses (cond->> (at-new-lines move (:lenses results))
