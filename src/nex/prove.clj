@@ -1871,6 +1871,43 @@
                  e
                  {:sort :bool :term "false" :opaque (or (:opaque e) (:condition c))})}))))
 
+(declare fits?)
+
+(defn- ask-precondition!
+  "Where the call NODE of ROUTINE, with argument terms ARGS, is about to
+   run, where GUARD holds: for each clause of its precondition nex verify
+   could not prove of the call by itself (:unsettled, a set of [node
+   condition]), an obligation of :kind :call-require that it holds. Asked
+   before anything is assumed of the call, since what is known after it is
+   known only because the clause held. Each operation in the clause that
+   may raise is an obligation of the same clause too. nex.verify takes these out again: they settle the call,
+   and are none of the routine's own. ON: see call-contract."
+  [ctx node routine args guard mode on]
+  (when (and (seq (:unsettled ctx)) (= :check mode) routine
+             (not (:validating ctx)) (not (:inherited ctx)))
+    (doseq [{:keys [condition from]} (:require routine)
+            :when (and condition (not from) (contains? (:unsettled ctx) [node condition]))]
+      (let [info {:kind :call-require :node node :clause condition}
+            missing #(oblige-only! ctx guard "false" (assoc info :opaque condition))]
+        (if-not (and (fits? routine args) (not (writes? ctx condition false)))
+          (missing)
+          (let [st (cond-> (callee-state ctx routine args guard)
+                     (:this on) (assoc-in [:store "this"] (:this on))
+                     (:this on) (assoc-in [:sorts "this"] [:ref (:class on)]))
+                heap @(:heap ctx)
+                assumes @(:assumes ctx)
+                parts (atom [])
+                sub (assoc ctx :contracts {} :class (:class on) :locals {} :unsettled nil
+                           :obligations parts :unfollowed (atom []) :loops (atom []))
+                e (bool-or-fresh sub st condition guard :check)]
+            (reset! (:heap ctx) heap)
+            (doseq [o @parts]
+              (swap! (:obligations ctx) conj (merge o info)))
+            (if (:opaque e)
+              (missing)
+              (oblige-only! ctx guard (:term e) info))
+            (reset! (:assumes ctx) assumes)))))))
+
 (defn- unify
   "B, the bindings {name sort} of type parameters, with those that make
    KIND, a parameter's, the sort S of its argument; nil when none do."
@@ -1995,6 +2032,9 @@
             ;; what may run in its place
             :versions (versions ctx c m)}
         checked? (and qualified? (not (:validating ctx)) (some? routine))]
+    ;; its own `require`, or the nearest it inherits: an override accepts
+    ;; more, so either is enough
+    (ask-precondition! ctx node routine args guard mode {:this this :class (or rc c)})
     (when checked?
       (if (= :check mode)
         (invariant! ctx this c (invariant-below ctx c) guard :check :call-invariant node)
@@ -2257,7 +2297,8 @@
       (and (:lemma? routine) (fits? routine args)) (lemma-call ctx node routine args guard)
       (:lemma? routine) (finish-call ctx node routine args guard)
       :else
-      (or (defined-call ctx node routine args guard)
+      (or (ask-precondition! ctx node routine args guard mode nil)
+          (defined-call ctx node routine args guard)
           (inlined ctx node routine args guard)
           (finish-call ctx node routine args guard)))))
 
@@ -3309,6 +3350,7 @@
                           o (new-object! ctx c)
                           forget #(forget! ctx node (call-summary ctx node (when routine0 [routine0]))
                                            (:term o) (vec as))]
+                      (ask-precondition! ctx node routine as guard mode {:this (:term o) :class (or rc c)})
                       (if (fits? routine as)
                         (call-contract ctx node routine as nil guard forget
                                        {:this (:term o) :class (or rc c) :require? true})
@@ -4198,6 +4240,8 @@
              :loops (atom []) :fresh (atom 0) :origins (atom {}) :contracts contracts
              :classes classes :class this-class :routines (or (:routines opts) {})
              :routine routine :summaries (:summaries opts)
+             ;; the clauses of calls to settle (ask-precondition!)
+             :unsettled (:unsettled opts)
              ;; the `fn` literals: a function value may be any of them
              :closures (:closures opts)
              :effect-of (:effect-of opts) :implicit? (:implicit? opts)

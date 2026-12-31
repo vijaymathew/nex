@@ -11,6 +11,19 @@
   whether what is found matters.
   40 small tasks in tools/nex-repair/bench measure how well it does.
 
+- **`nex verify` proves more calls.** A call's precondition is now also
+  asked where the proof of the routine it is in reaches the call, so what
+  that proof knows counts: the invariants of `this` and of other objects,
+  class constants, and what the statements before the call did. A
+  constructor with a `require` can now be proved where a method calls it. A
+  constant in a callee's `require`, such as `LIMIT` or `Account.LIMIT`, is
+  read as its value in a program's own statements too.
+- **Fixed: `nex weak` took a routine for proved** when a call in it was
+  not. Such a routine is now skipped, as docs/cmd/weak.md says.
+- **Fixed: `intern Helper` could load the wrong file.** A `helper.nex` in
+  the folder `nex` was started from won over the one beside the file that
+  interns it. The one beside it is now looked for first.
+
 - **Fixed: an empty `rescue`** stopped a program from starting, with a
   `ClassFormatError`.
 - **Fixed: relative paths given to Java code.** `nex` runs the JVM in the

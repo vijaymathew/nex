@@ -55,7 +55,7 @@ create Program      -- the same running program
 | `env` | `name: String` | `String` | The environment variable `name`, or `""` when it is not set. |
 | `has_env` | `name: String` | `Boolean` | Whether the environment variable `name` is set. |
 | `pid` | none | `Integer` | The program's process id. |
-| `working_directory` | none | `String` | The folder the program was started from. (The `nex` launcher runs the JVM from its own installation folder and records yours in `NEX_USER_DIR`; this answers with yours.) |
+| `working_directory` | none | `String` | The folder the program was started from. |
 | `exit` | `code: Integer` | `Void` | End the program now with exit status `code`. |
 
 The running program's environment cannot be changed from the JVM, so there is

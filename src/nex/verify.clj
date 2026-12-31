@@ -45,14 +45,14 @@
 (defn obligations
   "One obligation for each clause of the precondition of each of CALL-SITES
    (nex.typechecker/record-call-site!): the site, with the clause's :label
-   and :condition and its :clause index."
+   and :condition, the clause as :written, and its :clause index."
   [call-sites]
   (vec (for [site call-sites
-             [i {:keys [label condition]}] (map-indexed vector (:assertions site))
+             [i {:keys [label condition written]}] (map-indexed vector (:assertions site))
              :when condition]
          (-> site
              (dissoc :assertions)
-             (assoc :label label :condition condition :clause i
+             (assoc :label label :condition condition :written (or written condition) :clause i
                     :in-caller-terms (get (:in-caller-terms site) i))))))
 
 ;; ---------------------------------------------------------------------------
@@ -530,7 +530,7 @@
    (nex.confirm/runner) is given: failed when the run breaks O, else
    unknown still, with the run as :run in its reason."
   [o r model runner]
-  (if (and runner (runnable? r) (not (:ghost? o)))
+  (if (and runner (runnable? r) (not (:ghost? o)) (not= :call-require (:kind o)))
     (let [run (confirm/run-function runner (:name r) model)
           broke? (and (not (:skipped run)) (confirm/breaks? o run))]
       (cond-> (assoc-in o [:reason :run] (confirm/summary run broke?))
@@ -573,6 +573,7 @@
                                 (for [[[i j :as place] q] asked
                                       :let [r (:routine (get proofs i))]
                                       :when (and (runnable? r)
+                                                 (not= :call-require (:kind (get-in proofs [i :obligations j])))
                                                  (= :sat (:status (get by-place place))))]
                                   [place q (map :name (:params r))])))]
     (vec (for [[i p] (map-indexed vector proofs)]
@@ -719,6 +720,32 @@
                                                   (= :unsat (get ends i)) :never-ends)))
                       proofs))))
 
+(defn- without-call-requires
+  "PROOF (ask-z3's) with the obligations that ask whether a call meets its
+   callee's precondition (nex.prove/ask-precondition!) apart, as
+   :call-requires: they settle calls, and are none of the routine's own."
+  [proof]
+  (let [{asked true own false} (group-by #(= :call-require (:kind %)) (:obligations proof))]
+    (assoc proof :obligations (vec own) :call-requires (vec asked))))
+
+(defn- caller-of
+  "The routine R as a call site names its :caller."
+  [{:keys [kind class name]}]
+  (if (= :function kind) [:function name] [kind class name]))
+
+(defn- settled-calls
+  "Of PROOFS (prove-routines'), the clauses of calls they show hold: a set of
+   [caller node condition]. Each place a routine's proof reaches the call
+   asks it, so all of them must be proved. One resting on ghost code or a
+   lemma that is not itself proved, which no run checks, shows nothing."
+  [proofs]
+  (into #{}
+        (for [{:keys [routine call-requires ghost-unproved lemma-notes lemma-unproved]} proofs
+              :when (and (:entry? routine) (not ghost-unproved) (empty? lemma-notes) (not lemma-unproved))
+              [[node clause] asked] (group-by (juxt :node :clause) call-requires)
+              :when (every? #(= :proved (:result %)) asked)]
+          [(caller-of routine) node clause])))
+
 (defn prove-routines
   "Each routine of ROUTINES (nex.typechecker/record-routine!) that
    nex.prove can prove, with its obligations proved by Z3 at Z3-PATH:
@@ -736,13 +763,16 @@
    :defs-used, and :definition-notes, which says why a function it calls
    is not used so. Without Z3, nil. A CTX with :only, a set of routine-keys,
    proves those routines, and the functions whose definitions their proofs
-   may use."
+   may use. With :unsettled, a set of [node condition], the clauses of calls
+   (unsettled-clauses) to ask of the routines they are in, those found to
+   hold are the result's metadata, :settled (settled-calls)."
   ([routines z3-path] (prove-routines routines z3-path nil nil))
   ([routines z3-path runner] (prove-routines routines z3-path runner nil))
   ([routines z3-path runner ctx]
   (when z3-path
     (let [contracts (into {} (keep (fn [r] (when (= :function (:kind r)) [(:name r) r]))) routines)
           opts (assoc (prove-options ctx)
+                      :unsettled (:unsettled ctx)
                       ;; the routines of the program's classes, by kind, class and name
                       :routines (reduce (fn [m r]
                                           (if (#{:method :constructor} (:kind r))
@@ -769,10 +799,10 @@
                                   (and (= :function (:kind r)) (contains? reached (:name r))))))
                     (constantly true))
           prove-some (fn [rs defs]
-                       (ask-z3 (vec (for [r rs :when (and (prove/in-scope? r) (wanted? r))]
+                       (mapv without-call-requires (ask-z3 (vec (for [r rs :when (and (prove/in-scope? r) (wanted? r))]
                                       (assoc (prove/obligations r contracts (assoc opts :definitions defs :own (own-of r)))
                                              :routine r)))
-                               z3-path runner))
+                               z3-path runner)))
           pure? (:pure? opts)]
       (loop [proofs (prove-some routines {}) defs {} why {} pass 1]
         (let [by-key (into {} (map (fn [p] [(routine-key (:routine p)) p]) proofs))
@@ -814,8 +844,8 @@
           (if (seq again)
             (let [redone (into {} (map (fn [p] [(routine-key (:routine p)) p]) (prove-some again defs)))]
               (recur (mapv #(get redone (routine-key (:routine %)) %) proofs) defs why (inc pass)))
-            (vec (for [p (ask-unreached proofs z3-path)
-                       :when (or (seq (:obligations p)) (seq (:unfollowed p)) (seq (:loops p)) (:unreached p))]
+            (let [noted
+                  (for [p (ask-unreached proofs z3-path)]
                    (assoc p :definition-notes
                           (vec (for [n (sort (:called p))
                                      :when (and (not ((own-of (:routine p)) n))
@@ -832,7 +862,12 @@
                           :lemma-unproved (when (:lemma? (:routine p))
                                             (get unproved (:name (:routine p))))
                           ;; a lemma's ghost code is part of its own proof
-                          :ghost-unproved (when-not (:lemma? (:routine p)) (ghost-failure p))))))))))))
+                          :ghost-unproved (when-not (:lemma? (:routine p)) (ghost-failure p))))]
+              (with-meta
+                (vec (for [p noted
+                           :when (or (seq (:obligations p)) (seq (:unfollowed p)) (seq (:loops p)) (:unreached p))]
+                       (dissoc p :call-requires)))
+                {:settled (settled-calls noted)})))))))))
 
 (defn- site-key [o] [(:line o) (:column o) (:callee o)])
 
@@ -852,15 +887,19 @@
        (sort-by (juxt :line :column :clause))
        vec)))
 
+(defn- as-call
+  "CLAUSES, the results of one call's, as a call: with the worst of them."
+  [clauses]
+  {:result (:result (apply max-key (comp severity :result) (reverse clauses)))
+   :clauses (vec clauses)})
+
 (defn calls
   "RESULTS grouped by call, in the order of the file: {:result r :clauses
    results}, R being the worst result of its clauses."
   [results]
   (->> results
        (partition-by site-key)
-       (mapv (fn [clauses]
-               {:result (:result (apply max-key (comp severity :result) (reverse clauses)))
-                :clauses (vec clauses)}))))
+       (mapv as-call)))
 
 ;; ---------------------------------------------------------------------------
 ;; The report
@@ -883,8 +922,8 @@
       text)))
 
 (defn- clause-text
-  [{:keys [label condition]}]
-  (let [text (or (source condition) "...")]
+  [{:keys [label condition written]}]
+  (let [text (or (source (or written condition)) "...")]
     (if label (str label ": " text) text)))
 
 (defn- full-range?
@@ -1440,6 +1479,42 @@
   ([call-sites purity effects z3-path runner]
    (calls (results (obligations call-sites) (context (or purity {}) effects) z3-path runner))))
 
+(defn- unsettled-clauses
+  "The clauses of CALLS (calls) left unknown, in a routine, as prove-routines
+   takes them: a set of [node condition]. Not a call with no line of its
+   own, which cannot be told from another written the same."
+  [calls]
+  (into #{} (for [{:keys [clauses]} calls
+                  {:keys [result caller node written]} clauses
+                  :when (and (= :unknown result) caller (:dbg/line node))]
+              [node written])))
+
+(defn- settle-calls
+  "CALLS with each clause left unknown that PROOFS (prove-routines, given
+   unsettled-clauses) show holds, proved by Z3."
+  [calls proofs]
+  (let [settled (:settled (meta proofs))
+        settle (fn [{:keys [result caller node written] :as c}]
+                 (if (and (= :unknown result) (contains? settled [caller node written]))
+                   (-> c (assoc :result :proved :reason {:why :z3}) (dissoc :model :values :query :run))
+                   c))]
+    (if (empty? settled)
+      calls
+      (mapv (fn [{:keys [clauses]}] (as-call (mapv settle clauses))) calls))))
+
+(defn- calls-and-proofs
+  "[calls proofs]: the calls of CALL-SITES (verify-call-sites) and the proofs
+   of ROUTINES (prove-routines, which CTX is for), each with its runner. A call is checked by itself
+   first, with what the type checker knows at it; what that leaves unknown
+   is asked again where the proof of the routine it is in reaches it, which
+   knows more: the routine's `require`, its objects' invariants, and what
+   the statements before the call did."
+  [call-sites routines purity effects z3-path {:keys [calls-runner runner]} ctx]
+  (let [calls (verify-call-sites call-sites purity effects z3-path calls-runner)
+        proofs (prove-routines routines z3-path runner
+                               (assoc ctx :unsettled (unsettled-clauses calls)))]
+    [(settle-calls calls proofs) proofs]))
+
 (defn verify-data
   "Verify the calls and the routines in the Nex file at PATH, and print
    nothing: {:calls (calls) :routines (prove-routines) :unchecked
@@ -1455,8 +1530,8 @@
         z3-version (when z3 (z3/version (:path z3)))
         z3-path (when z3-version (:path z3))
         runner (when z3-path (confirm/runner prepared routines))
-        calls (verify-call-sites call-sites purity effects z3-path runner)
-        proofs (prove-routines routines z3-path runner (context (or purity {}) effects))]
+        [calls proofs] (calls-and-proofs call-sites routines purity effects z3-path {:calls-runner runner :runner runner}
+                                         (context (or purity {}) effects))]
     {:calls calls
      :routines proofs
      :unchecked (if z3-path (unchecked-routines routines) [])
@@ -1479,9 +1554,10 @@
   (let [caller-of (fn [[kind _ n :as key]] (if (= :function kind) [:function n] key))
         keys (set keys)
         callers (set (map caller-of keys))
-        calls (group-by :caller (verify-call-sites (filter #(callers (:caller %)) call-sites) purity effects z3-path))
-        proofs (group-by #(routine-key (:routine %))
-                         (prove-routines routines z3-path runner (assoc (context (or purity {}) effects) :only keys)))]
+        [calls proofs] (calls-and-proofs (filter #(callers (:caller %)) call-sites) routines purity effects z3-path {:runner runner}
+                                         (assoc (context (or purity {}) effects) :only keys))
+        calls (group-by #(:caller (first (:clauses %))) calls)
+        proofs (group-by #(routine-key (:routine %)) proofs)]
     (into {}
           (for [r routines
                 :let [key (routine-key r)

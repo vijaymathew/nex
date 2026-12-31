@@ -23,4 +23,5 @@ classes](exceptions.md), is interned automatically into any program that has a
 
 - Library pages state their platform scope explicitly
 - Load library classes with `intern path/Class_Name`
-- File lookup follows the current `intern` resolver: loaded file directory, current working directory, then `~/.nex/deps`
+- `intern Class_Name` looks in the folder of the file it is written in, then in the folder `nex` was started from, then in `~/.nex/deps`
+- `intern path/Class_Name` looks in `lib/path` under those two folders, then in Nex's own `lib/`, then in `~/.nex/deps`

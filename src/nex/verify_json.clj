@@ -128,7 +128,7 @@
   "Call C (nex.verify/calls), named ID, in the routine named CALLER."
   [{:keys [result clauses]} id caller]
   (let [{:keys [line column callee node reached?]} (first clauses)
-        texts (map #(or (:label %) (verify/source (:condition %)) "...") clauses)]
+        texts (map #(or (:label %) (verify/source (or (:written %) (:condition %))) "...") clauses)]
     (obj "id" id
          "caller" caller
          "callee" callee
@@ -140,7 +140,7 @@
          "clauses" (mapv (fn [c cid]
                            (obj "id" cid
                                 "label" (:label c)
-                                "source" (verify/source (:condition c))
+                                "source" (verify/source (or (:written c) (:condition c)))
                                 "result" (name (:result c))
                                 "reason" (if (= :proved (:result c)) ::none (clause-reason c))))
                          clauses

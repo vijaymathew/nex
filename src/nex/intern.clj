@@ -71,8 +71,6 @@
       Returns the absolute path if found, otherwise throws an exception."
   [ctx path class-name]
   (let [filenames (intern-filenames class-name)
-        current-root (System/getenv "NEX_USER_DIR")
-        current-dir (map #(str (clojure.java.io/file current-root %)) filenames)
         local-roots (intern-search-roots ctx)
         local-direct (mapcat (fn [root]
                                (map #(str (clojure.java.io/file root %)) filenames))
@@ -103,8 +101,10 @@
            ;; the module's bare filename (e.g. examples/http_server.nex) would
            ;; shadow the real library module.
         locations (vec (if (seq path)
-                         (concat local-lib shipped-lib home-deps current-dir local-direct)
-                         (concat current-dir local-direct home-deps)))
+                         (concat local-lib shipped-lib home-deps local-direct)
+                         ;; beside the file that interns it first, wherever
+                         ;; nex was started (intern-search-roots)
+                         (concat local-direct home-deps)))
         found (first (filter #(-> % clojure.java.io/file .exists) locations))]
     (if found
       found
