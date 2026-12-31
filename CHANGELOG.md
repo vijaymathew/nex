@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.8 - 2026-12-31
+
 - **`nex-repair`**, a separate program in tools/nex-repair, asks Claude,
   or an OpenAI model, to repair a file until `nex verify` proves it and `nex check --strict` finds
   nothing. A change to a contract callers rely on is put to you, and the
