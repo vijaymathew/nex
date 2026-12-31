@@ -46,8 +46,7 @@ set "NEX_CP="
 for /f "usebackq delims=" %%L in ("%NEX_HOME%\classpath") do call :add_to_cp "%NEX_HOME%\%%L"
 
 rem The value of the last --classpath option, if any, with each relative
-rem entry made absolute: the JVM runs in NEX_HOME, but the entries are
-rem relative to the folder nex was started from. It goes on the real JVM
+rem entry made absolute. It goes on the real JVM
 rem classpath from process start, so both compile-time interop resolution
 rem and runtime class linkage see it; nex.cli drops the option itself. Its
 rem entries are separated by ";", so it must be quoted:
@@ -73,9 +72,9 @@ for /f "eol=| tokens=1,* delims=;" %%A in ("%CLASSPATH_REST%") do (
 goto split_classpath
 :classpath_split
 
-rem Relative paths on the command line are resolved by nex.cli against this
-rem folder, since the JVM runs in NEX_HOME; programs see it as their working
-rem directory.
+rem The folder nex was started from. The JVM runs in it too, so that Java code
+rem a program calls (a JDBC driver, say) reads a relative path as the program
+rem does; nothing here may rely on being in NEX_HOME.
 set "NEX_USER_DIR=%CD%"
 set "USER_DIR_ARG=%CD%"
 if "%USER_DIR_ARG:~-1%"=="\" set "USER_DIR_ARG=%USER_DIR_ARG%."
@@ -84,11 +83,8 @@ rem Extra JVM options, written -J<option> as for bin/nex.
 if not defined J_OPTIONS set "J_OPTIONS=-J--enable-native-access=ALL-UNNAMED"
 set "JVM_OPTS=%J_OPTIONS:-J=%"
 
-pushd "%NEX_HOME%"
 "%JAVA_EXE%" -XX:+UseSerialGC %JVM_OPTS% "-Dnex.user.dir=%USER_DIR_ARG%" "-Dnex.home=%NEX_HOME%" -cp "%NEX_CP%%EXTRA_CP%" clojure.main -m nex.cli %*
-set "STATUS=%ERRORLEVEL%"
-popd
-exit /b %STATUS%
+exit /b %ERRORLEVEL%
 
 :add_to_cp
 if defined NEX_CP (set "NEX_CP=%NEX_CP%;%~1") else set "NEX_CP=%~1"

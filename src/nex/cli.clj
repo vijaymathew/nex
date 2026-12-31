@@ -1,8 +1,8 @@
 (ns nex.cli
   "The `nex` command. The launchers (bin/nex on Linux and macOS, bin/nex.cmd
    on Windows) only find Java and Nex, put Nex's jars and any `--classpath`
-   entries on the JVM classpath, and start this namespace from the Nex
-   installation folder with:
+   entries on the JVM classpath, and start this namespace, in the folder nex
+   was started from, with:
 
      -Dnex.user.dir=<the folder nex was started from>
      -Dnex.home=<the Nex installation folder>

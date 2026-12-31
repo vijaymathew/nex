@@ -28,7 +28,7 @@
 --
 -- PNG, JPEG, GIF and BMP files can be read and written. A PNG's transparency
 -- is kept both ways; the other formats are saved laid over white. A relative path is resolved against the directory `nex` was started
--- from (NEX_USER_DIR), not the Nex install directory the launcher runs in.
+-- from (NEX_USER_DIR).
 -- Import with `intern graphics/Picture` (graphics/Canvas interns it for you).
 
 intern graphics/Color

@@ -1337,11 +1337,8 @@
 
 (defn user-file
   "PATH as a java.io.File, a relative PATH resolved against the folder the
-   program was started from (the launcher's nex.user.dir / NEX_USER_DIR) rather than the JVM's own working
-   directory: the `nex` launcher runs the JVM from its installation folder, so
-   without this `create Path.make(\"notes.txt\").read_text` would look for
-   notes.txt there. A program run some other way (`java -jar`) has no
-   NEX_USER_DIR and is in its own folder already. Path strings themselves stay
+   program was started from (the launcher's nex.user.dir / NEX_USER_DIR). The
+   JVM runs there too, unless it was started some other way. Path strings themselves stay
    as written; only the file system access is resolved."
   ^java.io.File [path]
   (let [p (str path)
@@ -2033,10 +2030,9 @@
   (.pid (java.lang.ProcessHandle/current)))
 
 (defn nex-program-working-directory
-  "The folder the program was started from. The `nex` launcher runs the JVM
-   from its own installation folder and records the user's folder in
-   NEX_USER_DIR; a program run some other way (`java -jar`) is in its own
-   folder already."
+  "The folder the program was started from. The `nex` launcher records
+   it in NEX_USER_DIR; a program run some other way (`java -jar`) is in its
+   own folder already."
   []
   (let [d (System/getenv "NEX_USER_DIR")]
     (if (and d (not= d ""))

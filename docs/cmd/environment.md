@@ -2,9 +2,9 @@
 
 `nex` is a launcher script: `bin/nex` on Linux and macOS, `bin/nex.cmd` on
 Windows. It finds Java and the Nex installation, puts Nex's JAR files on the
-classpath, and starts the JVM. The JVM runs in the Nex installation folder,
-but every relative path on the command line is relative to the folder `nex`
-was started from, and programs see that folder as their working folder.
+classpath, and starts the JVM in the folder `nex` was started from. Every
+relative path, on the command line, in a program, or given to Java code the
+program calls, is relative to that folder.
 
 Nex needs Java 17 or later.
 

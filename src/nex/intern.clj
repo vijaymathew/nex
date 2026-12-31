@@ -44,9 +44,8 @@
       path-qualified module (`intern units/Money`), :debug-source has moved
       to account.nex's own path, so source-dir becomes lib/transactions —
       not the project root units/Money.nex is actually relative to. Without
-      user-dir, the only other root searched is `pwd`, which for a plain
-      `nex script.nex` invocation is NEX_HOME (the CLI `cd`s there before
-      starting the JVM), not the user's project directory. This only
+      user-dir, the only other root searched is `pwd`, which need not be the
+      user's project directory. This only
       appeared to work when an interned lib happened to sit in the very
       same directory as the module it, in turn, interned.
 

@@ -1849,7 +1849,7 @@ let t := create Thing")
             the script's, was current) lost the project root entirely once it
             needed a lib/<path> outside its own directory: source-dir pointed
             at the interning file's own directory and pwd resolved to
-            NEX_HOME (bin/nex cd's there before starting the JVM), so
+            another folder, so
             lib/transactions/account.nex could not reach lib/units/Money.nex."
     (let [tmp-dir (io/file (System/getProperty "java.io.tmpdir") (str "nex-nested-intern-" (System/nanoTime)))
           money-dir (io/file tmp-dir "lib" "units")

@@ -31,6 +31,8 @@ BASE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 if [[ -z "${NEX_HOME:-}" ]]; then
     NEX_HOME="$BASE_DIR"
+elif [[ -d "$NEX_HOME" ]]; then
+    NEX_HOME="$(cd "$NEX_HOME" && pwd)"
 fi
 if [[ ! -f "$NEX_HOME/nex.jar" && ! -f "$NEX_HOME/deps.edn" ]]; then
     echo "Error: no Nex installation found in $NEX_HOME" >&2
@@ -50,9 +52,9 @@ fi
 
 J_OPTIONS="${J_OPTIONS:--J--enable-native-access=ALL-UNNAMED}"
 
-# Relative paths on the command line are resolved by nex.cli against this
-# folder, since the JVM runs in NEX_HOME; programs see it as their working
-# directory.
+# The folder nex was started from. The JVM runs in it too, so that Java code
+# a program calls (a JDBC driver, say) reads a relative path as the program
+# does; nothing here may rely on being in NEX_HOME.
 export NEX_USER_DIR="$(pwd)"
 
 # A release lists its jars, relative to NEX_HOME, in $NEX_HOME/classpath.
@@ -174,8 +176,7 @@ train_jvm_cache() {
 }
 
 # The value of the last `--classpath ENTRIES` among the arguments, if any,
-# with each relative entry made absolute: the JVM runs in NEX_HOME, but the
-# entries are relative to the folder nex was started from. It goes on the
+# with each relative entry made absolute. It goes on the
 # real JVM classpath from process start, so both compile-time interop
 # resolution (Class/forName) and runtime class linkage see it — no dynamic
 # classloader trickery. nex.cli drops the option itself.
@@ -215,22 +216,23 @@ main() {
         # extra entries go without it rather than rebuilding it every time.
         [[ -z "$extra_cp" ]] && setup_jvm_cache
         local status=0
-        (cd "$NEX_HOME" && "$JAVA" -XX:+UseSerialGC "${NEX_CACHE_OPTS[@]}" "${java_opts[@]}" \
-            -cp "$NEX_CP${extra_cp:+:$extra_cp}" clojure.main -m nex.cli "$@") || status=$?
+        "$JAVA" -XX:+UseSerialGC "${NEX_CACHE_OPTS[@]}" "${java_opts[@]}" \
+            -cp "$NEX_CP${extra_cp:+:$extra_cp}" clojure.main -m nex.cli "$@" || status=$?
         if (( ${#NEX_CACHE_TRAIN[@]} > 0 )); then
             train_jvm_cache "${java_opts[@]}"
         fi
         return $status
-    elif [[ -n "$extra_cp" ]]; then
-        local base_cp
-        base_cp="$(cd "$NEX_HOME" && clojure -Spath)" || exit 1
-        cd "$NEX_HOME" && "$JAVA" "${java_opts[@]}" -cp "${base_cp}:${extra_cp}" clojure.main -m nex.cli "$@"
     else
-        local -a clj_opts=()
-        for tok in "${java_opts[@]}"; do
-            clj_opts+=("-J$tok")
+        # A checkout's own entries, as `src`, are relative to it.
+        local base_cp entry cp=""
+        local -a entries=()
+        base_cp="$(cd "$NEX_HOME" && clojure -Spath)" || exit 1
+        IFS=: read -r -a entries <<< "$base_cp"
+        for entry in "${entries[@]}"; do
+            [[ "$entry" != /* ]] && entry="$NEX_HOME/$entry"
+            cp="${cp:+$cp:}$entry"
         done
-        cd "$NEX_HOME" && clojure "${clj_opts[@]}" -M -m nex.cli "$@"
+        "$JAVA" "${java_opts[@]}" -cp "$cp${extra_cp:+:$extra_cp}" clojure.main -m nex.cli "$@"
     fi
 }
 

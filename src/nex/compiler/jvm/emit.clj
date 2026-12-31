@@ -4491,6 +4491,9 @@
         end-label (Label.)]
     (.visitLabel mv loop-start)
     (.visitLabel mv body-start)
+    ;; The JVM rejects an exception range that is empty, as an empty body's
+    ;; or `rescue`'s would be, or one of statements that emit nothing.
+    (.visitInsn mv Opcodes/NOP)
     (doseq [stmt body]
       (emit-stmt! mv stmt state-slot))
     (.visitLabel mv body-end)
@@ -4517,6 +4520,7 @@
     (emit-runtime-invoke-2! mv "rescue-exception-value")
     (.visitVarInsn mv Opcodes/ASTORE exception-slot)
     (.visitLabel mv rescue-start)
+    (.visitInsn mv Opcodes/NOP)
     (doseq [stmt rescue]
       (emit-stmt! mv stmt state-slot))
     (.visitLabel mv rescue-end)

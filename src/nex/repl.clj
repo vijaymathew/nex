@@ -568,8 +568,7 @@
         ctx)
 
       :else
-      (let [;; Resolve relative paths against the user's original working directory
-            ;; (NEX_USER_DIR is set by the nex shell script before cd-ing to NEX_HOME)
+      (let [;; Resolve relative paths against the folder nex was started from
             file (resolve-user-path path)]
         (if-not (.exists file)
           (do

@@ -682,15 +682,15 @@
          (with-open [jar-out (JarOutputStream. (java.io.FileOutputStream. jar-file) manifest)]
            (add-file-tree! jar-out seen classes-dir nil jar-canonical-path)
            (add-file-tree! jar-out seen runtime-dir nil jar-canonical-path)
-           (when (.exists (io/file "src"))
-             (add-file-tree! jar-out seen "src" nil jar-canonical-path))
-           (when (.exists (io/file "grammar"))
-             (add-file-tree! jar-out seen "grammar" "grammar" jar-canonical-path))
+           (when (.exists (p/installation-file "src"))
+             (add-file-tree! jar-out seen (p/installation-file "src") nil jar-canonical-path))
+           (when (.exists (p/installation-file "grammar"))
+             (add-file-tree! jar-out seen (p/installation-file "grammar") "grammar" jar-canonical-path))
            (doseq [cp-entry (classpath-entries)
                    :when (.exists cp-entry)]
              (cond
                (.isDirectory cp-entry)
-               (when-not (= (.getCanonicalPath cp-entry) (.getCanonicalPath (io/file "test")))
+               (when-not (= (.getCanonicalPath cp-entry) (.getCanonicalPath (p/installation-file "test")))
                  (add-file-tree! jar-out seen cp-entry nil jar-canonical-path))
 
                (str/ends-with? (.getName cp-entry) ".jar")
