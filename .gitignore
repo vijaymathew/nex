@@ -29,5 +29,8 @@ docs/book/Beyond-Code----Building-Software-Systems-That-Last.tex
 # Failures saved by `nex check`, when it is run on the examples
 .nex-check/
 
+# Drawn by examples/digital_map/navigate.nex when there is no display
+examples/digital_map/navigate.png
+
 notes.txt
 .codex
