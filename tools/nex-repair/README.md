@@ -23,6 +23,7 @@ Round 1: asking claude-opus-5-6
 LOCKED  make (constructor of Stack), line 19
   + require positive: capacity > 0
   accepts less: callers must now meet it too
+  a call this no longer allows: make(0)
 
 Approve? [y / n / what to do instead] y
 ```

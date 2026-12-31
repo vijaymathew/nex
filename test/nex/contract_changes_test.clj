@@ -367,7 +367,7 @@ end
       (is (= ["nex-contracts" 1 "old.nex" "new.nex" "to-decide"]
              (map j ["format" "version" "baseline" "candidate" "status"])))
       (is (= {"level" "locked" "change" "require" "unit" "biggest" "title" "biggest" "line" 27 "gone" false
-              "removed" [] "added" ["require odd: a > b"] "direction" "accepts-less"}
+              "removed" [] "added" ["require odd: a > b"] "direction" "accepts-less" "example" nil}
              (dissoc (first (get j "changes")) "text"))))))
 
 (deftest files-that-cannot-be-compared

@@ -298,15 +298,16 @@ For more information, visit: https://github.com/vijaymathew/nex"))
     (when (some #{"--help" "-h"} args)
       (println @(here "usage"))
       (finish 0))
-    (let [[baseline candidate] (try ((here "parse-args") args)
+    (let [[baseline candidate opts] (try ((here "parse-args") args)
                                     (catch clojure.lang.ExceptionInfo e
                                       (binding [*out* *err*]
                                         (println (str "Error: " (ex-message e)))
                                         (println)
                                         (println @(here "usage"))
                                         (finish 2))))
-          changes (try ((here "compare-files") (.getPath (user-file baseline)) (.getPath (user-file candidate))
-                                               baseline candidate)
+          changes (try ((requiring-resolve 'nex.contract-directions/compare-files)
+                        (.getPath (user-file baseline)) (.getPath (user-file candidate)) baseline candidate
+                        (some-> (:beside opts) user-file .getPath))
                        (catch Exception e
                          (if json?
                            (println ((here "write") ((here "error-json") (ex-message e) baseline candidate)))
