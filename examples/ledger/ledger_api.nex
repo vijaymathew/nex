@@ -1,0 +1,151 @@
+-- The ledger as a REST API: JSON in, JSON out. Amounts are whole cents.
+--
+--   POST /accounts               {"name": "ann", "balance": 10000}
+--   GET  /accounts/:name
+--   GET  /accounts/:name/transfers
+--   POST /transfers              {"from": "ann", "to": "bob", "amount": 2500}
+
+intern net/Http_Server
+intern data/Json
+intern Ledger
+
+class Ledger_Api
+create
+  make(ledger: Ledger, port: Integer)
+  do
+    this.ledger := ledger
+    this.json := create Json.make()
+    this.server := create Http_Server.make(port)
+    server.post("/accounts", fn(req: Http_Request): Http_Server_Response do
+      result := this.answer(fn(): Http_Server_Response do result := this.open_account(req) end)
+    end)
+    server.get("/accounts/:name", fn(req: Http_Request): Http_Server_Response do
+      result := this.answer(fn(): Http_Server_Response do result := this.balance(req.param("name")) end)
+    end)
+    server.get("/accounts/:name/transfers", fn(req: Http_Request): Http_Server_Response do
+      result := this.answer(fn(): Http_Server_Response do result := this.transfers(req.param("name")) end)
+    end)
+    server.post("/transfers", fn(req: Http_Request): Http_Server_Response do
+      result := this.answer(fn(): Http_Server_Response do result := this.transfer(req) end)
+    end)
+  end
+
+feature
+  ledger: Ledger
+  json: Json
+  server: Http_Server
+
+  start()
+  do
+    server.start()
+  end
+
+  stop()
+  do
+    server.stop()
+  end
+
+  is_running(): Boolean
+  do
+    result := server.is_running
+  end
+
+  port(): Integer
+  do
+    result := server.port
+  end
+
+  -- What `handler` answers, or a 500 when it fails: a bug of ours, which
+  -- goes to the log and not to the customer.
+  answer(handler: Function(): Http_Server_Response): Http_Server_Response
+  do
+    result := handler()
+  rescue
+    print("ledger: " + exception.to_string)
+    result := error(500, "something went wrong")
+  end
+
+  open_account(req: Http_Request): Http_Server_Response
+  do
+    let name: String := ""
+    let cents: Integer := 0
+    let problem: String := ""
+    do
+      let body: Json_Value := json.read(req.body())
+      name := body.get("name").as_string
+      cents := body.get("balance").as_integer
+    rescue
+      problem := exception.to_string
+    end
+    if problem /= "" then
+      result := error(400, problem)
+    else
+      match ledger.open_account(name, cents) of
+        Ok as ok then result := respond(201, {"name": name, "balance": ok.value})
+        Err as err then result := error(422, err.error)
+      end
+    end
+  end
+
+  balance(name: String): Http_Server_Response
+  do
+    let cents: ?Integer := ledger.balance(name)
+    if cents = nil then
+      result := error(404, "there is no account " + name)
+    else
+      result := respond(200, {"name": name, "balance": cents})
+    end
+  end
+
+  transfers(name: String): Http_Server_Response
+  do
+    if ledger.balance(name) = nil then
+      result := error(404, "there is no account " + name)
+    else
+      let rows: Array[Any] := []
+      across ledger.history(name) as t do
+        let row: Map[String, Any] := {"from": t.source, "to": t.target, "amount": t.amount, "fee": t.fee}
+        rows.add(row)
+      end
+      result := respond(200, {"name": name, "transfers": rows})
+    end
+  end
+
+  transfer(req: Http_Request): Http_Server_Response
+  do
+    let source: String := ""
+    let target: String := ""
+    let amount: Integer := 0
+    let problem: String := ""
+    do
+      let body: Json_Value := json.read(req.body())
+      source := body.get("from").as_string
+      target := body.get("to").as_string
+      amount := body.get("amount").as_integer
+    rescue
+      problem := exception.to_string
+    end
+    if problem /= "" then
+      result := error(400, problem)
+    else
+      match ledger.transfer(source, target, amount) of
+        Ok as ok then do
+          let receipt: Map[String, Any] := {"amount": ok.value.amount, "fee": ok.value.fee, "balance": ok.value.balance}
+          result := respond(201, receipt)
+        end
+        Err as err then result := error(422, err.error)
+      end
+    end
+  end
+
+  respond(status: Integer, payload: Map[String, Any]): Http_Server_Response
+  do
+    result := create Http_Server_Response.make(status, json.stringify(payload), {"Content-Type": "application/json"})
+  end
+
+  error(status: Integer, message: String): Http_Server_Response
+  do
+    let payload: Map[String, Any] := {"error": message}
+    result := respond(status, payload)
+  end
+end

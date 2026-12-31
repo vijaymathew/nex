@@ -1,0 +1,30 @@
+-- Serves the ledger:
+--
+--   nex server.nex --classpath sqlite-jdbc.jar
+--   nex server.nex 8080 ledger.db --classpath sqlite-jdbc.jar
+--
+-- The arguments are the port and the database file, and both may be left out.
+
+intern Ledger_Api
+
+let port: Integer := 8080
+let path: String := "ledger.db"
+if program.arguments.length > 0 then
+  port := program.arguments.get(0).to_integer
+end
+if program.arguments.length > 1 then
+  path := program.arguments.get(1)
+end
+
+-- A fee of half a percent.
+let api: Ledger_Api := create Ledger_Api.make(create Ledger.make(path, 50), port)
+api.start()
+print("The ledger is at http://127.0.0.1:" + api.port)
+
+-- Requests are answered by other threads. Stop it with Ctrl+C.
+from
+until
+  not api.is_running
+do
+  sleep(500)
+end

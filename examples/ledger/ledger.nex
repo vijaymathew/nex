@@ -1,0 +1,155 @@
+-- The ledger: the proved core (ledger_core.nex) and the database
+-- (ledger_store.nex), put together. This is the boundary between them. What
+-- a customer may get wrong is answered with an Err, before the core is
+-- called; its `require`s are checked as the program runs all the same.
+
+intern data/Result
+intern Ledger_Core
+intern Ledger_Store
+
+class Receipt
+create
+  make(amount_cents, fee_cents, balance_cents: Integer)
+  do
+    amount := amount_cents
+    fee := fee_cents
+    balance := balance_cents
+  end
+feature
+  amount: Integer
+  fee: Integer
+  -- What the payer has left.
+  balance: Integer
+end
+
+class Ledger
+create
+  -- The ledger in the database file `path`, which takes `rate` hundredths of
+  -- a percent of each transfer.
+  make(path: String, rate: Integer)
+  require
+    rate_in_range: 0 <= rate and rate <= 10000
+  do
+    this.path := path
+    this.rate := rate
+    let store: Ledger_Store := create Ledger_Store.open(path)
+    store.create_tables()
+    if store.balance("house") = nil then
+      store.add_account("house", 0)
+    end
+    store.close()
+  end
+
+feature
+  path: String
+  rate: Integer
+
+  open_account(name: String, cents: Integer): Result[Integer, String]
+  do
+    if name = "" then
+      result := create Err[Integer, String].make("an account needs a name")
+    elseif cents < 0 or cents > Balances.LARGEST then
+      result := create Err[Integer, String].make("the opening balance is out of range")
+    else
+      let store: Ledger_Store := create Ledger_Store.open(path)
+      do
+        store.begin()
+        if store.balance(name) = nil then
+          store.add_account(name, cents)
+          result := create Ok[Integer, String].make(cents)
+        else
+          result := create Err[Integer, String].make("there is already an account " + name)
+        end
+        store.commit()
+      rescue
+        store.close()
+        raise exception
+      end
+      store.close()
+    end
+  end
+
+  balance(name: String): ?Integer
+  do
+    let store: Ledger_Store := create Ledger_Store.open(path)
+    result := store.balance(name)
+    store.close()
+  end
+
+  history(name: String): Array[Transfer_Record]
+  do
+    let store: Ledger_Store := create Ledger_Store.open(path)
+    result := store.transfers_of(name)
+    store.close()
+  end
+
+  total(): Integer
+  do
+    let store: Ledger_Store := create Ledger_Store.open(path)
+    result := store.total()
+    store.close()
+  end
+
+  transfer(source, target: String, amount: Integer): Result[Receipt, String]
+  do
+    if source = target or source = "house" or target = "house" then
+      -- The core is given three balances, and cannot know that two of them
+      -- are of one account. Its proof says nothing about that case.
+      result := refused("a transfer needs two different customers")
+    elseif amount <= 0 or amount > Balances.LARGEST then
+      result := refused("the amount is out of range")
+    else
+      let store: Ledger_Store := create Ledger_Store.open(path)
+      do
+        store.begin()
+        result := transfer_in(store, source, target, amount)
+        store.commit()
+      rescue
+        -- Closing undoes a transaction that was not committed.
+        store.close()
+        raise exception
+      end
+      store.close()
+    end
+  end
+
+private feature
+  refused(why: String): Result[Receipt, String]
+  do
+    result := create Err[Receipt, String].make(why)
+  end
+
+  -- The transfer, inside a transaction of `store`.
+  transfer_in(store: Ledger_Store, source, target: String, amount: Integer): Result[Receipt, String]
+  require
+    in_range: 0 < amount and amount <= Balances.LARGEST
+    apart: source /= target
+  do
+    let source_cents: ?Integer := store.balance(source)
+    let target_cents: ?Integer := store.balance(target)
+    let house_cents: ?Integer := store.balance("house")
+    if source_cents = nil then
+      result := refused("there is no account " + source)
+    elseif target_cents = nil then
+      result := refused("there is no account " + target)
+    elseif house_cents = nil then
+      raise "the ledger has no house account"
+    else
+      let before: Balances := create Balances.make(source_cents, target_cents, house_cents)
+      let fee: Integer := fee_for(amount, rate)
+      if can_settle(before, amount, fee) then
+        let after: Balances := settle(before, amount, fee)
+        store.set_balance(source, after.source)
+        store.set_balance(target, after.target)
+        store.set_balance("house", after.house)
+        store.add_transfer(source, target, amount, fee)
+        result := create Ok[Receipt, String].make(create Receipt.make(amount, fee, after.source))
+      else
+        result := refused(source + " cannot pay " + amount + " and a fee of " + fee)
+      end
+    end
+  end
+
+invariant
+  rate_in_range: 0 <= rate and rate <= 10000
+end
