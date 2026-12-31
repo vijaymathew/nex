@@ -1,7 +1,7 @@
 {
   "name": "nex",
   "displayName": "Nex",
-  "description": "Nex language support: syntax highlighting, errors as you type, formatting, outline, snippets and a REPL.",
+  "description": "Nex language support: syntax highlighting, errors as you type, proofs, formatting, outline, snippets and a REPL.",
   "version": "0.8.7",
   "publisher": "nex-lang",
   "license": "MPL-2.0",
@@ -68,7 +68,12 @@
         "nex.languageServer.enable": {
           "type": "boolean",
           "default": true,
-          "description": "Run `nex lsp` for errors as you type, formatting and the outline."
+          "description": "Run `nex lsp` for errors as you type, proofs, formatting and the outline."
+        },
+        "nex.verify.onSave": {
+          "type": "boolean",
+          "default": false,
+          "description": "Run `nex verify` each time a Nex file is saved, and show what is not proved. It may call the file's routines, but none that use files, the network or the like."
         }
       }
     },
@@ -85,6 +90,12 @@
         "title": "Run File",
         "category": "Nex",
         "icon": "$(play)"
+      },
+      {
+        "command": "nex.verifyFile",
+        "title": "Verify File",
+        "category": "Nex",
+        "icon": "$(verified)"
       },
       {
         "command": "nex.startRepl",
@@ -119,6 +130,10 @@
         {
           "command": "nex.runFile",
           "when": "resourceLangId == nex"
+        },
+        {
+          "command": "nex.verifyFile",
+          "when": "resourceLangId == nex"
         }
       ],
       "editor/context": [
@@ -136,6 +151,10 @@
       "commandPalette": [
         {
           "command": "nex.runFile",
+          "when": "editorLangId == nex"
+        },
+        {
+          "command": "nex.verifyFile",
           "when": "editorLangId == nex"
         },
         {

@@ -651,9 +651,18 @@ Each step is useful without the ones after it.
    shown, and stops nothing. *Tried by hand* with gpt-5.6-terra on three
    weak contracts: each time the person said no, the model added a clause
    that rules the other bodies out.
-8. **Results and contract changes in `nex lsp` and VS Code.** This needs
-   verifying one routine at a time. Most files take about a second today,
-   but `examples/proofs/fibonacci.nex` takes ten.
+8. **Results and contract changes in `nex lsp` and VS Code.**
+
+   *Part 1 done:* results (nex.lsp-verify). The server runs
+   `nex verify --json` on the saved file when asked, in a process of its
+   own, and shows a diagnostic for what is not proved and a code lens at
+   each routine. It turned out not to need verifying one routine at a time:
+   most files take about two seconds, and a longer one,
+   `examples/proofs/fibonacci.nex`, takes ten but holds nothing up.
+   Verifying at each save is off unless turned on, since a file written
+   without proofs in mind has much that is not proved.
+
+   *Part 2:* contract changes, from `nex contracts --json`.
 
 ## Testing plan
 
