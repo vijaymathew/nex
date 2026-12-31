@@ -1,7 +1,7 @@
 {
   "name": "nex",
   "displayName": "Nex",
-  "description": "Nex language support: syntax highlighting, errors as you type, proofs, formatting, outline, snippets and a REPL.",
+  "description": "Nex language support: syntax highlighting, errors as you type, proofs, contract changes, formatting, outline, snippets and a REPL.",
   "version": "0.8.7",
   "publisher": "nex-lang",
   "license": "MPL-2.0",
@@ -74,6 +74,11 @@
           "type": "boolean",
           "default": false,
           "description": "Run `nex verify` each time a Nex file is saved, and show what is not proved. It may call the file's routines, but none that use files, the network or the like."
+        },
+        "nex.contracts.show": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show in each Nex file you open how its contracts differ from the last commit."
         }
       }
     },
@@ -96,6 +101,16 @@
         "title": "Verify File",
         "category": "Nex",
         "icon": "$(verified)"
+      },
+      {
+        "command": "nex.showContracts",
+        "title": "Show Contract Changes",
+        "category": "Nex"
+      },
+      {
+        "command": "nex.hideContracts",
+        "title": "Hide Contract Changes",
+        "category": "Nex"
       },
       {
         "command": "nex.startRepl",
@@ -146,6 +161,11 @@
           "command": "nex.loadFile",
           "when": "editorLangId == nex",
           "group": "nex@2"
+        },
+        {
+          "command": "nex.showContracts",
+          "when": "editorLangId == nex",
+          "group": "nex@3"
         }
       ],
       "commandPalette": [
@@ -155,6 +175,14 @@
         },
         {
           "command": "nex.verifyFile",
+          "when": "editorLangId == nex"
+        },
+        {
+          "command": "nex.showContracts",
+          "when": "editorLangId == nex"
+        },
+        {
+          "command": "nex.hideContracts",
           "when": "editorLangId == nex"
         },
         {

@@ -662,7 +662,10 @@ Each step is useful without the ones after it.
    Verifying at each save is off unless turned on, since a file written
    without proofs in mind has much that is not proved.
 
-   *Part 2:* contract changes, from `nex contracts --json`.
+   *Part 2 done:* contract changes (nex.lsp-contracts), compared in the
+   server as you type, since nothing is run or type-checked. The client says
+   what to compare with. The VS Code extension sends the last commit, so a
+   commit is the approval, and Nex itself still only compares two texts.
 
 ## Testing plan
 

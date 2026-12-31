@@ -676,12 +676,13 @@
                              (for [[c ctor] creates :when (contains? tainted [c ctor])]
                                (str "creates " c " with " ctor ", which may have effects"))))]))))
 
-(defn- read-file
-  "The file at PATH, for changes. What it interns is looked for beside it,
-   and when it is not there, beside OTHER, since one of the two is often a
-   copy kept somewhere else."
-  [path other]
-  (let [ast (parser/ast (slurp path))
+(defn read-text
+  "TEXT, a Nex file's, for changes. What it interns is looked for beside
+   PATH, and when it is not there, beside OTHER, since one of the two files
+   compared is often a copy kept somewhere else. Throws when it does not
+   parse."
+  [text path other]
+  (let [ast (parser/ast text)
         merged (fn [p] (jvm-file/augment-ast-with-interns (.getCanonicalPath (io/file p)) ast))
         merged (try (merged path) (catch Exception _ (merged other)))]
     {:ast ast
@@ -697,7 +698,7 @@
    (let [read (fn [path other shown]
                 (when-not (.isFile (io/file path))
                   (throw (ex-info (str "no such file: " shown) {:path path})))
-                (try (read-file path other)
+                (try (read-text (slurp path) path other)
                      (catch Exception e
                        (throw (ex-info (str shown ": " (or (ex-message e) e)) {:path path} e)))))]
      (changes (read old-path new-path old-name) (read new-path old-path new-name)))))
@@ -730,7 +731,9 @@
       (println)
       (println (str "  free: " (str/join "; " free))))))
 
-(defn- written [x]
+(defn written
+  "X with each made-up name in its text as the program wrote it."
+  [x]
   (cond (string? x) (refs/written-names x)
         (map? x) (apply array-map (mapcat (fn [[k v]] [k (written v)]) x))
         (sequential? x) (mapv written x)

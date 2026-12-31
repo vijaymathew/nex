@@ -36,6 +36,13 @@ invariants and explicit guarantees are the ordinary way code is written.
   `? 2 not proved, 3 proved` or `✗ 1 fails`. Click that line to verify
   again. Turn on `nex.verify.onSave` to do this at each save. It needs Z3
   (`nex verify --install-z3`).
+- **Contract changes.** *Nex: Show Contract Changes* compares the file with
+  the last commit, and marks each change that callers have to know of, such
+  as a new `require`: `LOCKED accepts less: callers must now meet it too`.
+  Bodies are not marked. It keeps up as you type, and starts afresh when you
+  commit. A `NAME.candidate.nex` left by `nex-repair` is compared with
+  `NAME.nex`. *Nex: Hide Contract Changes* turns it off for the file, and
+  `nex.contracts.show` on for each file you open.
 - **Run** the current file with the ▷ button in the editor title bar.
 - **REPL** in the integrated terminal:
 
@@ -48,7 +55,7 @@ invariants and explicit guarantees are the ordinary way code is written.
 ## Requirements
 
 A Nex that has the `nex lsp` command (0.6.5 or later; after 0.8.7 for
-proofs), with `nex`
+proofs and contract changes), with `nex`
 on your `PATH` (see the
 [install guide](https://github.com/vijaymathew/nex/blob/main/INSTALL.md)).
 If it is somewhere else, set `nex.path` to its full path.
@@ -60,6 +67,7 @@ If it is somewhere else, set `nex.path` to its full path.
 | `nex.path` | `nex` | The `nex` command |
 | `nex.languageServer.enable` | `true` | Run `nex lsp` for errors, hover, go to definition, completion, proofs, formatting and the outline |
 | `nex.verify.onSave` | `false` | Verify a file each time it is saved |
+| `nex.contracts.show` | `false` | Show how the contracts of each file you open differ from the last commit |
 
 Interned files are read from disk, so after changing one, save it to update
 the errors shown in the files that intern it.

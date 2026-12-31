@@ -6,6 +6,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [nex.lsp :as lsp]
+            [nex.lsp-contracts :as lsp-contracts]
             [nex.lsp-verify :as lsp-verify]
             [nex.z3 :as z3])
   (:import [java.io ByteArrayInputStream ByteArrayOutputStream PipedInputStream PipedOutputStream]
@@ -496,3 +497,104 @@
             (.close client)
             (reset! lsp/protocol-out old)
             (.delete file)))))))
+
+;;
+;; Contract changes
+;;
+
+(def ^:private push-before
+  "function pushed(xs: Array[Integer], x: Integer): Integer
+require
+  some: xs.length > 0
+do
+  result := xs.length
+ensure
+  many: result > 0
+end
+")
+
+(deftest contract-changes-in-a-session
+  (let [dir (.toFile (java.nio.file.Files/createTempDirectory "nex_lsp_contracts" (make-array java.nio.file.attribute.FileAttribute 0)))
+        file (io/file dir "it.nex")
+        candidate (io/file dir "it.candidate.nex")
+        stricter (str/replace push-before "xs.length > 0" "xs.length > 5")
+        client (PipedOutputStream.)
+        in (PipedInputStream. client 100000)
+        out (ByteArrayOutputStream.)
+        old @lsp/protocol-out
+        id (atom 0)
+        say (fn [msg] (.write client (byte-array (frame msg))) (.flush client))
+        ask (fn [method params]
+              (let [i (swap! id inc)]
+                (say {:id i :method method :params params})
+                (loop [n 0]
+                  (if-let [m (first (filter #(= i (:id %)) (unframe (.toByteArray out))))]
+                    (:result m)
+                    (if (< n 600) (do (Thread/sleep 50) (recur (inc n))) (throw (ex-info "no answer" {:method method})))))))
+        uri-of (fn [f] (str (.toURI ^java.io.File f)))
+        open (fn [f text] (say {:method "textDocument/didOpen"
+                                :params {:textDocument {:uri (uri-of f) :languageId "nex" :version 1 :text text}}}))
+        edit (fn [f version text]
+               (say {:method "textDocument/didChange"
+                     :params {:textDocument {:uri (uri-of f) :version version} :contentChanges [{:text text}]}})
+               ;; longer than the pause it waits for
+               (Thread/sleep 1000)
+               (ask "textDocument/documentSymbol" {:textDocument {:uri (uri-of f)}}))
+        compare (fn [f options] (ask "workspace/executeCommand" {:command lsp-contracts/command :arguments [(uri-of f) options]}))
+        lenses (fn [f] (map (juxt #(get-in % [:range :start :line]) #(get-in % [:command :title]))
+                            (ask "textDocument/codeLens" {:textDocument {:uri (uri-of f)}})))
+        shown (fn [f] (->> (unframe (.toByteArray out))
+                           (filter #(and (= "textDocument/publishDiagnostics" (:method %)) (= (uri-of f) (get-in % [:params :uri]))))
+                           last :params :diagnostics (filter #(= "nex contracts" (:source %)))))]
+    (spit file push-before)
+    (spit candidate stricter)
+    (reset! lsp/protocol-out out)
+    (let [server (future (lsp/serve in))]
+      (try
+        (ask "initialize" {:capabilities {:workspace {:codeLens {:refreshSupport true}}}})
+        (open file push-before)
+        (testing "a baseline given as text"
+          (is (= {:status "ok" :locked 0} (select-keys (compare file {:text push-before :name "the last commit"}) [:status :locked])))
+          (is (empty? (lenses file))))
+        (testing "it keeps up with the edits, which are not saved"
+          (edit file 2 (str "-- new\n" stricter))
+          (let [[d & more] (shown file)]
+            (is (empty? more))
+            (is (= [2 "locked"] ((juxt :severity :code) d)))
+            (is (str/starts-with? (:message d) "LOCKED  pushed, since the last commit\n- require some: xs.length > 0\n+ require some: xs.length > 5\n")))
+          (is (= 1 (count (lenses file))))
+          (is (str/starts-with? (second (first (lenses file))) "LOCKED ")))
+        (testing "while it does not parse, what was shown stays where its line went"
+          (let [[[line title]] (lenses file)]
+            (edit file 3 (str "-- new\nlet\n" stricter))
+            (is (= [[(inc line) title]] (lenses file)))))
+        (testing "a body is not shown"
+          (edit file 4 (str/replace push-before "result := xs.length" "result := 1"))
+          (is (empty? (shown file)))
+          (is (empty? (lenses file))))
+        (testing "what is gone is shown on the first line"
+          (edit file 5 "-- nothing\n")
+          (is (= [0] (map #(get-in % [:range :start :line]) (shown file))))
+          (is (str/includes? (:message (first (shown file))) ", was line "))
+          (is (empty? (lenses file))))
+        (testing "a baseline that does not parse"
+          (let [{:keys [status message]} (compare file {:text "class" :name "the last commit"})]
+            (is (= "error" status))
+            (is (str/starts-with? message "the last commit: "))
+            (is (empty? (shown file)))))
+        (testing "a candidate of nex-repair is compared with its file"
+          (open candidate stricter)
+          (is (= ["to-decide" 1 0 "1 locked change to contracts since it.nex"]
+                 ((juxt :status :locked :proposed :message) (compare candidate {}))))
+          (is (= 1 (count (shown candidate))))
+          (is (= "off" (:status (compare candidate {:off true}))))
+          (is (empty? (shown candidate))))
+        (testing "nothing to compare with"
+          (is (= "no-baseline" (:status (compare file {})))))
+        (say {:id 9999 :method "shutdown"})
+        (say {:method "exit"})
+        (is (= 0 (deref server 20000 :late)))
+        (finally
+          (.close client)
+          (reset! lsp/protocol-out old)
+          (run! #(.delete ^java.io.File %) (reverse (file-seq dir))))))))
