@@ -17,6 +17,11 @@
 - **Fixed: the text `"result"`** in a routine with no return type was taken
   for the variable `result`, a type error.
 
+- **Proofs in the editor.** `nex lsp` can run `nex verify` on a file and
+  show what is not proved where it is, with a line above each routine that
+  says how it did. In VS Code: *Nex: Verify File*, or at each save with
+  `nex.verify.onSave`. Other editors send `nex.server.verify`. See
+  docs/cmd/other.md. Step 8, part 1, of docs/proposals/verified-repair.md.
 - **`nex weak FILE` looks for contracts that say too little.** It changes
   the body of each proved routine in small ways, and shows a changed body
   that is proved too and does something else when run, with a call that

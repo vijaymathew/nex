@@ -591,7 +591,9 @@ any editor that speaks LSP gets the syntax and type errors `nex` reports,
 underlined as you type; hover (types, and the signature and contracts of the
 feature a name calls); go to definition, into interned files too; completion (the features of a
 value after `.`, and the names in scope elsewhere); formatting
-(`nex format`); and an outline of classes, features and functions.
+(`nex format`); an outline of classes, features and functions; and, when
+asked, [what `nex verify` proves](docs/cmd/other.md#proofs-in-the-editor) of
+each routine.
 
 ### VS Code
 

@@ -1,5 +1,5 @@
-// Nex for VS Code: starts `nex lsp` for errors, formatting and the outline,
-// and drives a `nex` REPL in the integrated terminal.
+// Nex for VS Code: starts `nex lsp` for errors, proofs, formatting and the
+// outline, and drives a `nex` REPL in the integrated terminal.
 
 const path = require('path');
 const vscode = require('vscode');
@@ -77,6 +77,45 @@ async function stopLanguageServer() {
 async function restartLanguageServer() {
   await stopLanguageServer();
   await startLanguageServer();
+}
+
+// --- Proofs ----------------------------------------------------------------
+
+// The server runs `nex verify` on the saved file, and shows what it finds as
+// problems and as a line above each routine. This asks for it, and says in
+// the status bar how it went.
+async function verify(uri, quiet) {
+  if (!client) {
+    if (!quiet) vscode.window.showWarningMessage('Nex: the language server is not running.');
+    return;
+  }
+  await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Window, title: `Nex: verifying ${path.basename(uri.fsPath)}` },
+    async () => {
+      let summary;
+      try {
+        summary = await client.sendRequest('workspace/executeCommand', {
+          command: 'nex.server.verify',
+          arguments: [client.code2ProtocolConverter.asUri(uri), { quiet }]
+        });
+      } catch (err) {
+        if (!quiet) vscode.window.showErrorMessage(`Nex: could not verify (${err.message || err}).`);
+        return;
+      }
+      if (summary && summary.message) {
+        vscode.window.setStatusBarMessage(`Nex: ${summary.message}`, 10000);
+      }
+    }
+  );
+}
+
+async function verifyFile() {
+  const uri = await savedFile();
+  if (uri) await verify(uri, false);
+}
+
+function verifySaved(doc) {
+  if (doc.languageId === 'nex' && settings().get('verify.onSave')) verify(doc.uri, true);
 }
 
 // --- REPL ------------------------------------------------------------------
@@ -165,6 +204,8 @@ async function runFile() {
 async function activate(context) {
   context.subscriptions.push(
     vscode.commands.registerCommand('nex.runFile', runFile),
+    vscode.commands.registerCommand('nex.verifyFile', verifyFile),
+    vscode.workspace.onDidSaveTextDocument(verifySaved),
     vscode.commands.registerCommand('nex.startRepl', startRepl),
     vscode.commands.registerCommand('nex.sendSelection', sendSelection),
     vscode.commands.registerCommand('nex.loadFile', loadFile),

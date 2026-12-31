@@ -29,6 +29,13 @@ invariants and explicit guarantees are the ordinary way code is written.
   (Ctrl+Shift+O).
 - **Snippets** for classes, routines with `require`/`ensure`, loops with an
   invariant and variant, `across`, `match`, `union` and more.
+- **Proofs.** *Nex: Verify File*, also in the ▷ menu, runs
+  [`nex verify`](https://github.com/vijaymathew/nex/blob/main/docs/cmd/verify.md)
+  on the file. What is not proved is listed in the Problems panel with the
+  reason, and a line above each routine says how it did: `✓ 5 proved`,
+  `? 2 not proved, 3 proved` or `✗ 1 fails`. Click that line to verify
+  again. Turn on `nex.verify.onSave` to do this at each save. It needs Z3
+  (`nex verify --install-z3`).
 - **Run** the current file with the ▷ button in the editor title bar.
 - **REPL** in the integrated terminal:
 
@@ -40,7 +47,8 @@ invariants and explicit guarantees are the ordinary way code is written.
 
 ## Requirements
 
-A Nex that has the `nex lsp` command (0.6.5 or later), with `nex`
+A Nex that has the `nex lsp` command (0.6.5 or later; after 0.8.7 for
+proofs), with `nex`
 on your `PATH` (see the
 [install guide](https://github.com/vijaymathew/nex/blob/main/INSTALL.md)).
 If it is somewhere else, set `nex.path` to its full path.
@@ -50,7 +58,8 @@ If it is somewhere else, set `nex.path` to its full path.
 | Setting | Default | |
 |---|---|---|
 | `nex.path` | `nex` | The `nex` command |
-| `nex.languageServer.enable` | `true` | Run `nex lsp` for errors, hover, go to definition, completion, formatting and the outline |
+| `nex.languageServer.enable` | `true` | Run `nex lsp` for errors, hover, go to definition, completion, proofs, formatting and the outline |
+| `nex.verify.onSave` | `false` | Verify a file each time it is saved |
 
 Interned files are read from disk, so after changing one, save it to update
 the errors shown in the files that intern it.

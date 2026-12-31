@@ -11,9 +11,12 @@
      the feature, function or class a name refers to;
    - go to definition, into interned files too;
    - completion: features after `.`, constructors after `create C.`, types
-     where one is expected, and the names in scope elsewhere.
+     where one is expected, and the names in scope elsewhere;
+   - proofs, when the client asks with the command nex.server.verify: what
+     `nex verify` does not prove, as diagnostics, and a code lens at each
+     routine (nex.lsp-verify).
 
-   Everything runs on one worker thread, in the order messages arrive, so
+   Everything but that runs on one worker thread, in the order messages arrive, so
    the parser and type checker are never used from two threads at once.
    stdout carries only protocol messages: anything else the program prints
    goes to stderr, which editors show as the server's log."
@@ -23,6 +26,7 @@
             [clojure.walk]
             [nex.compiler.jvm.file :as jvm-file]
             [nex.fmt :as fmt]
+            [nex.lsp-verify :as lsp-verify]
             [nex.parser :as parser]
             [nex.predeclared :as predeclared]
             [nex.typechecker :as tc])
@@ -177,11 +181,12 @@
          :end {:line l :character (max end (min (count text) (inc c)))}}))))
 
 (defn- diagnostic
-  [lines {:keys [line col length message severity related]}]
+  [lines {:keys [line col length message severity related source code]}]
   (cond-> {:range (line-range lines line col length)
            :severity (or severity 1)
-           :source "nex"
+           :source (or source "nex")
            :message message}
+    code (assoc :code code)
     related (assoc :relatedInformation related)))
 
 (defn- message-line
@@ -325,9 +330,18 @@
                    (= version (get @checked-versions uri)))
       (check-document! uri text version))))
 
+(def ^:private proofs
+  "uri -> the results of its last `nex verify` (nex.lsp-verify/shown)."
+  (atom {}))
+
+(defn- shown-proofs [uri lines]
+  (lsp-verify/shown (get @proofs uri) lines))
+
 (defn- publish-diagnostics! [uri text version]
   (let [lines (text-lines text)
-        diags (mapv #(diagnostic lines %) (check-document! uri text version))]
+        diags (mapv #(diagnostic lines %)
+                    (concat (check-document! uri text version)
+                            (map #(assoc % :source "nex verify") (:items (shown-proofs uri lines)))))]
     (notify! "textDocument/publishDiagnostics"
              (cond-> {:uri uri :diagnostics diags}
                version (assoc :version version)))))
@@ -1240,6 +1254,62 @@
        :items (vec items)})))
 
 ;;
+;; Proofs (nex.lsp-verify)
+;;
+
+(defn- code-lenses [uri]
+  (when-let [{:keys [text]} (get @documents uri)]
+    (let [lines (text-lines text)]
+      (vec (for [{:keys [line title]} (:lenses (shown-proofs uri lines))]
+             {:range (line-range lines line nil nil)
+              :command {:title title :command lsp-verify/command :arguments [uri]}})))))
+
+(def ^:private client-refreshes-lenses?
+  "Whether the client can be asked to ask for code lenses again."
+  (atom false))
+
+(def ^:private refreshes (atom 0))
+
+(declare on-worker)
+
+(defn- show-proofs!
+  "Show REPORT (nex.lsp-verify/verify!) of URI's document, whose text was
+   TEXT, or take away what was shown when it is of no use."
+  [uri text {:keys [status] :as report}]
+  (when-let [doc (get @documents uri)]
+    (if (#{"crashed" "error"} status)
+      (swap! proofs dissoc uri)
+      (swap! proofs assoc uri {:lines (text-lines text)
+                               :items (lsp-verify/items report)
+                               :lenses (lsp-verify/lenses report)}))
+    (publish-diagnostics! uri (:text doc) (:version doc))
+    (when @client-refreshes-lenses?
+      (send! {:id (str "lenses-" (swap! refreshes inc)) :method "workspace/codeLens/refresh"}))))
+
+(defn- run-verify!
+  "Verify URI's document, and answer the request ID when that is over with
+   nex.lsp-verify/summary. What the user has to know is shown as a message
+   too, unless QUIET?."
+  [id uri quiet?]
+  (let [path (uri->path uri)
+        text (:text (get @documents uri))
+        answer (fn [{:keys [status message] :as summary}]
+                 (when (and message (not quiet?) (#{"unsaved" "no-prover" "crashed" "error"} status))
+                   (notify! "window/showMessage" {:type 2 :message (str "Nex: " message)}))
+                 (respond! id summary))]
+    (cond
+      (nil? text) (answer {:status "unsaved" :message "the file is not open"})
+      ;; `nex verify` reads the file, so what it says has to be about this text
+      (not= text (try (slurp path) (catch Exception _ nil)))
+      (answer {:status "unsaved" :message "save the file to verify it"})
+      :else
+      (lsp-verify/verify! uri path
+                          (fn [report]
+                            (on-worker (fn []
+                                         (when report (show-proofs! uri text report))
+                                         (answer (lsp-verify/summary report)))))))))
+
+;;
 ;; Dispatch
 ;;
 
@@ -1279,6 +1349,8 @@
    :documentSymbolProvider true
    :hoverProvider true
    :definitionProvider true
+   :codeLensProvider {:resolveProvider false}
+   :executeCommandProvider {:commands [lsp-verify/command]}
    :completionProvider {:triggerCharacters ["."]}})
 
 (defn- handle-request [method params]
@@ -1286,6 +1358,8 @@
     "initialize" (do (reset! client-snippets?
                              (boolean (get-in params [:capabilities :textDocument :completion
                                                       :completionItem :snippetSupport])))
+                     (reset! client-refreshes-lenses?
+                             (boolean (get-in params [:capabilities :workspace :codeLens :refreshSupport])))
                      {:capabilities server-capabilities
                       :serverInfo {:name "nex-lsp"}})
     "shutdown" (do (reset! shut-down? true) nil)
@@ -1293,6 +1367,7 @@
     "textDocument/documentSymbol" (symbols-for (get-in params [:textDocument :uri]))
     "textDocument/hover" (hover (get-in params [:textDocument :uri]) (:position params))
     "textDocument/definition" (definition (get-in params [:textDocument :uri]) (:position params))
+    "textDocument/codeLens" (code-lenses (get-in params [:textDocument :uri]))
     "textDocument/completion" (completion (get-in params [:textDocument :uri]) (:position params))
     ::unknown))
 
@@ -1312,12 +1387,16 @@
 
       "textDocument/didSave"
       ;; Interned files are read from disk, so a save can change what any
-      ;; open document reports.
-      (doseq [u (keys @documents)]
+      ;; open document reports, or what was proved of it.
+      (doseq [[u {:keys [text]}] @documents]
+        (when (and (not= u uri) (re-find #"(?m)^\s*intern\b" text))
+          (swap! proofs (fn [ps] (cond-> ps (ps u) (assoc-in [u :stale?] true)))))
         (schedule-check! u 0))
 
       "textDocument/didClose"
-      (do (swap! documents dissoc uri)
+      (do (lsp-verify/cancel! uri)
+          (swap! documents dissoc uri)
+          (swap! proofs dissoc uri)
           (swap! last-symbols dissoc uri)
           (swap! programs dissoc uri)
           (swap! checked-versions dissoc uri)
@@ -1329,6 +1408,11 @@
   (cond
     ;; A response to something we sent; we send no requests.
     (nil? method) nil
+
+    ;; Answered when the run is over, which holds nothing up.
+    (and (some? id) (= "workspace/executeCommand" method) (= lsp-verify/command (:command params)))
+    (let [[uri options] (:arguments params)]
+      (on-worker #(run-verify! id uri (:quiet options))))
 
     (some? id)
     (on-worker #(try
@@ -1367,6 +1451,7 @@
   (System/setOut (PrintStream. (FileOutputStream. FileDescriptor/err) true "UTF-8"))
   (let [code (binding [*out* *err*]
                (serve (BufferedInputStream. (FileInputStream. FileDescriptor/in))))]
+    (lsp-verify/cancel-all!)
     (.shutdown worker)
     (.awaitTermination worker 2 TimeUnit/SECONDS)
     (shutdown-agents)
