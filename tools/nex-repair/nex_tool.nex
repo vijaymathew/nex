@@ -1,7 +1,7 @@
 -- nex_tool.nex: what `nex` says of a file.
 --
 -- This is all nex-repair knows of Nex: `nex verify --json`,
--- `nex contracts --json` and `nex check`, run as commands.
+-- `nex contracts --json`, `nex weak --json` and `nex check`, run as commands.
 
 intern Text
 
@@ -50,6 +50,7 @@ feature
   prover: String   -- "used" when Z3 ran
   open: Array[Open_Item]
   proved: Integer
+  routines: Array[String]   -- those with something to prove, no lemmas
 
   -- Whether the file has a syntax or type error.
   is_error(): Boolean do
@@ -80,6 +81,9 @@ feature
 
     read_routine(r: Json_Value) do
       let id: String := string_at(r, "id")
+      if string_at(r, "kind") /= "lemma" then
+        routines.add(id)
+      end
       across r.get("obligations").items as o do
         if string_at(o, "result") = "proved" then
           proved := proved + 1
@@ -126,6 +130,7 @@ create
     level := string_at(json, "level")
     summary := string_at(json, "text")
     title := string_at(json, "title")
+    unit := string_at(json, "unit")
     let n: Integer := integer_at(json, "line")
     let gone: Boolean := json.has("gone") and json.get("gone").as_boolean
     text := level.to_upper + "  " + title
@@ -142,6 +147,7 @@ create
 feature
   level: String   -- "locked", "proposed" or "free"
   title: String
+  unit: String     -- the id of the routine, or a class or type, "" for the file
   summary: String  -- what it is, in a few words
   text: String    -- as a person is shown it
 end
@@ -161,6 +167,37 @@ function changes_text(changes: Array[Contract_Change]): String do
     texts.add(c.text)
   end
   result := "\n\n".join(texts)
+end
+
+-- A body that meets a routine's contract and does something else.
+class Weak_Finding
+create
+  from_json(owner: String, json: Json_Value) do
+    key := owner + ": " + string_at(json, "now") + ": " + string_at(json.get("example"), "text")
+    text := owner + ": " + string_at(json, "text")
+      + "\n  " + string_at(json.get("example"), "text")
+  end
+feature
+  key: String    -- the same wherever its line has moved
+  text: String   -- as a person is shown it
+end
+
+-- A report of `nex weak --json`.
+class Weak_Report
+create
+  from_json(json: Json_Value) do
+    across json.get("routines").items as r do
+      across r.get("bodies").items as b do
+        findings.add(create Weak_Finding.from_json(string_at(r, "id"), b))
+      end
+      if string_at(r, "state") = "no-time" then
+        unfinished.add(string_at(r, "id"))
+      end
+    end
+  end
+feature
+  findings: Array[Weak_Finding]
+  unfinished: Array[String]   -- the routines there was no time to test, or not fully
 end
 
 -- What a command wrote, and its exit status.
@@ -200,6 +237,27 @@ feature
     across json.get("changes").items as c do
       result.add(create Contract_Change.from_json(c))
     end
+  end
+
+  -- The bodies that also meet the contracts of `routines` in the file at
+  -- `path`, as far as they are found in about `seconds`.
+  weak(path: String, routines: Array[String], seconds: Integer): Weak_Report
+  require
+    some: not routines.is_empty
+  do
+    let args: Array[String] := ["weak", "--json", "--seconds", seconds.to_string]
+    across routines as r do
+      args.add("--routine")
+      args.add(r)
+    end
+    args.add(path)
+    let json: Json_Value := json_of(run(args), "nex-weak")
+    if string_at(json, "status") = "error" then
+      raise string_at(json.get("errors").at(0), "message")
+    elseif string_at(json, "status") = "no-prover" then
+      raise "there is no Z3"
+    end
+    result := create Weak_Report.from_json(json)
   end
 
   -- What `nex check --strict` finds wrong, "" for nothing. `routine` is the

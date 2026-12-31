@@ -47,16 +47,18 @@ end
 -- What is known of one version of the file.
 class Version
 create
-  make(source: String, open: Array[Open_Item], proved: Integer, broken: Boolean) do
+  make(source: String, open: Array[Open_Item], report: Verify_Report) do
     this.source := source
+    routines := report.routines
     this.open := open
-    this.proved := proved
-    this.broken := broken
+    proved := report.proved
+    broken := report.is_error()
   end
 
 feature
   source: String
   open: Array[Open_Item]   -- what is left to repair
+  routines: Array[String]  -- those with something to prove
   proved: Integer
   broken: Boolean          -- it has a syntax or type error
 
@@ -112,6 +114,7 @@ create
     baseline := read_file(path)
     routine := ""
     max_rounds := 6
+    weak_seconds := 30
     let stem: String := path.substring(0, path.length - 4)
     candidate_path := stem + ".candidate.nex"
     approved_path := stem + ".approved.nex"
@@ -125,11 +128,14 @@ feature
   baseline: String        -- the file as it was
   routine: String         -- repair only this one, "" for all
   max_rounds: Integer
+  weak_seconds: Integer   -- how long to look for weak contracts
   candidate_path: String
   approved_path: String   -- the last version with an approved locked change
   others_before: Set[String]   -- what is open outside `routine` at the start
   refused: Integer
-  asked_text: String      -- the changes last put to the person
+  asked_text: String      -- what was last put to the person
+  weak_shown: Integer     -- bodies shown that also meet the contracts
+  weak_accepted: Set[String]   -- the keys of those the person let pass
 
   set_routine(name: String) do
     routine := name
@@ -211,7 +217,7 @@ feature
             "All is proved, but `nex check --strict` finds:\n" + shortened(found, 6000)))
         end
       end
-      result := create Version.make(source, open, report.proved, report.is_error())
+      result := create Version.make(source, open, report)
     end
 
     repair_from(start: Version): Outcome do
@@ -251,13 +257,20 @@ feature
                 best := now
               end
               if now.open.is_empty then
-                let review: Decision := proposed_decision()
+                let level: String := "weak"
+                let review: Decision := weak_decision(now)
+                if review.approved() then
+                  level := "proposed"
+                  review := proposed_decision()
+                end
                 if review.approved() then
                   done := true
                 elseif review.unanswered() then
-                  end_reason := "all is proved, and the proposed changes above need approval"
+                  end_reason := when level = "weak"
+                    then "all is proved, but other bodies meet the contracts too, and there is nobody to say whether that matters"
+                    else "all is proved, and the proposed changes above need approval" end
                 else
-                  prompt := refusal("proposed", review)
+                  prompt := when level = "weak" then weak_refusal(review) else refusal(level, review) end
                 end
               elseif compared and now.ids() = last.ids() then
                 end_reason := "two rounds left the same things unproved"
@@ -303,6 +316,54 @@ feature
         result := person.decide("locked", asked_text)
         if result.approved() then
           write_file(approved_path, read_file(candidate_path))
+        end
+      end
+    end
+
+    -- Whether the contracts of the routines this run touched say enough. The
+    -- person is shown bodies that meet them and do something else.
+    weak_decision(now: Version): Decision do
+      result := create Decision.yes()
+      let touched: Array[String] := []
+      across nex.contracts(path, candidate_path) as c do
+        if now.routines.contains(c.unit) and not touched.contains(c.unit) then
+          touched.add(c.unit)
+        end
+      end
+      if not touched.is_empty then
+        console.print_line("\nLooking for other bodies that meet the contracts of " + ", ".join(touched))
+        let texts: Array[String] := []
+        let keys: Array[String] := []
+        let trouble: String := ""
+        do
+          let report: Weak_Report := nex.weak(candidate_path, touched, weak_seconds)
+          across report.findings as f do
+            if not weak_accepted.contains(f.key) then
+              texts.add(f.text)
+              keys.add(f.key)
+            end
+          end
+          if not report.unfinished.is_empty then
+            console.print_line("  There was no time to test all of " + ", ".join(report.unfinished))
+          end
+        rescue
+          trouble := "" + exception
+        end
+        if trouble /= "" then
+          -- What is proved is still proved.
+          console.print_line("  They could not be tested: " + trouble)
+        elseif texts.is_empty then
+          console.print_line("  None found")
+        else
+          weak_shown := weak_shown + texts.length
+          asked_text := "\n".join(texts)
+          result := person.decide("weak", "WEAK  These bodies are proved too, and do something else:\n"
+            + indented(asked_text, "  "))
+          if result.approved() then
+            across keys as k do
+              weak_accepted.add(k)
+            end
+          end
         end
       end
     end
@@ -365,6 +426,15 @@ feature
       result := "The person who approves changes to contracts refused the " + level + " changes in that version:\n\n"
         + asked_text + "\n\n" + (when decision.reason = "" then "" else "They said: " + decision.reason + "\n\n" end)
         + "Start from the version before it, and repair the file without them."
+    end
+
+    weak_refusal(decision: Decision): String do
+      result := "All of that version is proved. But its contracts are also met by bodies that do something else:\n\n"
+        + asked_text + "\n\nThe person who approves the contracts was shown this, and says that it is not all right.\n\n"
+        + (when decision.reason = "" then "" else "They said: " + decision.reason + "\n\n" end)
+        + "Start from that version. Add what is missing to the contracts, mostly a clause in an `ensure`, so that"
+        + " these bodies no longer meet them, and keep all of it proved. You may add clauses for this, and they"
+        + " are put to the person."
     end
 
     progress(before, now: Version): String do

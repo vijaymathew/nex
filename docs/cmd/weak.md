@@ -59,6 +59,9 @@ The report names these:
 - a function that a contract calls: what its body does is part of what that
   contract says
 
+[`nex-repair`](../../tools/nex-repair/README.md) runs this on the routines
+it touched, and asks about what is found.
+
 **Finding nothing does not show that a contract is strong.** Only small
 changes are tried, one at a time, and a loop's invariant must hold for the
 changed body too. So a body written in quite another way is not found.
@@ -67,7 +70,7 @@ changed body too. So a body written in quite another way is not found.
 
 | Option | Meaning |
 |---|---|
-| `--routine NAME` | Test only this routine, as `name` or `Class.name` |
+| `--routine NAME` | Test only this routine, as `name` or `Class.name`; give it again for each other one |
 | `--seconds N` | Time limit for the whole run (default 60) |
 | `--seed N` | Seed for the calls that are made (default 1) |
 | `--json` | Write the report as JSON |
