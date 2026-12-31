@@ -33,7 +33,8 @@ proved, and tests. The model sees only the first.
 
 A rule stands in for the person. It refuses locked changes, except in
 `needs`, and a routine that changes what its caller passed in, except in
-`swap`. It approves all else.
+`swap`. It approves all else, weak contracts too; `weak_asked` in
+`result.json` says whether one was shown.
 
 - **right**: the loop finished, and the tests pass. For `cannot`, the model
   said that it cannot be done.

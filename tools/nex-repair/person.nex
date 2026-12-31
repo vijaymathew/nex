@@ -32,7 +32,8 @@ end
 
 deferred class Person
 feature
-  -- Decide on changes, shown as `text`. `level` is "locked" or "proposed".
+  -- Decide on what is shown as `text`. `level` is "locked" or "proposed"
+  -- for changes, and "weak" for bodies that also meet the contracts.
   decide(level, text: String): Decision deferred
 end
 
@@ -44,7 +45,9 @@ create
 feature
   decide(level, text: String): Decision do
     console.print_line("\n" + text + "\n")
-    let line: ?String := console.read_line("Approve? [y / n / what to do instead] ")
+    let line: ?String := console.read_line(when level = "weak"
+      then "Is that all right? [y / n / what the contract should say] "
+      else "Approve? [y / n / what to do instead] " end)
     if ?line as said then
       let answer: String := said.trim()
       if answer.to_lower = "y" or answer.to_lower = "yes" then
@@ -61,7 +64,8 @@ feature
 end
 
 -- For a run nobody watches: refuses each locked change, so that the model
--- tries without it, and leaves the proposed ones for someone to read.
+-- tries without it, and leaves the proposed ones for someone to read. A
+-- weak contract is shown, but does not stop the run.
 class Unattended inherit Person
 create
   make() do
@@ -72,6 +76,9 @@ feature
     if level = "locked" then
       console.print_line("Refused: nobody is here to approve it.")
       result := create Decision.no("")
+    elseif level = "weak" then
+      console.print_line("Nobody is here to say whether that matters.")
+      result := create Decision.yes()
     else
       result := create Decision.none()
     end

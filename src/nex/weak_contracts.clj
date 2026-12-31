@@ -50,11 +50,11 @@
              [(:name m) (:field-type m)])))
 
 (defn- own-routines
-  "The routines with a body that AST declares, in the file's order:
+  "The routines with a body, if an empty one, that AST declares, in order:
    {:key k (nex.verify/routine-key) :node n :class c :private? p}."
   [ast]
   (->> (concat
-        (for [f (:functions ast) :when (and (seq (:body f)) (not (:lemma? f)))]
+        (for [f (:functions ast) :when (and (:body f) (not (:lemma? f)))]
           ;; its contract is on the method of the class it is made
           {:key [:function (:class-name f) (:name f)]
            :node (merge f (select-keys (-> f :class-def :body first :members first) [:require :ensure]))})
@@ -65,7 +65,7 @@
                          :feature-section (for [m (:members section) :when (= :method (:type m))] [:method m])
                          :constructors (for [m (:constructors section)] [:constructor m])
                          nil)
-              :when (seq (:body n))]
+              :when (:body n)]
           {:key [kind (:name c) (:name n)] :node n :class (:name c)
            :private? (= :private (-> section :visibility :type))}))
        (sort-by #(or (:dbg/line (:node %)) 0))
@@ -359,17 +359,19 @@
 
 (defn weak-data
   "What `nex weak` finds in the Nex file at PATH: {:routines (examine)}, or
-   {:no-z3? true}. OPTS: default-options, and :routine, the only one to look
-   at, as `name` or `Class.name`. Throws when the file does not parse or
-   type-check, or has no such routine."
+   {:no-z3? true}. OPTS: default-options, and :routines, the only ones to
+   look at, each as `name` or `Class.name`. Throws when the file does not parse or
+   type-check, or lacks one of them."
   [path opts]
-  (let [{:keys [seconds seed routine]} (merge default-options opts)
+  (let [{:keys [seconds seed routines]} (merge default-options opts)
         ast (parser/ast (slurp path))
         {:keys [source-id module-ast] :as prepared} (nex-eval/prepare-file path {:call-sites? true :ast ast})
-        wanted (filter #(or (nil? routine) (= routine (title %)) (= routine (:name (:node %)))) (own-routines ast))
+        own (own-routines ast)
+        named? (fn [n r] (or (= n (title r)) (= n (:name (:node r)))))
+        wanted (if (seq routines) (filter (fn [r] (some #(named? % r) routines)) own) own)
         z3-path (:path (z3/find-z3))]
-    (when (and routine (empty? wanted))
-      (throw (ex-info (str "no routine `" routine "` with a body in the file") {})))
+    (doseq [n routines :when (not-any? #(named? n %) own)]
+      (throw (ex-info (str "no routine `" n "` with a body in the file") {})))
     (if-not (and z3-path (z3/version z3-path))
       {:no-z3? true}
       (binding [run/*alone?* true
@@ -529,7 +531,8 @@ Exits with 0 when none is found, 1 when one is, and 2 when the file cannot
 be tested.
 
 Options:
-  --routine NAME  Test only this routine, as `name` or `Class.name`
+  --routine NAME  Test only this routine, as `name` or `Class.name`;
+                  give it again for each other one
   --seconds N     Time limit for the whole run (default 60)
   --seed N        Seed for the calls that are made (default 1)
   --json          Write the report as JSON, for a program to read")
@@ -549,7 +552,7 @@ Options:
         (= a "--seconds") (recur (rest more) path (number :seconds))
         (= a "--seed") (recur (rest more) path (number :seed))
         (= a "--routine") (if (first more)
-                            (recur (rest more) path (assoc opts :routine (first more)))
+                            (recur (rest more) path (update opts :routines (fnil conj []) (first more)))
                             (throw (ex-info "--routine needs a name" {:usage true})))
         (str/starts-with? a "--") (throw (ex-info (str "Unknown option " a) {:usage true}))
         path (throw (ex-info (str "Only one file can be tested at a time, not " a) {:usage true}))

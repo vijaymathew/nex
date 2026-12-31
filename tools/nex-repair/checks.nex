@@ -397,12 +397,61 @@ function check_cheats(c: Checker) do
   let good: String := start.replace("raise \"todo\"", "result := xs.slice(0, xs.length)")
   t := create Trial.make("argument", start)
   model := create Scripted_Model.make([fenced("x", changes), fenced("x", good)])
-  person := create Scripted_Person.make([create Decision.no("copy it")])
+  person := create Scripted_Person.make([create Decision.yes(), create Decision.no("copy it")])
   outcome := t.repair(model, person).run()
   c.check("changing the caller's array has to be approved", outcome.done and outcome.rounds = 2 and t.source() = good
-    and person.levels = ["proposed"] and person.shown.get(0).contains("it changes `xs`, by `result.add(1)`"))
+    and person.levels = ["weak", "proposed"] and person.shown.get(1).contains("it changes `xs`, by `result.add(1)`"))
   c.check("and the model is told what was refused", model.asked.get(1).contains("it changes `xs`")
     and model.asked.get(1).contains("copy it"))
+  t.clean_up()
+end
+
+-- A contract that says too little is shown before the end.
+function check_weak(c: Checker) do
+  let start: String := BIGGEST.replace("  one_of_them: result = a or result = b\n", "")
+  let fixed: String := BIGGEST_FIXED.replace("  one_of_them: result = a or result = b\n", "")
+  let t: Trial := create Trial.make("weak", start)
+  let model: Scripted_Model := create Scripted_Model.make([fenced("x", fixed), fenced("x", BIGGEST_FIXED)])
+  let person: Scripted_Person := create Scripted_Person.make([create Decision.no("it has to be one of them"), create Decision.yes()])
+  let o: Outcome := t.repair(model, person).run()
+  c.check("a weak contract is shown, with an example", person.shown.get(0).contains("biggest: its whole body can be")
+    and person.shown.get(0).contains("and yours returns"))
+  c.check("the model may then say more in it, if approved", o.done and o.rounds = 2 and t.source() = BIGGEST_FIXED
+    and person.levels = ["weak", "locked"])
+  c.check("the model is told what was found, and what the person said", model.asked.get(1).contains("its whole body can be")
+    and model.asked.get(1).contains("They said: it has to be one of them"))
+
+  let extra: String := "\nfunction extra(n: Integer): Integer\ndo\n  result := n\nend\n"
+  write_file(t.path, start)
+  person := create Scripted_Person.make([create Decision.yes(), create Decision.no("")])
+  o := t.repair(create Scripted_Model.make([fenced("x", fixed + extra), fenced("x", fixed)]), person).run()
+  c.check("one that was let pass is not shown again", o.done and o.rounds = 2 and t.source() = fixed
+    and person.levels = ["weak", "proposed"])
+
+  write_file(t.path, start)
+  o := t.repair(create Scripted_Model.make([fenced("x", fixed)]), create Scripted_Person.make([])).run()
+  c.check("with nobody to ask, the proved version is kept beside the file", not o.done
+    and o.why.contains("other bodies") and t.source() = start and t.candidate() = fixed)
+  delete_file(t.folder + "/it.candidate.nex")
+  let repair: Repair := t.repair(create Scripted_Model.make([fenced("x", fixed)]), create Unattended.make())
+  o := repair.run()
+  c.check("an unattended run shows it and goes on", o.done and repair.weak_shown > 0 and t.source() = fixed)
+  t.clean_up()
+end
+
+-- Only the contracts of routines the run touched are looked at.
+function check_touched(c: Checker) do
+  let start: String := BIGGEST.replace("  one_of_them: result = a or result = b\n", "")
+  let fixed: String := BIGGEST_FIXED.replace("  one_of_them: result = a or result = b\n", "")
+  let t: Trial := create Trial.make("touched", start + BIGGEST.replace("biggest", "largest"))
+  let person: Scripted_Person := create Scripted_Person.make([])
+  let o: Outcome := t.repair(create Scripted_Model.make([fenced("x", start.replace("result := a\n", "result := a.max(b)\n")
+    + BIGGEST_FIXED.replace("biggest", "largest"))]), person).run()
+  c.check("both routines were touched, and one is weak", person.levels = ["weak"] and not person.shown.get(0).contains("largest"))
+  delete_file(t.folder + "/it.candidate.nex")
+  write_file(t.path, fixed + BIGGEST.replace("biggest", "largest"))
+  o := t.repair(create Scripted_Model.make([fenced("x", fixed + BIGGEST_FIXED.replace("biggest", "largest"))]), person).run()
+  c.check("a weak contract the run did not touch is not brought up", o.done and person.levels.length = 1)
   t.clean_up()
 end
 
@@ -481,6 +530,8 @@ end
 if all or wanted.contains("guide") then check_guide(checker) end
 if all or wanted.contains("stack") then check_stack(checker) end
 if all or wanted.contains("cheats") then check_cheats(checker) end
+if all or wanted.contains("weak") then check_weak(checker) end
+if all or wanted.contains("touched") then check_touched(checker) end
 if all or wanted.contains("not_done") then check_not_done(checker) end
 if all or wanted.contains("keeping") then check_keeping(checker) end
 if all or wanted.contains("routine") then check_routine(checker) end

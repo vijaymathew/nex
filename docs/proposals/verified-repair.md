@@ -467,8 +467,8 @@ nex-repair FILE [--routine NAME] [--rounds N] [--unattended]
 ```
 
 `nex-repair` is a program of its own, not a command of `nex`. It knows Nex
-only through `nex verify --json`, `nex contracts --json` and `nex check`,
-so the compiler holds no API keys and makes no calls to a model.
+only through `nex verify --json`, `nex contracts --json`, `nex weak --json`
+and `nex check`, so the compiler holds no API keys and makes no calls to a model.
 
 1. Take the file as the baseline.
 2. Verify it. Give the model the source, the report, and the levels.
@@ -479,8 +479,8 @@ so the compiler holds no API keys and makes no calls to a model.
 5. Repeat from 3, until it is done, or a limit is met.
 
 **Done** means all of these: every call and obligation is proved; there
-are no gaps; `nex check --strict` finds no failure; and each proposed
-change is approved. Otherwise the loop ends as **not done**, and lists what
+are no gaps; `nex check --strict` finds no failure; and the person has let
+each weak contract pass, and approved each proposed change. Otherwise the loop ends as **not done**, and lists what
 is left. It never describes an unknown as proved.
 
 **Limits.** The loop stops after N rounds, or when two rounds leave the
@@ -644,7 +644,13 @@ Each step is useful without the ones after it.
    all 4 contracts made weak on purpose, and 2 nobody had noticed
    (`insert_sorted` does not say that `x` is in the result). Functions
    that a contract calls are left out: their bodies are part of what it
-   says. `nex-repair` does not use it yet.
+   says. `nex-repair` runs it when all is proved, on the routines the run
+   touched, and shows what it finds before the proposed changes. If the
+   person says that it matters, the model is told, and may add a clause,
+   which is a locked change like any other. With `--unattended` it is
+   shown, and stops nothing. *Tried by hand* with gpt-5.6-terra on three
+   weak contracts: each time the person said no, the model added a clause
+   that rules the other bodies out.
 8. **Results and contract changes in `nex lsp` and VS Code.** This needs
    verifying one routine at a time. Most files take about a second today,
    but `examples/proofs/fibonacci.nex` takes ten.

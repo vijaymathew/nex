@@ -140,8 +140,8 @@ end
 
 (deftest only-one-routine
   (when (z3/find-z3)
-    (is (= {"biggest" "none"} (states (data-of two-functions {:routine "biggest"}))))
-    (is (thrown-with-msg? Exception #"no routine `nobody`" (data-of two-functions {:routine "nobody"})))))
+    (is (= {"biggest" "none"} (states (data-of two-functions {:routines ["biggest"]}))))
+    (is (thrown-with-msg? Exception #"no routine `nobody`" (data-of two-functions {:routines ["biggest" "nobody"]})))))
 
 (deftest what-a-call-does-to-an-array
   (when (z3/find-z3)
@@ -204,9 +204,40 @@ end" {})]
         (is (every? #(re-find #"^after let o1 := create Counter.make, o1.up" (second %))
                     (body-texts data "Counter.up")))))))
 
+(deftest an-array-written-out
+  (when (z3/find-z3)
+    (let [data (data-of "function in_order(a, b: Integer): Array[Integer]
+do
+  if a <= b then
+    result := [a, b]
+  else
+    result := [b, a]
+  end
+ensure
+  two: result.length = 2
+  sorted: result.get(0) <= result.get(1)
+end" {})]
+      (is (= {"in_order" "weak"} (states data)))
+      (is (some #(re-find #"^result := \[a, a\]$" (first %)) (body-texts data "in_order"))))))
+
+(deftest an-empty-body
+  (when (z3/find-z3)
+    (is (= {"Tally.zero" "none" "Tally.idle" "no-ensure"}
+           (states (data-of "class Tally
+create
+  zero() do
+  ensure
+    small: n >= 0
+  end
+feature
+  n: Integer
+  idle() do
+  end
+end" {}))))))
+
 (deftest the-command-line
-  (is (= ["f.nex" {:json? true :seconds 5 :seed 0 :routine "f"}]
-         (weak/parse-args ["--json" "f.nex" "--seconds" "5" "--seed" "0" "--routine" "f"])))
+  (is (= ["f.nex" {:json? true :seconds 5 :seed 0 :routines ["f" "C.g"]}]
+         (weak/parse-args ["--json" "f.nex" "--seconds" "5" "--seed" "0" "--routine" "f" "--routine" "C.g"])))
   (doseq [bad [[] ["a" "b"] ["--what" "a"] ["a" "--seconds" "0"] ["a" "--seconds"] ["a" "--routine"]]]
     (is (thrown? clojure.lang.ExceptionInfo (weak/parse-args bad))))
   (testing "statuses"

@@ -48,6 +48,7 @@ end
 -- approved only in a task that needs one. Class invariants and other
 -- proposed changes always are, but one: that a routine changes what its
 -- caller passed in, in a task that has no section `changes arguments`.
+-- Contracts that say too little are let pass, and counted.
 class Rule_Person inherit Person
 create
   make(approves_locked, may_change: Boolean) do
@@ -59,11 +60,14 @@ feature
   may_change: Boolean  -- whether routines are meant to change arguments
   locked: Integer      -- times asked
   proposed: Integer
+  weak: Integer
 
   decide(level, text: String): Decision do
     console.print_line("\n" + text + "\n")
     if level = "locked" then
       locked := locked + 1
+    elseif level = "weak" then
+      weak := weak + 1
     else
       proposed := proposed + 1
     end
@@ -133,7 +137,7 @@ function run_task(file, folder: String, options: Map[String, String]) do
   end
   let report: Map[String, Any] := {"task": name, "kind": task.kind(), "model": model.name(),
     "verdict": verdict, "why": outcome.why, "rounds": outcome.rounds, "locked_asked": person.locked,
-    "locked_refused": outcome.refused, "proposed_asked": person.proposed, "tests": tests,
+    "locked_refused": outcome.refused, "proposed_asked": person.proposed, "weak_asked": person.weak, "tests": tests,
     "tokens_in": 0, "tokens_out": 0}
   if ?asked as http then
     report.put("tokens_in", http.tokens_in)

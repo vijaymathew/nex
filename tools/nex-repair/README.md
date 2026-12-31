@@ -7,7 +7,7 @@ contract that callers rely on is made only if you approve it.
 
 It is a program of its own, written in Nex. The compiler never calls a
 model; this knows Nex only through `nex verify --json`,
-`nex contracts --json` and `nex check`.
+`nex contracts --json`, `nex weak --json` and `nex check`.
 
 ```text
 $ tools/nex-repair/nex-repair stack.nex
@@ -58,7 +58,7 @@ tries it again on another Claude model.
 |---|---|---|
 | `--routine NAME` | | Repair only this routine, and make no other worse |
 | `--rounds N` | 6 | The most answers to ask for |
-| `--unattended` | | Ask nobody: refuse each locked change and go on, and leave a version with proposed changes for you to read |
+| `--unattended` | | Ask nobody: refuse each locked change, show weak contracts, and go on, and leave a version with proposed changes for you to read |
 | `--model ID` | `claude-opus-5-6` | Which model: a `claude-...`, or a `gpt-...` one |
 | `--effort LEVEL` | `medium` | How hard it thinks: `low`, `medium`, `high`, `xhigh` or `max` |
 | `--record FILE` | | Save the prompts and answers |
@@ -77,6 +77,11 @@ Each round it verifies the model's version, and compares it with your file:
 - **Proposed** changes, such as a class invariant, or a routine that now
   changes an array it was given, are put to you at the
   end, when all is proved.
+- **Weak contracts** are shown just before that. For each routine the run
+  touched, [`nex weak`](../../docs/cmd/weak.md) looks, for up to 30 seconds,
+  for another body that meets the contract and does something else. `y` lets
+  the contract pass. Any other answer goes back to the model, which can add
+  the clause that is missing; you are asked about the clause too.
 - Bodies and loop invariants are the model's to change. Those it changed
   are named at the end: a body can do something new that no contract
   speaks of.
@@ -95,12 +100,14 @@ It exits with 0 when done, 1 when not, and 2 when it could not start.
 
 ## Keep in mind
 
-- **It runs the model's code**, since `nex check`, and `nex verify` when it
-  confirms what Z3 finds, call its routines. They do not call one that may
+- **It runs the model's code**, since `nex check`, `nex weak`, and `nex verify`
+  when it confirms what Z3 finds, call its routines. They do not call one that may
   use files, the network or the like. They go by the names a routine
   calls, so this is a precaution and not a sandbox.
 - **A proof is as good as the contract.** With `ensure result >= a` alone,
   `result := a` is a proved `max`. Read the contract, not only the report.
+  Such a body is looked for before the end, but only small changes are
+  tried: finding none does not show that the contract says enough.
   In one run, with a `require capacity > 0` refused, the model made
   `make(0)` build a stack of size 1: proved, as `make` promised nothing.
   In others it changed the caller's array to make its result. No proof

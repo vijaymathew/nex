@@ -97,13 +97,17 @@
 
 (defn- values
   "What to put in place of the value E, of KIND: names of NAMES that hold
-   such a value, simple ones, and E with a small change."
+   such a value, simple ones, and E with a small change, or with another
+   element when it writes an array out."
   [names kind e]
   (concat (when kind
             (for [v (concat (for [[n k] names :when (= k kind)] {:type :identifier :name n})
                             (constants kind))
                   :when (not= (dissoc e :dbg/line :dbg/col) v)]
               (placed e v)))
+          (when (and (vector? kind) (= :array-literal (:type e)))
+            (for [es (changed-each (:elements e) #(values names (second kind) %))]
+              (assoc e :elements es)))
           (expressions e)))
 
 (defn- conditions

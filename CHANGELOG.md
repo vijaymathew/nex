@@ -7,6 +7,8 @@
   nothing. A change to a contract callers rely on is put to you, and the
   file changes only when all is proved and approved. Step 5 of
   docs/proposals/verified-repair.md.
+  Before that it runs `nex weak` on the routines it touched, and asks
+  whether what is found matters.
   40 small tasks in tools/nex-repair/bench measure how well it does.
 
 - **Fixed: HTTP in an installed Nex.** A program run with `nex FILE` from a

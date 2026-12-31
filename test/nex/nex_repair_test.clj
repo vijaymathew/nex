@@ -3,8 +3,9 @@
    is proved (docs/proposals/verified-repair.md, step 5), through its own
    checks.nex: with scripted answers, a pretend API and the real `nex`.
 
-   Three groups of its checks run here, at once: what needs no `nex`, the
-   repair of a Stack from start to end, and the cheats. The others, `guide`,
+   Four groups of its checks run here, at once: what needs no `nex`, the
+   repair of a Stack from start to end, the cheats, and which contracts are
+   looked at for being weak. The others, `guide`, `weak`,
    `not_done`, `keeping` and `routine`, take minutes in a source checkout,
    where each `nex` it runs loads Nex from source: run
    `bin/nex tools/nex-repair/checks.nex` for all."
@@ -54,7 +55,7 @@
       (try
         (doseq [[group result] (mapv (fn [[g f]] [g @f])
                                      (mapv (fn [g] [g (future (run-program dir "checks.nex" g))])
-                                           ["basics" "stack" "cheats"]))]
+                                           ["basics" "stack" "cheats" "touched"]))]
           (testing group
             (is (zero? (:exit result)) (:out result))))
         (testing "nothing is left behind"
