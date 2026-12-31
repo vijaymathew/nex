@@ -137,8 +137,8 @@ private feature
     else
       let before: Balances := create Balances.make(source_cents, target_cents, house_cents)
       let fee: Integer := fee_for(amount, rate)
-      if can_settle(before, amount, fee) then
-        let after: Balances := settle(before, amount, fee)
+      if before.can_settle(amount, fee) then
+        let after: Balances := before.settle(amount, fee)
         store.set_balance(source, after.source)
         store.set_balance(target, after.target)
         store.set_balance("house", after.house)
