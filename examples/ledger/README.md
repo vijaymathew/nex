@@ -23,8 +23,8 @@ nex weak ledger_core.nex
 ```
 
 The first proves that a transfer loses no cent and makes none, that nobody is
-overdrawn, and that the fee is the rate, rounded up to a cent, and never more
-than the amount. The second looks for contracts that say too little, and
+overdrawn or over the limit, which is the invariant of `Balances`, and that
+the fee is the rate, rounded up to a cent, and never more than the amount. The second looks for contracts that say too little, and
 finds none.
 
 ## Running it
@@ -67,7 +67,8 @@ right. It leaves these to the code around it:
 - **That the balances are of different accounts.** From ann to ann, saving
   the payer's new balance and then the receiver's would make money.
   `ledger.nex` refuses it.
-- **That `settle` is called as its `require` asks.** `can_settle`, whose
-  contract is proved to say exactly that, is asked first. The `require` is
-  checked as the program runs too, so a mistake here stops the transfer.
+- **That the balances it is given are in range.** They come from the
+  database, about which nothing is proved. The `require` of `Balances.make`
+  is checked as the program runs, so a balance that is not in range stops the
+  transfer before any money moves.
 - **That the SQL is right.** That is tested.
