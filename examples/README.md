@@ -57,6 +57,9 @@ read one is to run it alongside the source.
   time limits, permissions, the Messages API over HTTP, and recorded
   sessions you can play back without an API key, with a step-by-step
   tutorial (PDF)
+- **ledger/** — a REST service that moves money between accounts, kept in
+  SQLite: the rules of a transfer are proved by `nex verify`, and the
+  database and the API around them are tested, with many transfers at once
 - **tiny_prover/** — how `nex verify` and Z3 prove a routine, built from
   nothing: a verifier for a part of Nex (symbolic execution, obligations,
   loop invariants and contracts) and the solver under it (Tseitin clauses,

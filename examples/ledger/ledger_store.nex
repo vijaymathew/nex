@@ -1,0 +1,159 @@
+-- The ledger's tables, in SQLite, through Java's own database interface.
+-- Nothing here is proved: checks.nex tests it.
+
+import java.sql.Connection
+import java.sql.DriverManager
+import java.sql.PreparedStatement
+import java.sql.ResultSet
+import java.sql.Statement
+
+class Transfer_Record
+create
+  make(source_name, target_name: String, amount_cents, fee_cents: Integer)
+  do
+    source := source_name
+    target := target_name
+    amount := amount_cents
+    fee := fee_cents
+  end
+feature
+  source: String
+  target: String
+  amount: Integer
+  fee: Integer
+end
+
+-- One connection to the database at `path`. A connection holds one
+-- transaction at a time, so each request opens its own.
+class Ledger_Store
+create
+  open(path: String)
+  do
+    with "java" do
+      -- Wait up to 20 seconds for another connection's transaction to end.
+      this.connection := DriverManager.getConnection("jdbc:sqlite:" + path + "?busy_timeout=20000")
+    end
+  end
+
+feature
+  connection: Connection
+
+  create_tables()
+  do
+    run("create table if not exists account(name text primary key, balance integer not null check(balance >= 0))")
+    run("create table if not exists transfer(id integer primary key, source text not null, target text not null, amount integer not null, fee integer not null)")
+  end
+
+  run(sql: String)
+  do
+    with "java" do
+      let s: Statement := connection.createStatement()
+      s.execute(sql)
+      s.close()
+    end
+  end
+
+  -- `immediate` takes the database's write lock now, before the balances are
+  -- read, so no other transfer can change them until this one is over.
+  begin()
+  do
+    run("begin immediate")
+  end
+
+  commit()
+  do
+    run("commit")
+  end
+
+  rollback()
+  do
+    run("rollback")
+  end
+
+  -- The balance of `name`, or nil when there is no such account.
+  balance(name: String): ?Integer
+  do
+    with "java" do
+      let p: PreparedStatement := connection.prepareStatement("select balance from account where name = ?")
+      p.setString(1, name)
+      let r: ResultSet := p.executeQuery()
+      if r.next() then
+        result := r.getLong(1)
+      end
+      p.close()
+    end
+  end
+
+  add_account(name: String, cents: Integer)
+  do
+    with "java" do
+      let p: PreparedStatement := connection.prepareStatement("insert into account(name, balance) values(?, ?)")
+      p.setString(1, name)
+      p.setLong(2, cents)
+      p.executeUpdate()
+      p.close()
+    end
+  end
+
+  set_balance(name: String, cents: Integer)
+  do
+    with "java" do
+      let p: PreparedStatement := connection.prepareStatement("update account set balance = ? where name = ?")
+      p.setLong(1, cents)
+      p.setString(2, name)
+      p.executeUpdate()
+      p.close()
+    end
+  end
+
+  add_transfer(source, target: String, amount, fee: Integer)
+  do
+    with "java" do
+      let p: PreparedStatement := connection.prepareStatement("insert into transfer(source, target, amount, fee) values(?, ?, ?, ?)")
+      p.setString(1, source)
+      p.setString(2, target)
+      p.setLong(3, amount)
+      p.setLong(4, fee)
+      p.executeUpdate()
+      p.close()
+    end
+  end
+
+  -- The transfers from or to `name`, the latest first.
+  transfers_of(name: String): Array[Transfer_Record]
+  do
+    result := []
+    with "java" do
+      let p: PreparedStatement := connection.prepareStatement("select source, target, amount, fee from transfer where source = ? or target = ? order by id desc")
+      p.setString(1, name)
+      p.setString(2, name)
+      let r: ResultSet := p.executeQuery()
+      from
+      until
+        not r.next()
+      do
+        result.add(create Transfer_Record.make(r.getString(1), r.getString(2), r.getLong(3), r.getLong(4)))
+      end
+      p.close()
+    end
+  end
+
+  -- All the money there is.
+  total(): Integer
+  do
+    with "java" do
+      let s: Statement := connection.createStatement()
+      let r: ResultSet := s.executeQuery("select coalesce(sum(balance), 0) from account")
+      r.next()
+      result := r.getLong(1)
+      s.close()
+    end
+  end
+
+  close()
+  do
+    with "java" do
+      connection.close()
+    end
+  end
+end

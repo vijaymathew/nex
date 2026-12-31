@@ -88,6 +88,15 @@
     (and (str/includes? (.getPath f) (str sep "tiny_prover" sep))
          (= (.getName f) "tiny_prove.nex"))))
 
+(defn- excluded-ledger-main?
+  "ledger/'s command-line program, server.nex, which serves until it is
+   stopped and needs a database driver; its checks.nex covers the same code,
+   when it has the driver."
+  [^java.io.File f]
+  (let [sep java.io.File/separator]
+    (and (str/includes? (.getPath f) (str sep "ledger" sep))
+         (= (.getName f) "server.nex"))))
+
 (defn- tutorial-build-path?
   "Anything under a tutorial's build/ folder (neural_network/, digital_map/):
    the git-ignored output of tutorial/build.py, one copy of the project per
@@ -141,6 +150,7 @@
        (remove excluded-coding-agent-path?)
        (remove excluded-spreadsheet-main?)
        (remove excluded-tiny-prover-main?)
+       (remove excluded-ledger-main?)
        (remove tutorial-build-path?)
        (sort-by #(.getPath ^java.io.File %))))
 

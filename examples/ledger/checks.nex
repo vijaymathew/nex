@@ -1,0 +1,164 @@
+-- Tests of what `nex verify` does not prove: the database, the boundary and
+-- the API.
+--
+--   nex checks.nex --classpath sqlite-jdbc.jar
+--
+-- Without the driver it says so, and tests nothing.
+
+import java.sql.DriverManager
+
+intern io/Path
+intern net/Http_Client
+intern Ledger_Api
+
+class Checks
+create
+  make()
+  do
+    passed := 0
+    failed := 0
+  end
+feature
+  passed: Integer
+  failed: Integer
+
+  that(name: String, holds: Boolean)
+  do
+    if holds then
+      passed := passed + 1
+    else
+      failed := failed + 1
+      print("FAIL " + name)
+    end
+  end
+end
+
+function has_driver(): Boolean
+do
+  with "java" do
+    DriverManager.getDriver("jdbc:sqlite:checks.db")
+  end
+  result := true
+rescue
+  result := false
+end
+
+-- An empty ledger in `file`, with ann and bob, and a fee of half a percent.
+function new_ledger(file: String): Ledger
+do
+  let path: Path := create Path.make(file)
+  if path.exists then
+    path.delete
+  end
+  result := create Ledger.make(file, 50)
+  result.open_account("ann", 100000)
+  result.open_account("bob", 100000)
+end
+
+function check_transfers(checks: Checks, file: String)
+do
+  let ledger: Ledger := new_ledger(file)
+  checks.that("a transfer is made", ledger.transfer("ann", "bob", 2501).is_ok)
+  checks.that("ann paid the amount and the fee", ledger.balance("ann") = 97486)
+  checks.that("bob has the amount", ledger.balance("bob") = 102501)
+  checks.that("the house has the fee", ledger.balance("house") = 13)
+  checks.that("it is in the history", ledger.history("bob").length = 1)
+
+  checks.that("more than there is", ledger.transfer("ann", "bob", 97486).is_err)
+  checks.that("nothing", ledger.transfer("ann", "bob", 0).is_err)
+  checks.that("less than nothing", ledger.transfer("ann", "bob", -5).is_err)
+  checks.that("to oneself", ledger.transfer("ann", "ann", 5).is_err)
+  checks.that("from the house", ledger.transfer("house", "ann", 5).is_err)
+  checks.that("to nobody", ledger.transfer("ann", "zed", 5).is_err)
+  checks.that("an account twice", ledger.open_account("ann", 5).is_err)
+  checks.that("none of these moved anything", ledger.balance("ann") = 97486 and ledger.total = 200000)
+end
+
+-- A transfer that stops halfway leaves nothing behind.
+function check_rollback(checks: Checks, file: String)
+do
+  let ledger: Ledger := new_ledger(file)
+  let store: Ledger_Store := create Ledger_Store.open(file)
+  store.begin()
+  store.set_balance("ann", 0)
+  store.close()
+  checks.that("half a transfer is undone", ledger.balance("ann") = 100000)
+end
+
+function post(url, body: String): Http_Response
+do
+  result := (create Http_Client.make()).post(url, body)
+end
+
+function transfer_json(source, target: String, amount: Integer): String
+do
+  let request: Map[String, Any] := {"from": source, "to": target, "amount": amount}
+  result := (create Json.make()).stringify(request)
+end
+
+-- 50 transfers over HTTP, the even customers one way and the odd the other;
+-- how many were accepted.
+function customer(base: String, i: Integer): Integer
+do
+  result := 0
+  from
+    let k: Integer := 0
+  until
+    k = 50
+  do
+    let body: String := transfer_json("ann", "bob", 1 + k % 7)
+    if i % 2 = 1 then
+      body := transfer_json("bob", "ann", 1 + k % 5)
+    end
+    if post(base + "/transfers", body).status = 201 then
+      result := result + 1
+    end
+    k := k + 1
+  end
+end
+
+function check_api(checks: Checks, file: String)
+do
+  let ledger: Ledger := new_ledger(file)
+  let api: Ledger_Api := create Ledger_Api.make(ledger, 0)
+  api.start()
+  let base: String := "http://127.0.0.1:" + api.port
+  let client: Http_Client := create Http_Client.make()
+
+  checks.that("a new account", post(base + "/accounts", "{\"name\": \"cy\", \"balance\": 0}").status = 201)
+  checks.that("a balance", client.get(base + "/accounts/cy").body = "{\"name\":\"cy\",\"balance\":0}")
+  checks.that("no such account", client.get(base + "/accounts/zed").status = 404)
+  checks.that("not JSON", post(base + "/transfers", "junk").status = 400)
+  checks.that("half a cent", post(base + "/transfers", "{\"from\": \"ann\", \"to\": \"bob\", \"amount\": 0.5}").status = 400)
+  checks.that("no money", post(base + "/transfers", transfer_json("cy", "ann", 1)).status = 422)
+
+  let customers: Array[Task[Integer]] := []
+  across [0, 1, 2, 3, 4, 5, 6, 7] as i do
+    customers.add(spawn do result := customer(base, i) end)
+  end
+  let accepted: Integer := 0
+  across customers as c do
+    accepted := accepted + c.await
+  end
+  checks.that("400 transfers at once are all made", accepted = 400)
+  checks.that("and all in the history", ledger.history("ann").length = 400)
+  checks.that("and no cent is lost or made", ledger.total = 200000)
+  -- four sent 197 cents and 50 fees of a cent each, four sent 150 and 50
+  checks.that("and ann has what she should", ledger.balance("ann") = 100000 - 4 * 247 + 4 * 150)
+  api.stop()
+end
+
+if has_driver() then
+  let file: String := "ledger_checks.db"
+  let checks: Checks := create Checks.make()
+  check_transfers(checks, file)
+  check_rollback(checks, file)
+  check_api(checks, file)
+  (create Path.make(file)).delete
+  print("" + checks.passed + " passed, " + checks.failed + " failed")
+  if checks.failed > 0 then
+    raise "some checks failed"
+  end
+else
+  print("SKIP: no SQLite driver on the classpath; see README.md")
+end

@@ -32,5 +32,9 @@ docs/book/Beyond-Code----Building-Software-Systems-That-Last.tex
 # Drawn by examples/digital_map/navigate.nex when there is no display
 examples/digital_map/navigate.png
 
+# The database and the driver of examples/ledger
+examples/ledger/*.db*
+examples/ledger/*.jar
+
 notes.txt
 .codex
