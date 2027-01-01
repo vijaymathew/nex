@@ -52,9 +52,18 @@ invariants and explicit guarantees are the ordinary way code is written.
   | Nex: Send Selection to REPL | Shift+Enter | Sends the selection, or the current line and moves down |
   | Nex: Load File into REPL | | Saves the file and `:load`s it |
 
+## Installing
+
+Download `nex-<version>.vsix` from the
+[latest release](https://github.com/vijaymathew/nex/releases/latest), then:
+
+```sh
+code --install-extension nex-<version>.vsix
+```
+
 ## Requirements
 
-A Nex that has the `nex lsp` command (0.6.5 or later; after 0.8.7 for
+A Nex that has the `nex lsp` command (0.6.5 or later; 0.8.8 for
 proofs and contract changes), with `nex`
 on your `PATH` (see the
 [install guide](https://github.com/vijaymathew/nex/blob/main/INSTALL.md)).

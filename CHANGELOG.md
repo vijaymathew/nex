@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **The VS Code extension comes with each release**, as
+  `nex-<version>.vsix`, so installing it no longer takes npm. The Release
+  workflow builds it, and lists it in `SHA256SUMS`.
+
 ## 0.8.8 - 2026-12-31
 
 - **`nex-repair`**, a separate program in tools/nex-repair, asks Claude,

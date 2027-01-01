@@ -599,12 +599,16 @@ each routine and [how its contracts changed](docs/cmd/other.md#contract-changes-
 
 The extension in [`editor/vscode`](editor/vscode/README.md) adds syntax
 highlighting, the language server, snippets, a Run button and REPL commands
-(Shift+Enter sends the selection to a `nex` REPL in the terminal):
+(Shift+Enter sends the selection to a `nex` REPL in the terminal). Download
+`nex-<version>.vsix` from the
+[latest release](https://github.com/vijaymathew/nex/releases/latest), and
+install it:
 
 ```sh
-cd editor/vscode && npm install && npm run package
-code --install-extension nex-*.vsix
+code --install-extension nex-<version>.vsix
 ```
+
+To build it yourself, see its [README](editor/vscode/README.md#building-the-extension).
 
 Its TextMate grammar, `editor/vscode/syntaxes/nex.tmLanguage.json`, also works
 in Sublime Text, JetBrains IDEs (TextMate bundles) and highlighters such as

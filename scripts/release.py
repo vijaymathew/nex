@@ -24,9 +24,9 @@ Every change is checked before any file is written: if a file no longer
 looks the way this script expects, it stops and changes nothing. Nothing is
 committed; the script prints the steps that follow.
 
-It does not build the VS Code package (editor/vscode/nex-<version>.vsix,
-which git ignores): the steps it prints include rebuilding it, and it names
-any package left over from an earlier version.
+The Release workflow builds the VS Code package (nex-<version>.vsix). This
+script only names any that is left over in editor/vscode, where git ignores
+it, from building an earlier version by hand.
 """
 
 import argparse
@@ -194,13 +194,12 @@ def main():
     print(f"""
 Next:
   git diff                                   # check the changes
-  (cd editor/vscode && npm run package)      # builds editor/vscode/nex-{new}.vsix
   git commit -am "release v{new}"
   git tag v{new} && git push && git push origin v{new}
   gh release create v{new} --title "Nex {new}" --notes-file <(scripts/release.py --notes {new})
 
 Publishing the GitHub release runs the Release workflow, which builds the
-archives and attaches them.""")
+archives and the VS Code extension and attaches them.""")
 
 
 def print_notes(version):
