@@ -1,8 +1,9 @@
 name: Release
 
 # Builds the prebuilt Nex release (scripts/package-release.sh), checks it on
-# Linux, macOS and Windows with only Java installed, and attaches the
-# archives to the GitHub release when one is published.
+# Linux, macOS and Windows with only Java installed, builds the VS Code
+# extension, and attaches the archives and the extension to the GitHub
+# release when one is published.
 
 on:
   release:
@@ -11,6 +12,7 @@ on:
   pull_request:
     paths:
       - bin/**
+      - editor/vscode/**
       - scripts/package-release.sh
       - scripts/build-dist.clj
       - src/nex/cli.clj
@@ -41,12 +43,36 @@ jobs:
       - name: Build release archives
         run: bash scripts/package-release.sh
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # Fails when the extension's version is not the one in bin/nex: the
+      # package is then named otherwise.
+      - name: Build the VS Code extension
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^VERSION="\(.*\)"/\1/p' bin/nex)"
+          vsix="nex-$version.vsix"
+          (cd editor/vscode && npm ci && npm run package)
+          if [[ ! -f "editor/vscode/$vsix" ]]; then
+            echo "::error::editor/vscode/package.json is not at version $version, as bin/nex is"
+            exit 1
+          fi
+          # The extension cannot start without its one dependency.
+          unzip -l "editor/vscode/$vsix" > vsix-files.txt
+          grep -q ' extension/extension.js$' vsix-files.txt
+          grep -q ' extension/node_modules/vscode-languageclient/package.json$' vsix-files.txt
+          mv "editor/vscode/$vsix" target/release/
+          (cd target/release && sha256sum "$vsix" >> SHA256SUMS)
+
       - uses: actions/upload-artifact@v4
         with:
           name: nex-release
           path: |
             target/release/*.tar.gz
             target/release/*.zip
+            target/release/*.vsix
             target/release/SHA256SUMS
           if-no-files-found: error
 
@@ -142,7 +168,7 @@ jobs:
           name: nex-release
           path: artifacts
 
-      - name: Upload archives
+      - name: Upload archives and extension
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ github.event.release.tag_name }}" artifacts/* --clobber --repo "${{ github.repository }}"
