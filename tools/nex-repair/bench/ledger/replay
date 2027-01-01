@@ -1,0 +1,24 @@
+#!/bin/bash
+# Replays a recorded repair of the ledger's core, in a folder of its own:
+#
+#   replay NAME            with the answers a person gave then
+#   replay NAME --ask      asking you instead
+#
+# It needs no key and no network. NEX names the `nex` to use, if not the one
+# of this checkout.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+name="${1:-}"
+if [[ -z "$name" || ! -f "$here/$name/run.json" ]]; then
+    echo "Usage: replay NAME [--ask], where NAME is one of:" >&2
+    for run in "$here"/*/run.json; do echo "  $(basename "$(dirname "$run")")" >&2; done
+    exit 2
+fi
+out="$(mktemp -d)"
+cp "$here/$name/ledger_core.nex" "$out/"
+cd "$out"
+echo "In $out"
+if [[ "${2:-}" == --ask ]]; then
+    exec "$here/../../nex-repair" ledger_core.nex --replay "$here/$name/run.json"
+fi
+exec "$here/../../nex-repair" ledger_core.nex --replay "$here/$name/run.json" < "$here/$name/answers"
