@@ -1,0 +1,77 @@
+-- The rules that must not be wrong: what a transfer costs, and what it does
+-- to the balances. All amounts are whole cents.
+--
+-- `nex verify --strict ledger_core.nex` proves every contract here, for
+-- every input. Nothing in this file reads a file, a clock or a database.
+
+-- The balances a transfer touches: of who pays, of who is paid, and of the
+-- house, which keeps the fees. None is ever overdrawn, or over the limit.
+class Balances
+create
+  make(source_cents, target_cents, house_cents: Integer)
+  require
+    source_in_range: 0 <= source_cents and source_cents <= LARGEST
+    target_in_range: 0 <= target_cents and target_cents <= LARGEST
+    house_in_range: 0 <= house_cents and house_cents <= LARGEST
+  do
+    source := source_cents
+    target := target_cents
+    house := house_cents
+  ensure
+    kept: source = source_cents and target = target_cents and house = house_cents
+  end
+feature
+  -- The most an account may hold, so that no sum can overflow.
+  LARGEST = 1000000000000
+
+  source: Integer
+  target: Integer
+  house: Integer
+
+  -- Whether `settle` may be called. The code around the core asks this
+  -- first, so that a customer without the money gets an answer and not an
+  -- error.
+  can_settle(amount, fee: Integer): Boolean
+  do
+    result := amount > 0 and fee >= 0
+      and amount <= source and fee <= source - amount
+      and amount <= LARGEST - target
+      and fee <= LARGEST - house
+  ensure
+    exactly: result = (amount > 0 and fee >= 0
+      and amount <= source and fee <= source - amount
+      and amount <= LARGEST - target
+      and fee <= LARGEST - house)
+  end
+
+  -- The balances after `amount` has gone from source to target, and `fee`
+  -- from source to the house.
+  settle(amount, fee: Integer): Balances
+  require
+    -- `this.`, since only a call with a target checks the invariant, which
+    -- the proof of `can_settle` rests on.
+    allowed: this.can_settle(amount, fee)
+  do
+    result := create Balances.make(source - amount - fee, target + amount, house + fee)
+  ensure
+    nothing_lost: result.source + result.target + result.house = source + target + house
+    paid: result.source = source - amount - fee
+    received: result.target = target + amount
+  end
+invariant
+  source_ok: 0 <= source and source <= LARGEST
+  target_ok: 0 <= target and target <= LARGEST
+  house_ok: 0 <= house and house <= LARGEST
+end
+
+-- The fee for sending `amount`, at `rate` hundredths of a percent.
+function fee_for(amount, rate: Integer): Integer
+require
+  amount_in_range: 0 <= amount and amount <= Balances.LARGEST
+  rate_in_range: 0 <= rate and rate <= 10000
+do
+  result := amount * rate / 10000
+ensure
+  exact: result * 10000 = amount * rate
+  at_most_amount: result <= amount
+end

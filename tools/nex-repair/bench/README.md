@@ -77,6 +77,9 @@ Since then `nex contracts` names a routine that newly changes an argument,
 and the loop asks about it. That finds all 8 in the recorded runs, whatever
 the prompt says.
 
+Seven runs on a larger file, the core of the ledger example, are recorded in
+[`ledger`](ledger/README.md), to replay without a key.
+
 ## What this does not show
 
 - The tasks are single routines or small classes, of up to 60 lines. It says
